@@ -1,0 +1,4067 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{
+    self, Align, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Id, Key,
+    Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextFormat, TextStyle, Ui, UiBuilder,
+    Vec2, Visuals,
+};
+
+use crate::alignment::{SentenceCard, build_sentence_cards, extract_word_at_char};
+use crate::azure::{AzureAuth, AzureClient, DictionaryExample, DictionaryLookupItem};
+use crate::config::{
+    AppConfig, ConfigStore, FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, SPLIT_RATIO_MAX,
+    SPLIT_RATIO_MIN, SplitOrientation,
+};
+use crate::credentials::CredentialStore;
+use crate::icons::{
+    InputPaneIcon, ToolbarIcon, copy_all_badge_button, copy_icon_button,
+    example_toggle_badge_button, input_pane_icon_button, ratio_reset_badge_button,
+    retranslate_sentence_badge_button, toolbar_icon_button,
+};
+use crate::quota::{
+    MONTHLY_F0_LIMIT_CHARS, QuotaOutcome, QuotaStore, QuotaUsage, cost_dictionary_examples,
+    cost_dictionary_lookup, cost_translate, format_chars_with_commas, format_rfc3339_utc,
+    format_utc_ym,
+};
+use crate::routing::{
+    ExecutionPlan, InitialRoute, LanguageDirection, QueryMode, normalize_input_lines, plan_request,
+    resolve_after_cjk_detect,
+};
+
+const SPLITTER_THICKNESS: f32 = 10.0;
+const INPUT_TEXT_EDIT_ID: &str = "primary_source_input_text_edit";
+const COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1200);
+const SETTINGS_LABEL_COL_WIDTH: f32 = 144.0;
+const SETTINGS_GRID_COL_GAP: f32 = 12.0;
+const SETTINGS_GRID_ROW_GAP: f32 = 10.0;
+const SETTINGS_API_TOGGLE_BTN_WIDTH: f32 = 54.0;
+
+pub fn reading_palette(dark_mode: bool) -> (Color32, Color32, Color32) {
+    if dark_mode {
+        (
+            Color32::from_rgb(243, 246, 252),
+            Color32::from_rgb(243, 246, 252),
+            Color32::from_rgb(186, 198, 216),
+        )
+    } else {
+        (
+            Color32::from_rgb(15, 23, 42),
+            Color32::from_rgb(15, 23, 42),
+            Color32::from_rgb(71, 85, 105),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyTargetId {
+    AllTranslations,
+    SentenceCard(usize),
+    DictionaryCandidate(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitTrigger {
+    None,
+    BareEnter,
+    CtrlEnter,
+}
+
+#[cfg(test)]
+pub fn evaluate_ime_safe_submit(
+    events: &[egui::Event],
+    enter_to_submit: bool,
+    input_has_focus: bool,
+    ime_preedit_was_active: bool,
+) -> SubmitTrigger {
+    let mut has_ime_event = false;
+    let mut saw_ctrl_enter = false;
+    let mut saw_bare_enter = false;
+
+    for ev in events {
+        match ev {
+            egui::Event::Ime(_) => {
+                has_ime_event = true;
+            }
+            egui::Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                if modifiers.ctrl || modifiers.command {
+                    saw_ctrl_enter = true;
+                } else if !modifiers.shift && !modifiers.alt {
+                    saw_bare_enter = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if saw_ctrl_enter {
+        return SubmitTrigger::CtrlEnter;
+    }
+
+    if enter_to_submit
+        && input_has_focus
+        && saw_bare_enter
+        && !has_ime_event
+        && !ime_preedit_was_active
+    {
+        return SubmitTrigger::BareEnter;
+    }
+
+    SubmitTrigger::None
+}
+
+pub fn filter_input_ime_and_enter_events(
+    events: &mut Vec<egui::Event>,
+    enter_to_submit: bool,
+    input_has_focus: bool,
+    ime_preedit_active: &mut bool,
+    suppress_ime_enter_until_release: &mut bool,
+) -> SubmitTrigger {
+    if !input_has_focus {
+        *ime_preedit_active = false;
+        *suppress_ime_enter_until_release = false;
+        return SubmitTrigger::None;
+    }
+
+    let was_composing = *ime_preedit_active;
+    let mut has_ime_composition_event = false;
+
+    for ev in events.iter() {
+        if let egui::Event::Ime(ime) = ev {
+            match ime {
+                egui::ImeEvent::Preedit(s) => {
+                    has_ime_composition_event = true;
+                    *ime_preedit_active = !s.is_empty();
+                }
+                egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled => {
+                    has_ime_composition_event = true;
+                    *ime_preedit_active = false;
+                }
+                // CRITICAL: Standalone ImeEvent::Enabled is emitted on Windows whenever
+                // TextEdit::multiline gains focus (set_ime_allowed(true)) even during pure
+                // English/ASCII typing; never treat it as active composition.
+                egui::ImeEvent::Enabled => {}
+            }
+        }
+    }
+
+    // Branch 1 — Active or Completing IME Composition:
+    // Strip IME-confirmation Key::Enter presses so TextEdit::multiline never inserts '\n'
+    // after committing Japanese text, regardless of enter_to_submit.
+    if was_composing || has_ime_composition_event {
+        events.retain(|ev| match ev {
+            egui::Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.ctrl && !modifiers.command => {
+                *suppress_ime_enter_until_release = true;
+                false
+            }
+            egui::Event::Key {
+                key: Key::Enter,
+                pressed: false,
+                ..
+            } => {
+                *suppress_ime_enter_until_release = false;
+                true
+            }
+            _ => true,
+        });
+        return SubmitTrigger::None;
+    }
+
+    // Branch 2 — Post-Confirmation Held-Key Repeat Guard:
+    // Drop auto-repeat Enter presses until the physical Enter key from IME confirmation is released.
+    if *suppress_ime_enter_until_release {
+        events.retain(|ev| match ev {
+            egui::Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                repeat: true,
+                modifiers,
+                ..
+            } if !modifiers.ctrl && !modifiers.command => !*suppress_ime_enter_until_release,
+            egui::Event::Key {
+                key: Key::Enter,
+                pressed: false,
+                ..
+            } => {
+                *suppress_ime_enter_until_release = false;
+                true
+            }
+            egui::Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                repeat: false,
+                ..
+            } => {
+                // Self-heal if OS dropped WM_KEYUP across window focus transitions.
+                *suppress_ime_enter_until_release = false;
+                true
+            }
+            _ => true,
+        });
+    }
+
+    // Branch 3 — Normal Non-IME Enter Evaluation:
+    let has_ctrl_enter = events.iter().any(|ev| {
+        matches!(
+            ev,
+            egui::Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.ctrl || modifiers.command
+        )
+    });
+    if has_ctrl_enter {
+        events.retain(|ev| {
+            !matches!(
+                ev,
+                egui::Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.ctrl || modifiers.command
+            )
+        });
+        return SubmitTrigger::CtrlEnter;
+    }
+
+    if enter_to_submit {
+        let mut stripped_bare_enter = false;
+        events.retain(|ev| match ev {
+            egui::Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.shift && !modifiers.alt && !modifiers.ctrl && !modifiers.command => {
+                stripped_bare_enter = true;
+                false
+            }
+            _ => true,
+        });
+        if stripped_bare_enter {
+            return SubmitTrigger::BareEnter;
+        }
+    }
+
+    SubmitTrigger::None
+}
+
+enum WorkerCommand {
+    ConnectionTest {
+        request_id: u64,
+        auth: AzureAuth,
+        ctx: egui::Context,
+    },
+    ExecuteQuery {
+        request_id: u64,
+        auth: AzureAuth,
+        input_text: String,
+        direction: LanguageDirection,
+        mode: QueryMode,
+        force_sentence: bool,
+        used_chars_snapshot: u64,
+        monthly_limit_chars: u64,
+        hard_guard_enabled: bool,
+        ctx: egui::Context,
+    },
+    FetchExamples {
+        auth: AzureAuth,
+        from: String,
+        to: String,
+        normalized_source: String,
+        normalized_target: String,
+        ctx: egui::Context,
+    },
+}
+
+enum WorkerEvent {
+    ConnectionTestDone {
+        request_id: u64,
+        result: Result<String, String>,
+        outcomes: Vec<QuotaOutcome>,
+    },
+    TranslationDone {
+        request_id: u64,
+        source_lang_badge: String,
+        target_lang: String,
+        cards: Vec<SentenceCard>,
+        fallback_from_dictionary: bool,
+        outcomes: Vec<QuotaOutcome>,
+    },
+    DictionaryDone {
+        request_id: u64,
+        raw_input: String,
+        from_lang: String,
+        to_lang: String,
+        lookup: DictionaryLookupItem,
+        outcomes: Vec<QuotaOutcome>,
+    },
+    ExamplesDone {
+        normalized_source: String,
+        normalized_target: String,
+        result: Result<Vec<DictionaryExample>, String>,
+        outcomes: Vec<QuotaOutcome>,
+    },
+    QueryFailed {
+        request_id: u64,
+        error_message: String,
+        outcomes: Vec<QuotaOutcome>,
+    },
+}
+
+fn spawn_azure_worker() -> (Sender<WorkerCommand>, Receiver<WorkerEvent>) {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
+    let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
+
+    thread::spawn(move || {
+        let client_init = AzureClient::new();
+
+        while let Ok(cmd) = cmd_rx.recv() {
+            match cmd {
+                WorkerCommand::ConnectionTest {
+                    request_id,
+                    auth,
+                    ctx,
+                } => {
+                    let evt = match &client_init {
+                        Ok(client) => {
+                            let (res, outcome) = client.test_connection(&auth);
+                            match res {
+                                Ok(det) => WorkerEvent::ConnectionTestDone {
+                                    request_id,
+                                    result: Ok(format!(
+                                        "接続テスト成功 (HTTP 200 / detect=\"{}\", score={:.2}, 消費 0 文字)",
+                                        det.language, det.score
+                                    )),
+                                    outcomes: vec![outcome],
+                                },
+                                Err(err) => WorkerEvent::ConnectionTestDone {
+                                    request_id,
+                                    result: Err(err.user_message),
+                                    outcomes: vec![outcome],
+                                },
+                            }
+                        }
+                        Err(init_err) => WorkerEvent::ConnectionTestDone {
+                            request_id,
+                            result: Err(init_err.clone()),
+                            outcomes: vec![],
+                        },
+                    };
+                    let _ = evt_tx.send(evt);
+                    ctx.request_repaint();
+                }
+
+                WorkerCommand::ExecuteQuery {
+                    request_id,
+                    auth,
+                    input_text,
+                    direction,
+                    mode,
+                    force_sentence,
+                    used_chars_snapshot,
+                    monthly_limit_chars,
+                    hard_guard_enabled,
+                    ctx,
+                } => {
+                    let evt = match &client_init {
+                        Ok(client) => execute_query_on_worker(
+                            client,
+                            request_id,
+                            &auth,
+                            &input_text,
+                            direction,
+                            if force_sentence {
+                                QueryMode::SentenceOnly
+                            } else {
+                                mode
+                            },
+                            used_chars_snapshot,
+                            monthly_limit_chars,
+                            hard_guard_enabled,
+                        ),
+                        Err(init_err) => WorkerEvent::QueryFailed {
+                            request_id,
+                            error_message: init_err.clone(),
+                            outcomes: vec![],
+                        },
+                    };
+                    let _ = evt_tx.send(evt);
+                    ctx.request_repaint();
+                }
+
+                WorkerCommand::FetchExamples {
+                    auth,
+                    from,
+                    to,
+                    normalized_source,
+                    normalized_target,
+                    ctx,
+                } => {
+                    let evt = match &client_init {
+                        Ok(client) => {
+                            let (res, outcome) = client.dictionary_examples(
+                                &auth,
+                                &normalized_source,
+                                &normalized_target,
+                                &from,
+                                &to,
+                            );
+                            match res {
+                                Ok(item) => WorkerEvent::ExamplesDone {
+                                    normalized_source,
+                                    normalized_target,
+                                    result: Ok(item.examples),
+                                    outcomes: vec![outcome],
+                                },
+                                Err(err) => WorkerEvent::ExamplesDone {
+                                    normalized_source,
+                                    normalized_target,
+                                    result: Err(err.user_message),
+                                    outcomes: vec![outcome],
+                                },
+                            }
+                        }
+                        Err(init_err) => WorkerEvent::ExamplesDone {
+                            normalized_source,
+                            normalized_target,
+                            result: Err(init_err.clone()),
+                            outcomes: vec![],
+                        },
+                    };
+                    let _ = evt_tx.send(evt);
+                    ctx.request_repaint();
+                }
+            }
+        }
+    });
+
+    (cmd_tx, evt_rx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_query_on_worker(
+    client: &AzureClient,
+    request_id: u64,
+    auth: &AzureAuth,
+    input_text: &str,
+    direction: LanguageDirection,
+    effective_mode: QueryMode,
+    used_chars_snapshot: u64,
+    monthly_limit_chars: u64,
+    hard_guard_enabled: bool,
+) -> WorkerEvent {
+    let mut outcomes = Vec::new();
+    let normalized_owned = normalize_input_lines(input_text);
+    let effective_input = normalized_owned.as_str();
+    let trimmed = effective_input.trim();
+
+    let plan = match plan_request(effective_input, direction, effective_mode) {
+        InitialRoute::Empty => {
+            return WorkerEvent::QueryFailed {
+                request_id,
+                error_message: "入力テキストが空です。".to_string(),
+                outcomes,
+            };
+        }
+        InitialRoute::ValidationError(msg) => {
+            return WorkerEvent::QueryFailed {
+                request_id,
+                error_message: msg,
+                outcomes,
+            };
+        }
+        InitialRoute::Ready(p) => p,
+        InitialRoute::NeedsCjkDetect => {
+            let (det_res, det_outcome) = client.detect(auth, trimmed);
+            outcomes.push(det_outcome);
+            match det_res {
+                Ok(det) => match resolve_after_cjk_detect(effective_input, effective_mode, &det) {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        return WorkerEvent::QueryFailed {
+                            request_id,
+                            error_message: msg,
+                            outcomes,
+                        };
+                    }
+                },
+                Err(err) => {
+                    return WorkerEvent::QueryFailed {
+                        request_id,
+                        error_message: err.user_message,
+                        outcomes,
+                    };
+                }
+            }
+        }
+    };
+
+    let limit = if monthly_limit_chars == 0 {
+        MONTHLY_F0_LIMIT_CHARS
+    } else {
+        monthly_limit_chars
+    };
+
+    match plan {
+        ExecutionPlan::Translate { from, to } => {
+            let cost = cost_translate(effective_input);
+            if hard_guard_enabled && used_chars_snapshot.saturating_add(cost) > limit {
+                return WorkerEvent::QueryFailed {
+                    request_id,
+                    error_message: format!(
+                        "ローカルクォータ保護により送信をブロックしました（月間上限 {} 文字を超過します）。",
+                        format_chars_with_commas(limit)
+                    ),
+                    outcomes,
+                };
+            }
+
+            let (res, outcome) = client.translate(auth, effective_input, from, to);
+            outcomes.push(outcome);
+            match res {
+                Ok(item) => {
+                    let tr = &item.translations[0];
+                    let cards =
+                        build_sentence_cards(effective_input, &tr.text, tr.sent_len.as_ref());
+                    let src_badge = from
+                        .map(str::to_string)
+                        .or_else(|| item.detected_language.as_ref().map(|d| d.language.clone()))
+                        .unwrap_or_else(|| "auto".to_string());
+                    WorkerEvent::TranslationDone {
+                        request_id,
+                        source_lang_badge: src_badge,
+                        target_lang: to.to_string(),
+                        cards,
+                        fallback_from_dictionary: false,
+                        outcomes,
+                    }
+                }
+                Err(err) => WorkerEvent::QueryFailed {
+                    request_id,
+                    error_message: err.user_message,
+                    outcomes,
+                },
+            }
+        }
+
+        ExecutionPlan::DictionaryOnly { from, to } => {
+            let cost = cost_dictionary_lookup(trimmed);
+            if hard_guard_enabled && used_chars_snapshot.saturating_add(cost) > limit {
+                return WorkerEvent::QueryFailed {
+                    request_id,
+                    error_message: format!(
+                        "ローカルクォータ保護により送信をブロックしました（月間上限 {} 文字を超過します）。",
+                        format_chars_with_commas(limit)
+                    ),
+                    outcomes,
+                };
+            }
+
+            let (res, outcome) = client.dictionary_lookup(auth, trimmed, from, to);
+            outcomes.push(outcome);
+            match res {
+                Ok(lookup) => WorkerEvent::DictionaryDone {
+                    request_id,
+                    raw_input: effective_input.to_string(),
+                    from_lang: from.to_string(),
+                    to_lang: to.to_string(),
+                    lookup,
+                    outcomes,
+                },
+                Err(err) => WorkerEvent::QueryFailed {
+                    request_id,
+                    error_message: err.user_message,
+                    outcomes,
+                },
+            }
+        }
+
+        ExecutionPlan::DictionaryWithFallback {
+            dict_from,
+            dict_to,
+            fallback_from,
+            fallback_to,
+        } => {
+            let dict_cost = cost_dictionary_lookup(trimmed);
+            if hard_guard_enabled && used_chars_snapshot.saturating_add(dict_cost) > limit {
+                return WorkerEvent::QueryFailed {
+                    request_id,
+                    error_message: format!(
+                        "ローカルクォータ保護により送信をブロックしました（月間上限 {} 文字を超過します）。",
+                        format_chars_with_commas(limit)
+                    ),
+                    outcomes,
+                };
+            }
+
+            let (dict_res, dict_outcome) =
+                client.dictionary_lookup(auth, trimmed, dict_from, dict_to);
+            outcomes.push(dict_outcome);
+
+            match dict_res {
+                Ok(lookup) if !lookup.translations.is_empty() => WorkerEvent::DictionaryDone {
+                    request_id,
+                    raw_input: effective_input.to_string(),
+                    from_lang: dict_from.to_string(),
+                    to_lang: dict_to.to_string(),
+                    lookup,
+                    outcomes,
+                },
+                Ok(_) => {
+                    // Empty dictionary entries in Auto mode -> automatic fallback to /translate
+                    let running_used = used_chars_snapshot.saturating_add(dict_cost);
+                    let trans_cost = cost_translate(effective_input);
+                    if hard_guard_enabled && running_used.saturating_add(trans_cost) > limit {
+                        return WorkerEvent::QueryFailed {
+                            request_id,
+                            error_message: format!(
+                                "辞書該当なし後の対訳フォールバックがローカルクォータ上限（{} 文字）を超えるため停止しました。",
+                                format_chars_with_commas(limit)
+                            ),
+                            outcomes,
+                        };
+                    }
+
+                    let (tr_res, tr_outcome) =
+                        client.translate(auth, effective_input, fallback_from, fallback_to);
+                    outcomes.push(tr_outcome);
+                    match tr_res {
+                        Ok(item) => {
+                            let tr = &item.translations[0];
+                            let cards = build_sentence_cards(
+                                effective_input,
+                                &tr.text,
+                                tr.sent_len.as_ref(),
+                            );
+                            let src_badge = fallback_from
+                                .map(str::to_string)
+                                .or_else(|| {
+                                    item.detected_language.as_ref().map(|d| d.language.clone())
+                                })
+                                .unwrap_or_else(|| dict_from.to_string());
+                            WorkerEvent::TranslationDone {
+                                request_id,
+                                source_lang_badge: src_badge,
+                                target_lang: fallback_to.to_string(),
+                                cards,
+                                fallback_from_dictionary: true,
+                                outcomes,
+                            }
+                        }
+                        Err(err) => WorkerEvent::QueryFailed {
+                            request_id,
+                            error_message: err.user_message,
+                            outcomes,
+                        },
+                    }
+                }
+                Err(err) => WorkerEvent::QueryFailed {
+                    request_id,
+                    error_message: err.user_message,
+                    outcomes,
+                },
+            }
+        }
+    }
+}
+
+struct DictionaryViewState {
+    raw_input: String,
+    from_lang: String,
+    to_lang: String,
+    lookup: DictionaryLookupItem,
+    expanded_targets: HashSet<String>,
+    examples_cache: HashMap<String, Vec<DictionaryExample>>,
+    loading_examples_for: HashSet<String>,
+}
+
+enum ResultView {
+    Empty,
+    Translation {
+        source_lang_badge: String,
+        target_lang: String,
+        cards: Vec<SentenceCard>,
+        fallback_from_dictionary: bool,
+    },
+    Dictionary(Box<DictionaryViewState>),
+}
+
+enum DeferredUiAction {
+    RetranslateSentence(String),
+    LookupWordInDictionary(String),
+    SetInputText(String),
+    ToggleExample {
+        normalized_source: String,
+        normalized_target: String,
+        from_lang: String,
+        to_lang: String,
+    },
+}
+
+pub struct TranslatorApp {
+    config: AppConfig,
+    config_store: Option<ConfigStore>,
+    quota_store: Option<QuotaStore>,
+    fallback_quota: QuotaUsage,
+    cred_store: Arc<dyn CredentialStore>,
+
+    loaded_system_fonts: HashMap<String, Arc<FontData>>,
+    applied_font_key: Option<(String, bool)>,
+    applied_theme_key: Option<(bool, i32)>,
+
+    direction: LanguageDirection,
+    query_mode: QueryMode,
+    input_text: String,
+    ime_preedit_active: bool,
+    suppress_ime_enter_until_release: bool,
+
+    result_view: ResultView,
+    latched_context_words: HashMap<usize, String>,
+    copy_feedback: Option<(CopyTargetId, Instant)>,
+
+    worker_tx: Sender<WorkerCommand>,
+    worker_rx: Receiver<WorkerEvent>,
+    next_request_id: u64,
+    active_query_id: Option<u64>,
+    active_conn_test_id: Option<u64>,
+
+    show_settings_modal: bool,
+    endpoint_draft: String,
+    region_draft: String,
+    api_key_draft: String,
+    show_api_key: bool,
+    has_saved_api_key: bool,
+    manual_quota_draft: String,
+    confirm_quota_reset: bool,
+
+    status_message: String,
+    status_is_error: bool,
+    pending_programmatic_resize_frames: u8,
+}
+
+impl TranslatorApp {
+    pub fn new(
+        ctx: &egui::Context,
+        config: AppConfig,
+        config_store: Option<ConfigStore>,
+        quota_store: Option<QuotaStore>,
+        cred_store: Arc<dyn CredentialStore>,
+        startup_warning: Option<String>,
+    ) -> Self {
+        let loaded_system_fonts = load_windows_candidate_fonts();
+        let (worker_tx, worker_rx) = spawn_azure_worker();
+
+        let has_saved_api_key = cred_store.get_api_key().ok().flatten().is_some();
+
+        let endpoint_draft = config.azure_endpoint.clone();
+        let region_draft = config.azure_region.clone();
+        let initial_used = quota_store
+            .as_ref()
+            .map(|q| q.usage().used_chars)
+            .unwrap_or(0);
+
+        let (status_message, status_is_error) = if let Some(warn) = startup_warning {
+            (warn, true)
+        } else if has_saved_api_key {
+            (
+                "準備完了（Azure Translator v3.0 / Windows資格情報マネージャー連携済み）"
+                    .to_string(),
+                false,
+            )
+        } else {
+            (
+                "APIキーが未設定です。右上の「⚙ 設定」からAzure Translatorのキーを登録してください。"
+                    .to_string(),
+                false,
+            )
+        };
+
+        let sanitized_config = config.sanitized();
+        let initial_direction = sanitized_config.language_direction;
+
+        let mut app = Self {
+            config: sanitized_config,
+            config_store,
+            quota_store,
+            fallback_quota: QuotaUsage::default(),
+            cred_store,
+            loaded_system_fonts,
+            applied_font_key: None,
+            applied_theme_key: None,
+            direction: initial_direction,
+            query_mode: QueryMode::Auto,
+            input_text: String::new(),
+            ime_preedit_active: false,
+            suppress_ime_enter_until_release: false,
+            result_view: ResultView::Empty,
+            latched_context_words: HashMap::new(),
+            copy_feedback: None,
+            worker_tx,
+            worker_rx,
+            next_request_id: 1,
+            active_query_id: None,
+            active_conn_test_id: None,
+            show_settings_modal: !has_saved_api_key,
+            endpoint_draft,
+            region_draft,
+            api_key_draft: String::new(),
+            show_api_key: false,
+            has_saved_api_key,
+            manual_quota_draft: initial_used.to_string(),
+            confirm_quota_reset: false,
+            status_message,
+            status_is_error,
+            pending_programmatic_resize_frames: 0,
+        };
+
+        app.sync_fonts_and_visuals(ctx);
+        app
+    }
+
+    fn alloc_request_id(&mut self) -> u64 {
+        let id = self.next_request_id;
+        self.next_request_id = self.next_request_id.wrapping_add(1);
+        id
+    }
+
+    fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.status_message = msg.into();
+        self.status_is_error = is_error;
+    }
+
+    fn active_copy_target(&self) -> Option<CopyTargetId> {
+        self.copy_feedback
+            .and_then(|(id, started)| (started.elapsed() < COPY_FEEDBACK_DURATION).then_some(id))
+    }
+
+    fn trigger_copy_feedback(&mut self, ctx: &egui::Context, target: CopyTargetId) {
+        self.copy_feedback = Some((target, Instant::now()));
+        ctx.request_repaint_after(COPY_FEEDBACK_DURATION);
+    }
+
+    fn expire_copy_feedback(&mut self) {
+        if let Some((_, started)) = self.copy_feedback
+            && started.elapsed() >= COPY_FEEDBACK_DURATION
+        {
+            self.copy_feedback = None;
+        }
+    }
+
+    fn save_config(&mut self) {
+        self.config.sanitize();
+        if let Some(store) = &self.config_store
+            && let Err(err) = store.save(&self.config)
+        {
+            self.set_status(err, true);
+        }
+    }
+
+    fn current_quota_usage(&self) -> &QuotaUsage {
+        match &self.quota_store {
+            Some(qs) => qs.usage(),
+            None => &self.fallback_quota,
+        }
+    }
+
+    fn sync_quota_period_now(&mut self) {
+        let now = Utc::now();
+        if let Some(qs) = &mut self.quota_store {
+            if let Err(err) = qs.sync_utc_now(now) {
+                self.set_status(err, true);
+            }
+        } else {
+            self.fallback_quota
+                .ensure_period(&format_utc_ym(now), &format_rfc3339_utc(now));
+        }
+    }
+
+    fn record_quota_outcomes(&mut self, outcomes: &[QuotaOutcome]) {
+        if outcomes.is_empty() {
+            return;
+        }
+        let now = Utc::now();
+        let ym = format_utc_ym(now);
+        let ts = format_rfc3339_utc(now);
+        if let Some(qs) = &mut self.quota_store {
+            if let Err(err) = qs.record_outcomes_at(&ym, &ts, outcomes) {
+                self.set_status(err, true);
+            }
+        } else {
+            for outcome in outcomes {
+                self.fallback_quota.apply_outcome(&ym, &ts, *outcome);
+            }
+        }
+        self.manual_quota_draft = self.current_quota_usage().used_chars.to_string();
+    }
+
+    fn resolve_auth_for_request(&mut self, allow_unsaved_draft: bool) -> Option<AzureAuth> {
+        self.config.azure_endpoint = self.endpoint_draft.clone();
+        self.config.azure_region = self.region_draft.clone();
+        self.config.sanitize();
+        self.endpoint_draft = self.config.azure_endpoint.clone();
+        self.region_draft = self.config.azure_region.clone();
+
+        if allow_unsaved_draft && !self.api_key_draft.trim().is_empty() {
+            return Some(AzureAuth::new(
+                self.config.azure_endpoint.clone(),
+                self.config.azure_region.clone(),
+                self.api_key_draft.trim().to_string(),
+            ));
+        }
+
+        match self.cred_store.get_api_key() {
+            Ok(Some(saved_key)) => {
+                self.has_saved_api_key = true;
+                Some(AzureAuth::new(
+                    self.config.azure_endpoint.clone(),
+                    self.config.azure_region.clone(),
+                    saved_key,
+                ))
+            }
+            Ok(None) => {
+                self.has_saved_api_key = false;
+                self.show_settings_modal = true;
+                self.set_status(
+                    "APIキーが設定されていません。「⚙ 設定」からキーを保存してください。",
+                    true,
+                );
+                None
+            }
+            Err(err) => {
+                self.set_status(err, true);
+                None
+            }
+        }
+    }
+
+    fn start_query(&mut self, ctx: &egui::Context, force_sentence: bool) {
+        let override_mode = force_sentence.then_some(QueryMode::SentenceOnly);
+        self.start_query_with_overrides(ctx, None, override_mode);
+    }
+
+    fn start_query_with_overrides(
+        &mut self,
+        ctx: &egui::Context,
+        override_direction: Option<LanguageDirection>,
+        override_mode: Option<QueryMode>,
+    ) {
+        if self.active_query_id.is_some() {
+            return;
+        }
+
+        let effective_input = normalize_input_lines(&self.input_text);
+        if effective_input.is_empty() {
+            self.set_status("翻訳・辞書引きするテキストを入力してください。", false);
+            return;
+        }
+
+        self.sync_quota_period_now();
+
+        let trimmed = effective_input.trim();
+        let effective_direction = override_direction.unwrap_or(self.direction);
+        let effective_mode = override_mode.unwrap_or(self.query_mode);
+
+        let estimated_min_cost =
+            match plan_request(&effective_input, effective_direction, effective_mode) {
+                InitialRoute::Empty => return,
+                InitialRoute::ValidationError(msg) => {
+                    self.set_status(msg, true);
+                    return;
+                }
+                InitialRoute::NeedsCjkDetect => cost_dictionary_lookup(trimmed),
+                InitialRoute::Ready(ExecutionPlan::Translate { .. }) => {
+                    cost_translate(&effective_input)
+                }
+                InitialRoute::Ready(ExecutionPlan::DictionaryOnly { .. })
+                | InitialRoute::Ready(ExecutionPlan::DictionaryWithFallback { .. }) => {
+                    cost_dictionary_lookup(trimmed)
+                }
+            };
+
+        if self
+            .current_quota_usage()
+            .would_exceed_hard_guard(estimated_min_cost, self.config.local_quota_hard_guard)
+        {
+            self.set_status(
+                format!(
+                    "ローカルクォータ保護により送信をブロックしました（予想消費 +{} 文字で上限 2,000,000 文字を超過します）。",
+                    format_chars_with_commas(estimated_min_cost)
+                ),
+                true,
+            );
+            return;
+        }
+
+        let Some(auth) = self.resolve_auth_for_request(false) else {
+            return;
+        };
+
+        let req_id = self.alloc_request_id();
+        self.active_query_id = Some(req_id);
+        let usage = self.current_quota_usage().clone();
+
+        self.set_status("Azure Translator v3.0 へ問い合わせ中...", false);
+
+        if self
+            .worker_tx
+            .send(WorkerCommand::ExecuteQuery {
+                request_id: req_id,
+                auth,
+                input_text: effective_input,
+                direction: effective_direction,
+                mode: effective_mode,
+                force_sentence: false,
+                used_chars_snapshot: usage.used_chars,
+                monthly_limit_chars: usage.monthly_limit_chars,
+                hard_guard_enabled: self.config.local_quota_hard_guard,
+                ctx: ctx.clone(),
+            })
+            .is_err()
+        {
+            self.active_query_id = None;
+            self.set_status("バックグラウンド通信スレッドへの送信に失敗しました。", true);
+        }
+    }
+
+    fn start_connection_test(&mut self, ctx: &egui::Context) {
+        if self.active_conn_test_id.is_some() {
+            return;
+        }
+        self.sync_quota_period_now();
+        let Some(auth) = self.resolve_auth_for_request(true) else {
+            return;
+        };
+        self.save_config();
+
+        let req_id = self.alloc_request_id();
+        self.active_conn_test_id = Some(req_id);
+        self.set_status(
+            "接続テスト実行中 (/detect?api-version=3.0, 0文字消費)...",
+            false,
+        );
+
+        if self
+            .worker_tx
+            .send(WorkerCommand::ConnectionTest {
+                request_id: req_id,
+                auth,
+                ctx: ctx.clone(),
+            })
+            .is_err()
+        {
+            self.active_conn_test_id = None;
+            self.set_status("バックグラウンド通信スレッドへの送信に失敗しました。", true);
+        }
+    }
+
+    fn handle_toggle_example(
+        &mut self,
+        ctx: &egui::Context,
+        normalized_source: String,
+        normalized_target: String,
+        from_lang: String,
+        to_lang: String,
+    ) {
+        let mut need_network_fetch = false;
+        if let ResultView::Dictionary(state) = &mut self.result_view {
+            if state.expanded_targets.contains(&normalized_target) {
+                state.expanded_targets.remove(&normalized_target);
+                return;
+            }
+            state.expanded_targets.insert(normalized_target.clone());
+            if !state.examples_cache.contains_key(&normalized_target)
+                && !state.loading_examples_for.contains(&normalized_target)
+            {
+                need_network_fetch = true;
+            }
+        }
+
+        if !need_network_fetch {
+            return;
+        }
+
+        self.sync_quota_period_now();
+        let ex_cost = cost_dictionary_examples(&normalized_source, &normalized_target);
+        if self
+            .current_quota_usage()
+            .would_exceed_hard_guard(ex_cost, self.config.local_quota_hard_guard)
+        {
+            if let ResultView::Dictionary(state) = &mut self.result_view {
+                state.expanded_targets.remove(&normalized_target);
+            }
+            self.set_status(
+                format!(
+                    "ローカルクォータ保護により例文取得をブロックしました（予想消費 +{} 文字）。",
+                    format_chars_with_commas(ex_cost)
+                ),
+                true,
+            );
+            return;
+        }
+
+        let Some(auth) = self.resolve_auth_for_request(false) else {
+            if let ResultView::Dictionary(state) = &mut self.result_view {
+                state.expanded_targets.remove(&normalized_target);
+            }
+            return;
+        };
+
+        if let ResultView::Dictionary(state) = &mut self.result_view {
+            state.loading_examples_for.insert(normalized_target.clone());
+        }
+
+        if self
+            .worker_tx
+            .send(WorkerCommand::FetchExamples {
+                auth,
+                from: from_lang,
+                to: to_lang,
+                normalized_source,
+                normalized_target: normalized_target.clone(),
+                ctx: ctx.clone(),
+            })
+            .is_err()
+        {
+            if let ResultView::Dictionary(state) = &mut self.result_view {
+                state.loading_examples_for.remove(&normalized_target);
+            }
+            self.set_status("例文取得リクエストの送信に失敗しました。", true);
+        }
+    }
+
+    fn poll_worker_events(&mut self) {
+        while let Ok(evt) = self.worker_rx.try_recv() {
+            match evt {
+                WorkerEvent::ConnectionTestDone {
+                    request_id,
+                    result,
+                    outcomes,
+                } => {
+                    self.record_quota_outcomes(&outcomes);
+                    if self.active_conn_test_id == Some(request_id) {
+                        self.active_conn_test_id = None;
+                    }
+                    match result {
+                        Ok(msg) => self.set_status(msg, false),
+                        Err(err) => self.set_status(err, true),
+                    }
+                }
+
+                WorkerEvent::TranslationDone {
+                    request_id,
+                    source_lang_badge,
+                    target_lang,
+                    cards,
+                    fallback_from_dictionary,
+                    outcomes,
+                } => {
+                    self.record_quota_outcomes(&outcomes);
+                    if self.active_query_id != Some(request_id) {
+                        continue;
+                    }
+                    self.active_query_id = None;
+                    let card_count = cards.len();
+                    self.latched_context_words.clear();
+                    self.copy_feedback = None;
+                    self.result_view = ResultView::Translation {
+                        source_lang_badge: source_lang_badge.clone(),
+                        target_lang: target_lang.clone(),
+                        cards,
+                        fallback_from_dictionary,
+                    };
+                    if fallback_from_dictionary {
+                        self.set_status(
+                            format!(
+                                "辞書該当なしのため対訳翻訳へ自動フォールバックしました（{source_lang_badge} → {target_lang}, {card_count}文）。"
+                            ),
+                            false,
+                        );
+                    } else {
+                        self.set_status(
+                            format!(
+                                "対訳翻訳完了（{source_lang_badge} → {target_lang}, {card_count}文）"
+                            ),
+                            false,
+                        );
+                    }
+                }
+
+                WorkerEvent::DictionaryDone {
+                    request_id,
+                    raw_input,
+                    from_lang,
+                    to_lang,
+                    lookup,
+                    outcomes,
+                } => {
+                    self.record_quota_outcomes(&outcomes);
+                    if self.active_query_id != Some(request_id) {
+                        continue;
+                    }
+                    self.active_query_id = None;
+                    let count = lookup.translations.len();
+                    self.latched_context_words.clear();
+                    self.copy_feedback = None;
+                    self.result_view = ResultView::Dictionary(Box::new(DictionaryViewState {
+                        raw_input,
+                        from_lang: from_lang.clone(),
+                        to_lang: to_lang.clone(),
+                        lookup,
+                        expanded_targets: HashSet::new(),
+                        examples_cache: HashMap::new(),
+                        loading_examples_for: HashSet::new(),
+                    }));
+                    if count == 0 {
+                        self.set_status(
+                            format!("辞書に登録がありません（{from_lang} → {to_lang}）。"),
+                            false,
+                        );
+                    } else {
+                        self.set_status(
+                            format!("辞書引き完了（{from_lang} → {to_lang}, {count}件の訳語候補）"),
+                            false,
+                        );
+                    }
+                }
+
+                WorkerEvent::ExamplesDone {
+                    normalized_source,
+                    normalized_target,
+                    result,
+                    outcomes,
+                    ..
+                } => {
+                    self.record_quota_outcomes(&outcomes);
+                    if let ResultView::Dictionary(state) = &mut self.result_view
+                        && state.lookup.normalized_source == normalized_source
+                    {
+                        state.loading_examples_for.remove(&normalized_target);
+                        match result {
+                            Ok(examples) => {
+                                let n = examples.len();
+                                state
+                                    .examples_cache
+                                    .insert(normalized_target.clone(), examples);
+                                self.set_status(
+                                    format!(
+                                        "「{normalized_target}」の例文を {n} 件取得しました（メモリキャッシュ済み）。"
+                                    ),
+                                    false,
+                                );
+                            }
+                            Err(err) => {
+                                state.expanded_targets.remove(&normalized_target);
+                                self.set_status(err, true);
+                            }
+                        }
+                    }
+                }
+
+                WorkerEvent::QueryFailed {
+                    request_id,
+                    error_message,
+                    outcomes,
+                } => {
+                    self.record_quota_outcomes(&outcomes);
+                    if self.active_query_id == Some(request_id) {
+                        self.active_query_id = None;
+                    }
+                    self.set_status(error_message, true);
+                }
+            }
+        }
+    }
+
+    fn sync_fonts_and_visuals(&mut self, ctx: &egui::Context) {
+        let desired_font_key = (
+            self.config.font_family.clone(),
+            self.config.unify_latin_font,
+        );
+        if self.applied_font_key.as_ref() != Some(&desired_font_key) {
+            let mut defs = FontDefinitions::default();
+            if let Some(font_data) = self
+                .loaded_system_fonts
+                .get(&self.config.font_family)
+                .or_else(|| self.loaded_system_fonts.values().next())
+            {
+                let font_key_name = "selected_jp_font".to_string();
+                defs.font_data
+                    .insert(font_key_name.clone(), Arc::clone(font_data));
+
+                if let Some(prop_list) = defs.families.get_mut(&FontFamily::Proportional) {
+                    if self.config.unify_latin_font {
+                        prop_list.insert(0, font_key_name.clone());
+                    } else {
+                        let insert_pos = usize::from(!prop_list.is_empty());
+                        prop_list.insert(insert_pos, font_key_name.clone());
+                    }
+                }
+                if let Some(mono_list) = defs.families.get_mut(&FontFamily::Monospace) {
+                    mono_list.push(font_key_name);
+                }
+            }
+            ctx.set_fonts(defs);
+            self.applied_font_key = Some(desired_font_key);
+        }
+
+        let size_tenths = (self.config.font_size * 10.0).round() as i32;
+        let desired_theme_key = (self.config.dark_mode, size_tenths);
+        if self.applied_theme_key != Some(desired_theme_key) {
+            let mut visuals = if self.config.dark_mode {
+                let mut v = Visuals::dark();
+                v.extreme_bg_color = Color32::from_rgb(13, 17, 23);
+                v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(226, 232, 240);
+                v.widgets.inactive.fg_stroke.color = Color32::from_rgb(232, 238, 246);
+                v.widgets.hovered.fg_stroke.color = Color32::from_rgb(248, 250, 252);
+                v.widgets.active.fg_stroke.color = Color32::WHITE;
+                v.selection.bg_fill = Color32::from_rgb(37, 99, 235);
+                v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+                v
+            } else {
+                let mut v = Visuals::light();
+                v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(30, 41, 59);
+                v.widgets.inactive.fg_stroke.color = Color32::from_rgb(15, 23, 42);
+                v.selection.bg_fill = Color32::from_rgb(191, 219, 254);
+                v.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(15, 23, 42));
+                v
+            };
+            visuals.interact_cursor = Some(CursorIcon::PointingHand);
+            ctx.set_visuals(visuals);
+
+            let base = self.config.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+            ctx.all_styles_mut(|style| {
+                style
+                    .text_styles
+                    .insert(TextStyle::Body, FontId::proportional(base));
+                style.text_styles.insert(
+                    TextStyle::Button,
+                    FontId::proportional((base - 0.5).max(11.5)),
+                );
+                style.text_styles.insert(
+                    TextStyle::Monospace,
+                    FontId::monospace((base - 1.0).max(11.0)),
+                );
+                style
+                    .text_styles
+                    .insert(TextStyle::Heading, FontId::proportional(base + 3.0));
+                style.text_styles.insert(
+                    TextStyle::Small,
+                    FontId::proportional((base - 2.5).max(10.5)),
+                );
+            });
+
+            self.applied_theme_key = Some(desired_theme_key);
+        }
+    }
+
+    fn switch_orientation(&mut self, ctx: &egui::Context, target: SplitOrientation) {
+        if self.config.split_orientation == target {
+            return;
+        }
+        if let Some(inner_rect) = ctx.input(|i| i.viewport().inner_rect) {
+            let sz = [inner_rect.width(), inner_rect.height()];
+            match self.config.split_orientation {
+                SplitOrientation::LeftRight => self.config.saved_lr_size = sz,
+                SplitOrientation::TopBottom => self.config.saved_tb_size = sz,
+            }
+        }
+        self.config.split_orientation = target;
+        if self.config.auto_resize_window {
+            let next_sz = match target {
+                SplitOrientation::LeftRight => self.config.saved_lr_size,
+                SplitOrientation::TopBottom => self.config.saved_tb_size,
+            };
+            self.pending_programmatic_resize_frames = 4;
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                next_sz[0], next_sz[1],
+            )));
+        }
+        self.save_config();
+    }
+
+    fn track_viewport_size(&mut self, ctx: &egui::Context) {
+        if self.pending_programmatic_resize_frames > 0 {
+            self.pending_programmatic_resize_frames -= 1;
+            return;
+        }
+        if let Some(inner_rect) = ctx.input(|i| i.viewport().inner_rect) {
+            let w = inner_rect.width();
+            let h = inner_rect.height();
+            if w >= 420.0 && h >= 360.0 {
+                match self.config.split_orientation {
+                    SplitOrientation::LeftRight => self.config.saved_lr_size = [w, h],
+                    SplitOrientation::TopBottom => self.config.saved_tb_size = [w, h],
+                }
+            }
+        }
+    }
+
+    fn highlight_palette(&self) -> (Color32, Color32) {
+        if self.config.dark_mode {
+            (
+                Color32::from_rgb(217, 119, 6),
+                Color32::from_rgb(255, 251, 235),
+            )
+        } else {
+            (
+                Color32::from_rgb(254, 240, 138),
+                Color32::from_rgb(15, 23, 42),
+            )
+        }
+    }
+
+    fn render_top_toolbar(&mut self, ctx: &egui::Context, ui: &mut Ui) {
+        ui.scope(|ui| {
+            // Fix toolbar metrics and font height so body font-size slider (up to 22 px) never wraps or breaks the 1-row bar.
+            {
+                let style = ui.style_mut();
+                style.spacing.item_spacing = egui::vec2(4.0, 4.0);
+                style.spacing.button_padding = egui::vec2(6.0, 4.0);
+                style.spacing.interact_size.y = 28.0;
+                style
+                    .text_styles
+                    .insert(TextStyle::Body, FontId::proportional(13.0));
+                style
+                    .text_styles
+                    .insert(TextStyle::Button, FontId::proportional(13.0));
+            }
+
+            ui.horizontal(|ui| {
+                // Left Cluster: [SplitLeftRight] [SplitTopBottom] [50:50] [AutoResizeWindow] | [Direction ComboBox] [Mode ComboBox]
+                let is_lr = self.config.split_orientation == SplitOrientation::LeftRight;
+                let dark = self.config.dark_mode;
+
+                if toolbar_icon_button(ui, ToolbarIcon::SplitLeftRight, dark, is_lr)
+                    .on_hover_text("左右分割 (ワイド) — 長文の入力・対訳比較向け")
+                    .clicked()
+                {
+                    self.switch_orientation(ctx, SplitOrientation::LeftRight);
+                }
+
+                if toolbar_icon_button(ui, ToolbarIcon::SplitTopBottom, dark, !is_lr)
+                    .on_hover_text("上下分割 (コンパクト) — 単語・短文の辞書引き向け")
+                    .clicked()
+                {
+                    self.switch_orientation(ctx, SplitOrientation::TopBottom);
+                }
+
+                let active_ratio = self.config.active_split_ratio();
+                let first_pct = (active_ratio * 100.0).round() as i32;
+                let second_pct = 100 - first_pct;
+                if ratio_reset_badge_button(ui, dark, active_ratio)
+                    .on_hover_text(format!(
+                        "現在の分割比率 {first_pct}:{second_pct} — クリックで 50:50 にリセット"
+                    ))
+                    .clicked()
+                {
+                    self.config.set_active_split_ratio(0.50);
+                    self.save_config();
+                }
+
+                let auto_resize_state = if self.config.auto_resize_window {
+                    "ON"
+                } else {
+                    "OFF"
+                };
+                if toolbar_icon_button(
+                    ui,
+                    ToolbarIcon::AutoResizeWindow,
+                    dark,
+                    self.config.auto_resize_window,
+                )
+                .on_hover_text(format!("切替時に窓幅も連動: {auto_resize_state}"))
+                .clicked()
+                {
+                    self.config.auto_resize_window = !self.config.auto_resize_window;
+                    self.save_config();
+                }
+
+                ui.separator();
+
+                let dir_combo = egui::ComboBox::from_id_salt("toolbar_lang_direction")
+                    .width(132.0)
+                    .selected_text(self.direction.label())
+                    .show_ui(ui, |ui| {
+                        for candidate in LanguageDirection::ALL {
+                            let resp = ui
+                                .selectable_value(&mut self.direction, candidate, candidate.label())
+                                .on_hover_text(candidate.tooltip());
+                            if resp.changed() {
+                                self.config.language_direction = self.direction;
+                                self.save_config();
+                            }
+                        }
+                    });
+                dir_combo.response.on_hover_text(self.direction.tooltip());
+
+                let mode_combo = egui::ComboBox::from_id_salt("toolbar_query_mode")
+                    .width(96.0)
+                    .selected_text(self.query_mode.compact_label())
+                    .show_ui(ui, |ui| {
+                        for mode_opt in QueryMode::ALL {
+                            ui.selectable_value(&mut self.query_mode, mode_opt, mode_opt.label())
+                                .on_hover_text(mode_opt.tooltip());
+                        }
+                    });
+                mode_combo.response.on_hover_text("翻訳・辞書モード切替");
+
+                // Right Cluster (visual left-to-right order: [ThemeToggle] [AlwaysOnTopPin] [SettingsGear])
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let gear_tooltip = if self.has_saved_api_key {
+                        "設定 (外観・フォント・Azure APIキー・月次クォータ)"
+                    } else {
+                        "設定 (外観・フォント・Azure APIキー・月次クォータ) — APIキー未設定"
+                    };
+                    if toolbar_icon_button(
+                        ui,
+                        ToolbarIcon::SettingsGear {
+                            needs_attention: !self.has_saved_api_key,
+                        },
+                        dark,
+                        self.show_settings_modal,
+                    )
+                    .on_hover_text(gear_tooltip)
+                    .clicked()
+                    {
+                        self.show_settings_modal = !self.show_settings_modal;
+                    }
+
+                    let pin_state = if self.config.always_on_top {
+                        "ON"
+                    } else {
+                        "OFF"
+                    };
+                    if toolbar_icon_button(
+                        ui,
+                        ToolbarIcon::AlwaysOnTopPin,
+                        dark,
+                        self.config.always_on_top,
+                    )
+                    .on_hover_text(format!("最前面固定: {pin_state}"))
+                    .clicked()
+                    {
+                        self.config.always_on_top = !self.config.always_on_top;
+                        let level = if self.config.always_on_top {
+                            egui::WindowLevel::AlwaysOnTop
+                        } else {
+                            egui::WindowLevel::Normal
+                        };
+                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+                        self.save_config();
+                    }
+
+                    let theme_tooltip = if dark {
+                        "テーマ切替: 現在 Dark (クリックで Light)"
+                    } else {
+                        "テーマ切替: 現在 Light (クリックで Dark)"
+                    };
+                    if toolbar_icon_button(
+                        ui,
+                        ToolbarIcon::ThemeToggle { dark_mode: dark },
+                        dark,
+                        false,
+                    )
+                    .on_hover_text(theme_tooltip)
+                    .clicked()
+                    {
+                        self.config.dark_mode = !self.config.dark_mode;
+                        self.save_config();
+                    }
+                });
+            });
+        });
+    }
+
+    fn render_input_pane(&mut self, ctx: &egui::Context, ui: &mut Ui) {
+        let in_flight = self.active_query_id.is_some();
+        let normalized_input = normalize_input_lines(&self.input_text);
+        let char_count = normalized_input.chars().count();
+        let dark = self.config.dark_mode;
+        let (editor_fg, _, _) = reading_palette(dark);
+
+        ui.scope(|ui| {
+            ui.style_mut().spacing.item_spacing = egui::vec2(4.0, 4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("入力").size(13.0).strong());
+                ui.add_space(2.0);
+                let count_color = if char_count > 50_000 {
+                    Color32::from_rgb(239, 68, 68)
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "{} 文字",
+                        format_chars_with_commas(char_count as u64)
+                    ))
+                    .size(11.5)
+                    .color(count_color),
+                );
+
+                // Right cluster (visual left-to-right on screen: [PlayExecute] [EnterKeyToggle] [OcrViewfinderPlaceholder] [TrashClear])
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if input_pane_icon_button(
+                        ui,
+                        InputPaneIcon::TrashClear,
+                        dark,
+                        false,
+                        !self.input_text.is_empty(),
+                        "入力をクリア",
+                    )
+                    .clicked()
+                    {
+                        self.input_text.clear();
+                    }
+
+                    let _ = input_pane_icon_button(
+                        ui,
+                        InputPaneIcon::OcrViewfinderPlaceholder,
+                        dark,
+                        false,
+                        false,
+                        "範囲OCR取込 (Phase 2 で実装予定)",
+                    );
+
+                    let enter_tooltip = if self.config.enter_to_submit {
+                        "Enterで実行 (Shift+Enterで改行): ON (クリックでOFF)"
+                    } else {
+                        "Enterで実行: OFF — Ctrl+Enterのみで実行 (クリックでON)"
+                    };
+                    if input_pane_icon_button(
+                        ui,
+                        InputPaneIcon::EnterKeyToggle,
+                        dark,
+                        self.config.enter_to_submit,
+                        true,
+                        enter_tooltip,
+                    )
+                    .clicked()
+                    {
+                        self.config.enter_to_submit = !self.config.enter_to_submit;
+                        self.save_config();
+                    }
+
+                    let play_enabled = !in_flight && !normalized_input.is_empty();
+                    let play_tooltip = if in_flight {
+                        "API通信中..."
+                    } else {
+                        "翻訳 / 辞書引き実行 (Ctrl+Enter)"
+                    };
+                    if input_pane_icon_button(
+                        ui,
+                        InputPaneIcon::PlayExecute { in_flight },
+                        dark,
+                        play_enabled,
+                        play_enabled,
+                        play_tooltip,
+                    )
+                    .clicked()
+                    {
+                        self.start_query(ctx, false);
+                    }
+                });
+            });
+        });
+
+        ui.add_space(4.0);
+
+        let input_id = Id::new(INPUT_TEXT_EDIT_ID);
+        let input_has_focus = ctx.memory(|m| m.has_focus(input_id));
+
+        // Filter raw frame events before TextEdit::multiline runs so Windows IME confirmation Enter
+        // (VK_PROCESSKEY -> Key::Enter) neither inserts an unwanted '\n' nor fires an accidental query.
+        let enter_to_submit = self.config.enter_to_submit;
+        let trigger = ctx.input_mut(|i| {
+            filter_input_ime_and_enter_events(
+                &mut i.events,
+                enter_to_submit,
+                input_has_focus,
+                &mut self.ime_preedit_active,
+                &mut self.suppress_ime_enter_until_release,
+            )
+        });
+
+        match trigger {
+            SubmitTrigger::CtrlEnter | SubmitTrigger::BareEnter => {
+                self.start_query(ctx, false);
+            }
+            SubmitTrigger::None => {}
+        }
+
+        let avail = ui.available_size();
+        ScrollArea::vertical()
+            .id_salt("input_pane_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_sized(
+                    [avail.x, (avail.y - 4.0).max(100.0)],
+                    egui::TextEdit::multiline(&mut self.input_text)
+                        .id(input_id)
+                        .text_color(editor_fg)
+                        .hint_text(
+                            "翻訳または辞書引きしたいテキストを入力...\n・単語/熟語 (1〜3語 or 短語): 自動で二言語辞書引き（該当なしなら対訳へ自動フォールバック）\n・文章 / 複数文: 文単位カード対訳表示（部分範囲選択・右クリック単語辞書引き対応）",
+                        )
+                        .desired_width(f32::INFINITY),
+                );
+            });
+    }
+
+    fn render_result_pane(&mut self, ctx: &egui::Context, ui: &mut Ui) {
+        let mut deferred_action: Option<DeferredUiAction> = None;
+        let mut copy_status: Option<String> = None;
+        let mut new_copy_feedback: Option<CopyTargetId> = None;
+        let (hl_bg, hl_fg) = self.highlight_palette();
+        let dark = self.config.dark_mode;
+        let (_, primary_reading_fg, secondary_reading_fg) = reading_palette(dark);
+        let active_copy_target = self.active_copy_target();
+        let all_copied = active_copy_target == Some(CopyTargetId::AllTranslations);
+
+        match &self.result_view {
+            ResultView::Empty => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.30).max(24.0));
+                    ui.label(
+                        RichText::new("翻訳結果または二言語辞書がここに表示されます")
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                    ui.add_space(6.0);
+                    ui.small("結果テキストはマウスドラッグによる部分範囲選択（Ctrl+C）や右クリックからの単語コピー・辞書引きに対応しています。");
+                });
+            }
+
+            ResultView::Translation {
+                source_lang_badge,
+                target_lang,
+                cards,
+                fallback_from_dictionary,
+            } => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("対訳結果").size(13.0).strong());
+                    ui.label(
+                        RichText::new(format!(
+                            "[{} → {} / {}文]",
+                            source_lang_badge.to_ascii_uppercase(),
+                            target_lang.to_ascii_uppercase(),
+                            cards.len()
+                        ))
+                        .size(12.0)
+                        .monospace()
+                        .color(ui.visuals().weak_text_color()),
+                    );
+                    if *fallback_from_dictionary {
+                        ui.label(
+                            RichText::new("(辞書該当なし→対訳)")
+                                .size(11.0)
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if copy_all_badge_button(ui, dark, all_copied, !cards.is_empty()).clicked()
+                        {
+                            let joined = cards
+                                .iter()
+                                .map(|c| c.translated_text.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            ctx.copy_text(joined);
+                            new_copy_feedback = Some(CopyTargetId::AllTranslations);
+                            copy_status = Some(format!(
+                                "全訳文（{}文）をクリップボードにコピーしました。",
+                                cards.len()
+                            ));
+                        }
+                    });
+                });
+
+                ui.separator();
+
+                let pointer_pos =
+                    ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+
+                ScrollArea::vertical()
+                    .id_salt("translation_cards_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for card in cards {
+                            let card_copied =
+                                active_copy_target == Some(CopyTargetId::SentenceCard(card.index));
+                            let _ = render_sentence_card(
+                                ui,
+                                ctx,
+                                card,
+                                dark,
+                                card_copied,
+                                self.config.font_size,
+                                pointer_pos,
+                                &mut self.latched_context_words,
+                                &mut new_copy_feedback,
+                                &mut deferred_action,
+                                &mut copy_status,
+                            );
+                        }
+                    });
+            }
+
+            ResultView::Dictionary(dict_state) => {
+                ui.horizontal(|ui| {
+                    ui.heading(
+                        RichText::new(&dict_state.lookup.display_source)
+                            .strong()
+                            .color(primary_reading_fg),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "[{} → {}]",
+                            dict_state.from_lang.to_ascii_uppercase(),
+                            dict_state.to_lang.to_ascii_uppercase()
+                        ))
+                        .size(12.0)
+                        .monospace()
+                        .color(ui.visuals().weak_text_color()),
+                    );
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if retranslate_sentence_badge_button(
+                            ui,
+                            dark,
+                            self.active_query_id.is_none(),
+                        )
+                        .clicked()
+                        {
+                            deferred_action = Some(DeferredUiAction::RetranslateSentence(
+                                dict_state.raw_input.clone(),
+                            ));
+                        }
+                    });
+                });
+
+                ui.separator();
+
+                if dict_state.lookup.translations.is_empty() {
+                    ui.add_space(16.0);
+                    ui.label(RichText::new("辞書に登録がありません").strong());
+                    ui.small("右上の「文章訳」ボタンで通常の対訳翻訳を実行できます。");
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt("dictionary_candidates_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for (cand_idx, item) in
+                                dict_state.lookup.translations.iter().enumerate()
+                            {
+                                ui.push_id(("dict_candidate", cand_idx), |ui| {
+                                    let cand_copied = active_copy_target
+                                        == Some(CopyTargetId::DictionaryCandidate(cand_idx));
+                                    let is_expanded = dict_state
+                                        .expanded_targets
+                                        .contains(&item.normalized_target);
+                                    let is_loading = dict_state
+                                        .loading_examples_for
+                                        .contains(&item.normalized_target);
+
+                                    let card_stroke = Stroke::new(
+                                        1.0_f32,
+                                        ui.visuals().widgets.noninteractive.bg_stroke.color,
+                                    );
+                                    let card_fill = if dark {
+                                        Color32::from_rgb(24, 28, 36)
+                                    } else {
+                                        Color32::from_rgb(248, 250, 252)
+                                    };
+
+                                    egui::Frame::new()
+                                        .fill(card_fill)
+                                        .stroke(card_stroke)
+                                        .corner_radius(6.0)
+                                        .inner_margin(10.0)
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                if !item.pos_tag.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "[{}]",
+                                                            item.pos_tag
+                                                        ))
+                                                        .size(12.0)
+                                                        .monospace()
+                                                        .color(ui.visuals().weak_text_color()),
+                                                    );
+                                                }
+                                                let full_target = if item.prefix_word.is_empty() {
+                                                    item.display_target.clone()
+                                                } else {
+                                                    format!(
+                                                        "{} {}",
+                                                        item.prefix_word, item.display_target
+                                                    )
+                                                };
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&full_target)
+                                                            .strong()
+                                                            .size(self.config.font_size + 1.5),
+                                                    )
+                                                    .selectable(true),
+                                                );
+                                                ui.small(format!(
+                                                    "(確信度 {:.2})",
+                                                    item.confidence
+                                                ));
+
+                                                // Right cluster (visual left-to-right: [CopyIcon] [例文 ∨/∧])
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui.style_mut().spacing.item_spacing.x = 4.0;
+                                                        if example_toggle_badge_button(
+                                                            ui,
+                                                            dark,
+                                                            is_expanded,
+                                                            is_loading,
+                                                            item.has_examples(),
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            deferred_action = Some(
+                                                                DeferredUiAction::ToggleExample {
+                                                                    normalized_source: dict_state
+                                                                        .lookup
+                                                                        .normalized_source
+                                                                        .clone(),
+                                                                    normalized_target: item
+                                                                        .normalized_target
+                                                                        .clone(),
+                                                                    from_lang: dict_state
+                                                                        .from_lang
+                                                                        .clone(),
+                                                                    to_lang: dict_state
+                                                                        .to_lang
+                                                                        .clone(),
+                                                                },
+                                                            );
+                                                        }
+
+                                                        let copy_tip = if cand_copied {
+                                                            "コピーしました"
+                                                        } else {
+                                                            "この訳語をコピー"
+                                                        };
+                                                        if copy_icon_button(
+                                                            ui,
+                                                            dark,
+                                                            cand_copied,
+                                                            copy_tip,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            ctx.copy_text(
+                                                                item.display_target.clone(),
+                                                            );
+                                                            new_copy_feedback = Some(
+                                                                CopyTargetId::DictionaryCandidate(
+                                                                    cand_idx,
+                                                                ),
+                                                            );
+                                                            copy_status = Some(format!(
+                                                                "「{}」をコピーしました。",
+                                                                item.display_target
+                                                            ));
+                                                        }
+                                                    },
+                                                );
+                                            });
+
+                                            if !item.back_translations.is_empty() {
+                                                ui.add_space(4.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.small("逆翻訳:");
+                                                    for bt in &item.back_translations {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                " {} ",
+                                                                bt.display_text
+                                                            ))
+                                                            .monospace()
+                                                            .color(primary_reading_fg)
+                                                            .background_color(
+                                                                ui.visuals().faint_bg_color,
+                                                            ),
+                                                        );
+                                                    }
+                                                });
+                                            }
+
+                                            if is_expanded {
+                                                ui.add_space(6.0);
+                                                paint_subtle_card_divider(ui, dark);
+                                                if is_loading {
+                                                    ui.add_space(6.0);
+                                                    ui.small("例文を取得中...");
+                                                } else if let Some(examples) = dict_state
+                                                    .examples_cache
+                                                    .get(&item.normalized_target)
+                                                {
+                                                    if examples.is_empty() {
+                                                        ui.add_space(6.0);
+                                                        ui.small(
+                                                            "該当する例文がありませんでした。",
+                                                        );
+                                                    } else {
+                                                        ui.add_space(8.0);
+                                                        let _ = render_dictionary_examples_list(
+                                                            ui,
+                                                            cand_idx,
+                                                            examples,
+                                                            dark,
+                                                            self.config.font_size - 0.5,
+                                                            primary_reading_fg,
+                                                            secondary_reading_fg,
+                                                            hl_bg,
+                                                            hl_fg,
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    ui.add_space(8.0);
+                                });
+                            }
+                        });
+                }
+            }
+        }
+
+        if let Some(target) = new_copy_feedback {
+            self.trigger_copy_feedback(ctx, target);
+        }
+
+        if let Some(msg) = copy_status {
+            self.set_status(msg, false);
+        }
+
+        if let Some(action) = deferred_action {
+            match action {
+                DeferredUiAction::RetranslateSentence(raw) => {
+                    if normalize_input_lines(&self.input_text) != raw {
+                        self.input_text = raw;
+                    }
+                    self.start_query(ctx, true);
+                }
+                DeferredUiAction::LookupWordInDictionary(word) => {
+                    self.input_text = word;
+                    self.start_query_with_overrides(
+                        ctx,
+                        Some(LanguageDirection::AutoJaEn),
+                        Some(QueryMode::Auto),
+                    );
+                }
+                DeferredUiAction::SetInputText(text) => {
+                    self.input_text = text;
+                    self.set_status("原文を入力欄へセットしました。", false);
+                }
+                DeferredUiAction::ToggleExample {
+                    normalized_source,
+                    normalized_target,
+                    from_lang,
+                    to_lang,
+                } => {
+                    self.handle_toggle_example(
+                        ctx,
+                        normalized_source,
+                        normalized_target,
+                        from_lang,
+                        to_lang,
+                    );
+                }
+            }
+        }
+    }
+
+    fn render_settings_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_settings_modal {
+            return;
+        }
+
+        let dark = self.config.dark_mode;
+        let modal_backdrop = if dark {
+            Color32::from_rgb(17, 20, 27)
+        } else {
+            Color32::from_rgb(241, 245, 249)
+        };
+        let window_frame = egui::Frame::window(&ctx.style())
+            .fill(modal_backdrop)
+            .inner_margin(egui::Margin::symmetric(14, 12));
+
+        let mut open = self.show_settings_modal;
+        egui::Window::new("設定 (外観・フォント / Azure API 認証 / F0 月次クォータ)")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .min_width(520.0)
+            .frame(window_frame)
+            .show(ctx, |ui| {
+                let _ = self.render_settings_modal_contents(ctx, ui);
+            });
+
+        if !open {
+            self.confirm_quota_reset = false;
+        }
+        self.show_settings_modal = open;
+    }
+
+    fn render_settings_modal_contents(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut Ui,
+    ) -> SettingsModalLayoutMetrics {
+        let dark = self.config.dark_mode;
+        let (_, primary_reading_fg, secondary_reading_fg) = reading_palette(dark);
+        let mut metrics = SettingsModalLayoutMetrics::default();
+
+        ui.scope(|ui| {
+            // Pin Settings modal internal typography and spacing so dragging the main body font_size
+            // slider (12..=22 px) live-updates the Input/Result panes without shifting the slider track.
+            {
+                let style = ui.style_mut();
+                style
+                    .text_styles
+                    .insert(TextStyle::Body, FontId::proportional(13.0));
+                style
+                    .text_styles
+                    .insert(TextStyle::Button, FontId::proportional(12.5));
+                style
+                    .text_styles
+                    .insert(TextStyle::Monospace, FontId::monospace(12.5));
+                style
+                    .text_styles
+                    .insert(TextStyle::Small, FontId::proportional(11.5));
+                style.spacing.button_padding = egui::vec2(10.0, 5.0);
+                style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+                style.spacing.interact_size.y = 26.0;
+            }
+
+            ScrollArea::vertical()
+                .id_salt("settings_modal_scroll")
+                .max_height(560.0)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.scope(|ui| {
+                        ui.style_mut().spacing.item_spacing.y = 0.0;
+
+                        // Card 1: Appearance & Typography settings
+                        let card1_rect = render_settings_section_card(
+                            ui,
+                            dark,
+                            primary_reading_fg,
+                            secondary_reading_fg,
+                            "外観・フォント設定",
+                            None,
+                            |ui| {
+                                ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
+                                egui::Grid::new("settings_appearance_grid")
+                                    .num_columns(2)
+                                    .spacing([SETTINGS_GRID_COL_GAP, SETTINGS_GRID_ROW_GAP])
+                                    .show(ui, |ui| {
+                                        render_settings_grid_label(
+                                            ui,
+                                            "日本語フォント",
+                                            secondary_reading_fg,
+                                        );
+                                        let row1 = ui.horizontal(|ui| {
+                                            egui::ComboBox::from_id_salt("settings_font_family")
+                                                .width(165.0)
+                                                .selected_text(&self.config.font_family)
+                                                .show_ui(ui, |ui| {
+                                                    for (label, _) in FONT_CANDIDATES {
+                                                        if ui
+                                                            .selectable_value(
+                                                                &mut self.config.font_family,
+                                                                (*label).to_string(),
+                                                                *label,
+                                                            )
+                                                            .changed()
+                                                        {
+                                                            self.save_config();
+                                                        }
+                                                    }
+                                                });
+                                            if ui
+                                                .checkbox(
+                                                    &mut self.config.unify_latin_font,
+                                                    "英数字も同フォントで統一",
+                                                )
+                                                .changed()
+                                            {
+                                                self.save_config();
+                                            }
+                                        });
+                                        metrics.col2_left_x[0] = row1.response.rect.min.x;
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "文字サイズ",
+                                            secondary_reading_fg,
+                                        );
+                                        ui.horizontal(|ui| {
+                                            let slider_resp = ui.add(
+                                                egui::Slider::new(
+                                                    &mut self.config.font_size,
+                                                    FONT_SIZE_MIN..=FONT_SIZE_MAX,
+                                                )
+                                                .step_by(0.5)
+                                                .suffix(" px"),
+                                            );
+                                            metrics.font_slider_rect = slider_resp.rect;
+                                            if slider_resp.changed() {
+                                                self.save_config();
+                                            }
+                                            let is_non_default_size = (self.config.font_size
+                                                - 15.0)
+                                                .abs()
+                                                > f32::EPSILON;
+                                            if ui
+                                                .add_enabled(
+                                                    is_non_default_size,
+                                                    egui::Button::new("標準 (15px) に戻す"),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.config.font_size = 15.0;
+                                                self.save_config();
+                                            }
+                                        });
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "カラーテーマ",
+                                            secondary_reading_fg,
+                                        );
+                                        ui.horizontal(|ui| {
+                                            ui.style_mut().spacing.item_spacing.x = 8.0;
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.config.dark_mode,
+                                                    true,
+                                                    "  Dark  ",
+                                                )
+                                                .changed()
+                                                || ui
+                                                    .selectable_value(
+                                                        &mut self.config.dark_mode,
+                                                        false,
+                                                        "  Light  ",
+                                                    )
+                                                    .changed()
+                                            {
+                                                self.save_config();
+                                            }
+                                        });
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "ウィンドウ動作",
+                                            secondary_reading_fg,
+                                        );
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.style_mut().spacing.item_spacing.x = 12.0;
+                                            if ui
+                                                .checkbox(
+                                                    &mut self.config.auto_resize_window,
+                                                    "切替時に窓幅も連動",
+                                                )
+                                                .changed()
+                                            {
+                                                self.save_config();
+                                            }
+                                            if ui
+                                                .checkbox(
+                                                    &mut self.config.always_on_top,
+                                                    "最前面固定",
+                                                )
+                                                .changed()
+                                            {
+                                                let level = if self.config.always_on_top {
+                                                    egui::WindowLevel::AlwaysOnTop
+                                                } else {
+                                                    egui::WindowLevel::Normal
+                                                };
+                                                ctx.send_viewport_cmd(
+                                                    egui::ViewportCommand::WindowLevel(level),
+                                                );
+                                                self.save_config();
+                                            }
+                                        });
+                                        ui.end_row();
+                                    });
+                            },
+                        );
+                        metrics.card_rects.push(card1_rect);
+
+                        ui.add_space(12.0);
+
+                        // Card 2: Azure API Credentials
+                        let card2_rect = render_settings_section_card(
+                            ui,
+                            dark,
+                            primary_reading_fg,
+                            secondary_reading_fg,
+                            "Azure API 認証設定 (Translator v3.0)",
+                            Some("APIキーは config.json には一切書き込まれず、Windows資格情報マネージャー (DPAPI暗号化) にのみ保存されます。"),
+                            |ui| {
+                                ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
+                                let card_avail_w = ui.available_width();
+                                let col2_w = (card_avail_w
+                                    - SETTINGS_LABEL_COL_WIDTH
+                                    - SETTINGS_GRID_COL_GAP)
+                                    .max(240.0);
+                                let input_margin = egui::Margin::symmetric(8, 6);
+                                let h_margin_sum = 16.0_f32;
+
+                                egui::Grid::new("settings_azure_auth_grid")
+                                    .num_columns(2)
+                                    .spacing([SETTINGS_GRID_COL_GAP, SETTINGS_GRID_ROW_GAP])
+                                    .show(ui, |ui| {
+                                        render_settings_grid_label(
+                                            ui,
+                                            "エンドポイントURL",
+                                            secondary_reading_fg,
+                                        );
+                                        let ep_resp = ui.add(
+                                            egui::TextEdit::singleline(&mut self.endpoint_draft)
+                                                .margin(input_margin)
+                                                .desired_width((col2_w - h_margin_sum).max(120.0)),
+                                        );
+                                        let ep_outer_rect =
+                                            ep_resp.rect.expand2(egui::vec2(8.0, 6.0));
+                                        metrics.col2_left_x[1] = ep_outer_rect.min.x;
+                                        metrics.endpoint_rect = ep_outer_rect;
+                                        if ep_resp.lost_focus() {
+                                            self.config.azure_endpoint =
+                                                self.endpoint_draft.clone();
+                                            self.save_config();
+                                            self.endpoint_draft =
+                                                self.config.azure_endpoint.clone();
+                                        }
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "リージョン (Region)",
+                                            secondary_reading_fg,
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.style_mut().spacing.item_spacing.y = 4.0;
+                                            let reg_resp = ui.add(
+                                                egui::TextEdit::singleline(&mut self.region_draft)
+                                                    .margin(input_margin)
+                                                    .hint_text(
+                                                        "例: japaneast (グローバルリソースは空欄可)",
+                                                    )
+                                                    .desired_width(
+                                                        (col2_w - h_margin_sum).max(120.0),
+                                                    ),
+                                            );
+                                            metrics.region_rect =
+                                                reg_resp.rect.expand2(egui::vec2(8.0, 6.0));
+                                            if reg_resp.lost_focus() {
+                                                self.config.azure_region =
+                                                    self.region_draft.clone();
+                                                self.save_config();
+                                                self.region_draft =
+                                                    self.config.azure_region.clone();
+                                            }
+                                            ui.label(
+                                                RichText::new(
+                                                    "※ リージョン指定リソースでは必須、Global リソースでは省略可",
+                                                )
+                                                .size(11.5)
+                                                .color(secondary_reading_fg),
+                                            );
+                                        });
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "保存状態",
+                                            secondary_reading_fg,
+                                        );
+                                        if self.has_saved_api_key {
+                                            ui.label(
+                                                RichText::new(
+                                                    "● Windows資格情報マネージャーに保存済み",
+                                                )
+                                                .color(Color32::from_rgb(34, 197, 94))
+                                                .strong(),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new("▲ 未設定")
+                                                    .color(Color32::from_rgb(245, 158, 11))
+                                                    .strong(),
+                                            );
+                                        }
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "API キー",
+                                            secondary_reading_fg,
+                                        );
+                                        ui.horizontal(|ui| {
+                                            let row_gap = 8.0_f32;
+                                            ui.style_mut().spacing.item_spacing.x = row_gap;
+                                            let hint = if self.has_saved_api_key {
+                                                "保存済み（更新する場合のみ新しいキーを入力）"
+                                            } else {
+                                                "Azure Translator サブスクリプションキーを入力"
+                                            };
+                                            let api_outer_w = (col2_w
+                                                - SETTINGS_API_TOGGLE_BTN_WIDTH
+                                                - row_gap)
+                                                .max(160.0);
+                                            let key_resp = ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut self.api_key_draft,
+                                                )
+                                                .password(!self.show_api_key)
+                                                .margin(input_margin)
+                                                .hint_text(hint)
+                                                .desired_width(
+                                                    (api_outer_w - h_margin_sum).max(120.0),
+                                                ),
+                                            );
+                                            let key_outer_h = key_resp
+                                                .rect
+                                                .expand2(egui::vec2(8.0, 6.0))
+                                                .height();
+                                            let toggle_txt = if self.show_api_key {
+                                                "隠す"
+                                            } else {
+                                                "表示"
+                                            };
+                                            let toggle_resp = ui.add_sized(
+                                                [
+                                                    SETTINGS_API_TOGGLE_BTN_WIDTH,
+                                                    key_outer_h.max(26.0),
+                                                ],
+                                                egui::Button::new(toggle_txt),
+                                            );
+                                            metrics.api_toggle_btn_rect = toggle_resp.rect;
+                                            if toggle_resp.clicked() {
+                                                self.show_api_key = !self.show_api_key;
+                                            }
+                                        });
+                                        ui.end_row();
+                                    });
+
+                                ui.add_space(12.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.style_mut().spacing.item_spacing.x = 8.0;
+                                    if ui
+                                        .add_enabled(
+                                            !self.api_key_draft.trim().is_empty(),
+                                            egui::Button::new("キーを保存"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.config.azure_endpoint = self.endpoint_draft.clone();
+                                        self.config.azure_region = self.region_draft.clone();
+                                        self.save_config();
+                                        self.endpoint_draft = self.config.azure_endpoint.clone();
+                                        self.region_draft = self.config.azure_region.clone();
+
+                                        match self.cred_store.set_api_key(&self.api_key_draft) {
+                                            Ok(()) => {
+                                                self.api_key_draft.clear();
+                                                self.show_api_key = false;
+                                                self.has_saved_api_key = true;
+                                                self.set_status(
+                                                    "APIキーをWindows資格情報マネージャーに保存しました。",
+                                                    false,
+                                                );
+                                            }
+                                            Err(err) => {
+                                                self.set_status(err, true);
+                                            }
+                                        }
+                                    }
+
+                                    let testing = self.active_conn_test_id.is_some();
+                                    let can_test = !testing
+                                        && (self.has_saved_api_key
+                                            || !self.api_key_draft.trim().is_empty());
+                                    if ui
+                                        .add_enabled(
+                                            can_test,
+                                            egui::Button::new("接続テスト (0文字消費)"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.start_connection_test(ctx);
+                                    }
+                                    if testing {
+                                        ui.spinner();
+                                    }
+
+                                    if ui
+                                        .add_enabled(
+                                            self.has_saved_api_key,
+                                            egui::Button::new("保存済みキーを削除"),
+                                        )
+                                        .clicked()
+                                    {
+                                        match self.cred_store.delete_api_key() {
+                                            Ok(()) => {
+                                                self.has_saved_api_key = false;
+                                                self.api_key_draft.clear();
+                                                self.set_status(
+                                                    "Windows資格情報マネージャーから保存済みキーを削除しました。",
+                                                    false,
+                                                );
+                                            }
+                                            Err(err) => {
+                                                self.set_status(err, true);
+                                            }
+                                        }
+                                    }
+                                });
+                            },
+                        );
+                        metrics.card_rects.push(card2_rect);
+
+                        ui.add_space(12.0);
+
+                        // Card 3: Monthly F0 Quota Management
+                        let card3_rect = render_settings_section_card(
+                            ui,
+                            dark,
+                            primary_reading_fg,
+                            secondary_reading_fg,
+                            "月間 F0 無料枠クォータ管理 (UTC月次自動リセット)",
+                            None,
+                            |ui| {
+                                ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 9.0);
+                                let usage = self.current_quota_usage().clone();
+                                let pct = usage.usage_percentage();
+
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.style_mut().spacing.item_spacing.x = 6.0;
+                                    ui.label(
+                                        RichText::new("対象期間:")
+                                            .size(12.0)
+                                            .color(secondary_reading_fg),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("{} (UTC)", usage.period_utc_ym))
+                                            .size(12.5)
+                                            .strong()
+                                            .color(primary_reading_fg),
+                                    );
+                                    ui.label(
+                                        RichText::new("  |  累積文字数:")
+                                            .size(12.0)
+                                            .color(secondary_reading_fg),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} / {} 文字 ({:.2}%)",
+                                            format_chars_with_commas(usage.used_chars),
+                                            format_chars_with_commas(usage.monthly_limit_chars),
+                                            pct
+                                        ))
+                                        .size(12.5)
+                                        .strong()
+                                        .color(primary_reading_fg),
+                                    );
+                                    ui.label(
+                                        RichText::new("  |  課金対象リクエスト数:")
+                                            .size(12.0)
+                                            .color(secondary_reading_fg),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} 回",
+                                            format_chars_with_commas(usage.request_count)
+                                        ))
+                                        .size(12.5)
+                                        .strong()
+                                        .color(primary_reading_fg),
+                                    );
+                                });
+
+                                ui.add_space(2.0);
+                                ui.add(
+                                    egui::ProgressBar::new((pct as f32 / 100.0).clamp(0.0, 1.0))
+                                        .desired_height(18.0)
+                                        .corner_radius(5.0)
+                                        .show_percentage(),
+                                );
+                                ui.add_space(2.0);
+
+                                if ui
+                                    .checkbox(
+                                        &mut self.config.local_quota_hard_guard,
+                                        "ローカル集計が200万文字に達したら送信をブロック",
+                                    )
+                                    .changed()
+                                {
+                                    self.save_config();
+                                }
+
+                                ui.add_space(2.0);
+                                egui::Grid::new("settings_quota_override_grid")
+                                    .num_columns(2)
+                                    .spacing([SETTINGS_GRID_COL_GAP, SETTINGS_GRID_ROW_GAP])
+                                    .show(ui, |ui| {
+                                        render_settings_grid_label(
+                                            ui,
+                                            "Portal実績値で手動補正",
+                                            secondary_reading_fg,
+                                        );
+                                        let override_row = ui.horizontal_wrapped(|ui| {
+                                            ui.style_mut().spacing.item_spacing.x = 8.0;
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut self.manual_quota_draft,
+                                                )
+                                                .margin(egui::Margin::symmetric(8, 6))
+                                                .desired_width(110.0 - 16.0)
+                                                .hint_text("例: 45000"),
+                                            );
+                                            if ui.button("現在値を補正").clicked() {
+                                                let cleaned =
+                                                    self.manual_quota_draft.trim().replace(',', "");
+                                                match cleaned.parse::<u64>() {
+                                                    Ok(chars) => {
+                                                        let now = Utc::now();
+                                                        if let Some(qs) = &mut self.quota_store {
+                                                            if let Err(err) =
+                                                                qs.set_manual_usage(chars, now)
+                                                            {
+                                                                self.set_status(err, true);
+                                                            } else {
+                                                                self.set_status(
+                                                                    format!(
+                                                                        "今月の使用文字数を {} 文字に補正しました。",
+                                                                        format_chars_with_commas(
+                                                                            chars
+                                                                        )
+                                                                    ),
+                                                                    false,
+                                                                );
+                                                            }
+                                                        } else {
+                                                            self.fallback_quota
+                                                                .set_manual_usage(chars, now);
+                                                            self.set_status(
+                                                                format!(
+                                                                    "今月の使用文字数を {} 文字に補正しました。",
+                                                                    format_chars_with_commas(chars)
+                                                                ),
+                                                                false,
+                                                            );
+                                                        }
+                                                        self.manual_quota_draft =
+                                                            chars.to_string();
+                                                    }
+                                                    Err(_) => {
+                                                        self.set_status(
+                                                            "手動補正値には0以上の整数を入力してください。",
+                                                            true,
+                                                        );
+                                                    }
+                                                }
+                                            }
+
+                                            if !self.confirm_quota_reset {
+                                                if ui.button("0にリセット").clicked() {
+                                                    self.confirm_quota_reset = true;
+                                                }
+                                            } else {
+                                                if ui
+                                                    .button(
+                                                        RichText::new("本当に0にリセットする")
+                                                            .color(Color32::from_rgb(239, 68, 68))
+                                                            .strong(),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    let now = Utc::now();
+                                                    if let Some(qs) = &mut self.quota_store {
+                                                        if let Err(err) = qs.reset_usage(now) {
+                                                            self.set_status(err, true);
+                                                        } else {
+                                                            self.set_status(
+                                                                "今月のローカル消費文字数を 0 文字にリセットしました。",
+                                                                false,
+                                                            );
+                                                        }
+                                                    } else {
+                                                        self.fallback_quota.reset_usage(now);
+                                                        self.set_status(
+                                                            "今月のローカル消費文字数を 0 文字にリセットしました。",
+                                                            false,
+                                                        );
+                                                    }
+                                                    self.manual_quota_draft = "0".to_string();
+                                                    self.confirm_quota_reset = false;
+                                                }
+                                                if ui.button("キャンセル").clicked() {
+                                                    self.confirm_quota_reset = false;
+                                                }
+                                            }
+                                        });
+                                        metrics.col2_left_x[2] = override_row.response.rect.min.x;
+                                        ui.end_row();
+                                    });
+                            },
+                        );
+                        metrics.card_rects.push(card3_rect);
+                    });
+                });
+        });
+
+        metrics
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SettingsModalLayoutMetrics {
+    card_rects: Vec<Rect>,
+    col2_left_x: [f32; 3],
+    endpoint_rect: Rect,
+    region_rect: Rect,
+    api_toggle_btn_rect: Rect,
+    font_slider_rect: Rect,
+}
+
+impl Default for SettingsModalLayoutMetrics {
+    fn default() -> Self {
+        Self {
+            card_rects: Vec::new(),
+            col2_left_x: [0.0; 3],
+            endpoint_rect: Rect::NOTHING,
+            region_rect: Rect::NOTHING,
+            api_toggle_btn_rect: Rect::NOTHING,
+            font_slider_rect: Rect::NOTHING,
+        }
+    }
+}
+
+fn render_settings_section_card(
+    ui: &mut Ui,
+    dark: bool,
+    primary_reading_fg: Color32,
+    secondary_reading_fg: Color32,
+    title: &str,
+    subtitle: Option<&str>,
+    add_body: impl FnOnce(&mut Ui),
+) -> Rect {
+    let (card_fill, card_stroke) = if dark {
+        (
+            Color32::from_rgb(26, 31, 41),
+            Stroke::new(1.0_f32, Color32::from_rgb(48, 56, 72)),
+        )
+    } else {
+        (
+            Color32::from_rgb(255, 255, 255),
+            Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225)),
+        )
+    };
+
+    let resp = egui::Frame::new()
+        .fill(card_fill)
+        .stroke(card_stroke)
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.scope(|ui| {
+                ui.style_mut().spacing.item_spacing.y = 0.0;
+                ui.label(
+                    RichText::new(title)
+                        .size(14.0)
+                        .strong()
+                        .color(primary_reading_fg),
+                );
+                if let Some(desc) = subtitle {
+                    ui.add_space(3.0);
+                    ui.label(RichText::new(desc).size(11.5).color(secondary_reading_fg));
+                }
+                ui.add_space(6.0);
+                paint_subtle_card_divider(ui, dark);
+                ui.add_space(10.0);
+            });
+            add_body(ui);
+        });
+
+    resp.response.rect
+}
+
+fn render_settings_grid_label(ui: &mut Ui, label: &str, secondary_reading_fg: Color32) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(SETTINGS_LABEL_COL_WIDTH, 26.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_min_width(SETTINGS_LABEL_COL_WIDTH);
+            ui.set_max_width(SETTINGS_LABEL_COL_WIDTH);
+            ui.label(RichText::new(label).size(12.5).color(secondary_reading_fg));
+        },
+    );
+}
+
+impl eframe::App for TranslatorApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.expire_copy_feedback();
+        self.poll_worker_events();
+        self.sync_fonts_and_visuals(ctx);
+        self.track_viewport_size(ctx);
+
+        egui::TopBottomPanel::top("top_toolbar_panel")
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .inner_margin(egui::Margin::symmetric(8, 4)),
+            )
+            .show(ctx, |ui| {
+                self.render_top_toolbar(ctx, ui);
+            });
+
+        egui::TopBottomPanel::bottom("bottom_status_bar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let usage = self.current_quota_usage();
+                let pct = usage.usage_percentage();
+                let quota_color = if usage.used_chars >= usage.monthly_limit_chars {
+                    Color32::from_rgb(239, 68, 68)
+                } else if pct >= 85.0 {
+                    Color32::from_rgb(245, 158, 11)
+                } else {
+                    ui.visuals().text_color()
+                };
+
+                ui.label(
+                    RichText::new(format!(
+                        "F0 月次消費 ({} UTC): {} / 2,000,000 文字 ({:.2}%)",
+                        usage.period_utc_ym,
+                        format_chars_with_commas(usage.used_chars),
+                        pct
+                    ))
+                    .color(quota_color)
+                    .strong(),
+                );
+
+                ui.separator();
+
+                let msg_color = if self.status_is_error {
+                    Color32::from_rgb(239, 68, 68)
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(&self.status_message).color(msg_color))
+                        .truncate(),
+                );
+            });
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let full_rect = ui.available_rect_before_wrap();
+            let ratio = self.config.active_split_ratio();
+
+            match self.config.split_orientation {
+                SplitOrientation::LeftRight => {
+                    let usable_w = (full_rect.width() - SPLITTER_THICKNESS).max(20.0);
+                    let left_w = (usable_w * ratio).round();
+                    let left_rect = Rect::from_min_max(
+                        full_rect.min,
+                        Pos2::new(full_rect.min.x + left_w, full_rect.max.y),
+                    );
+                    let splitter_rect = Rect::from_min_max(
+                        Pos2::new(left_rect.max.x, full_rect.min.y),
+                        Pos2::new(left_rect.max.x + SPLITTER_THICKNESS, full_rect.max.y),
+                    );
+                    let right_rect = Rect::from_min_max(
+                        Pos2::new(splitter_rect.max.x, full_rect.min.y),
+                        full_rect.max,
+                    );
+
+                    let mut left_ui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(left_rect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    self.render_input_pane(ctx, &mut left_ui);
+
+                    let splitter_resp = ui.interact(
+                        splitter_rect,
+                        Id::new("central_lr_splitter"),
+                        Sense::click_and_drag(),
+                    );
+                    if splitter_resp.hovered() || splitter_resp.dragged() {
+                        ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                    }
+                    if splitter_resp.double_clicked() {
+                        self.config.set_active_split_ratio(0.50);
+                        self.save_config();
+                    } else if splitter_resp.dragged()
+                        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+                    {
+                        let new_ratio = ((pos.x - full_rect.min.x - SPLITTER_THICKNESS * 0.5)
+                            / usable_w)
+                            .clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX);
+                        self.config.set_active_split_ratio(new_ratio);
+                    }
+                    if splitter_resp.drag_stopped() {
+                        self.save_config();
+                    }
+                    paint_splitter_handle(ui, splitter_rect, true, &splitter_resp);
+
+                    let mut right_ui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(right_rect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    self.render_result_pane(ctx, &mut right_ui);
+                }
+
+                SplitOrientation::TopBottom => {
+                    let usable_h = (full_rect.height() - SPLITTER_THICKNESS).max(20.0);
+                    let top_h = (usable_h * ratio).round();
+                    let top_rect = Rect::from_min_max(
+                        full_rect.min,
+                        Pos2::new(full_rect.max.x, full_rect.min.y + top_h),
+                    );
+                    let splitter_rect = Rect::from_min_max(
+                        Pos2::new(full_rect.min.x, top_rect.max.y),
+                        Pos2::new(full_rect.max.x, top_rect.max.y + SPLITTER_THICKNESS),
+                    );
+                    let bottom_rect = Rect::from_min_max(
+                        Pos2::new(full_rect.min.x, splitter_rect.max.y),
+                        full_rect.max,
+                    );
+
+                    let mut top_ui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(top_rect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    self.render_input_pane(ctx, &mut top_ui);
+
+                    let splitter_resp = ui.interact(
+                        splitter_rect,
+                        Id::new("central_tb_splitter"),
+                        Sense::click_and_drag(),
+                    );
+                    if splitter_resp.hovered() || splitter_resp.dragged() {
+                        ctx.set_cursor_icon(CursorIcon::ResizeVertical);
+                    }
+                    if splitter_resp.double_clicked() {
+                        self.config.set_active_split_ratio(0.50);
+                        self.save_config();
+                    } else if splitter_resp.dragged()
+                        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+                    {
+                        let new_ratio = ((pos.y - full_rect.min.y - SPLITTER_THICKNESS * 0.5)
+                            / usable_h)
+                            .clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX);
+                        self.config.set_active_split_ratio(new_ratio);
+                    }
+                    if splitter_resp.drag_stopped() {
+                        self.save_config();
+                    }
+                    paint_splitter_handle(ui, splitter_rect, false, &splitter_resp);
+
+                    let mut bottom_ui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(bottom_rect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    self.render_result_pane(ctx, &mut bottom_ui);
+                }
+            }
+        });
+
+        self.render_settings_modal(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_config();
+    }
+}
+
+fn paint_splitter_handle(ui: &mut Ui, rect: Rect, vertical_bar: bool, resp: &egui::Response) {
+    let active = resp.hovered() || resp.dragged();
+    let line_color = if active {
+        ui.visuals().selection.bg_fill
+    } else {
+        ui.visuals().widgets.noninteractive.bg_stroke.color
+    };
+    let thickness: f32 = if active { 2.0 } else { 1.0 };
+    let center = rect.center();
+    if vertical_bar {
+        ui.painter().line_segment(
+            [
+                Pos2::new(center.x, rect.min.y + 4.0),
+                Pos2::new(center.x, rect.max.y - 4.0),
+            ],
+            Stroke::new(thickness, line_color),
+        );
+    } else {
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.min.x + 4.0, center.y),
+                Pos2::new(rect.max.x - 4.0, center.y),
+            ],
+            Stroke::new(thickness, line_color),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_sentence_card(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    card: &SentenceCard,
+    dark: bool,
+    card_copied: bool,
+    font_size: f32,
+    pointer_pos: Option<Pos2>,
+    latched_context_words: &mut HashMap<usize, String>,
+    new_copy_feedback: &mut Option<CopyTargetId>,
+    deferred_action: &mut Option<DeferredUiAction>,
+    copy_status: &mut Option<String>,
+) -> egui::Response {
+    ui.push_id(("sentence_card", card.index), |ui| {
+        let card_stroke = Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
+        let card_fill = if dark {
+            Color32::from_rgb(24, 28, 36)
+        } else {
+            Color32::from_rgb(248, 250, 252)
+        };
+
+        // Keep the outer Frame strictly non-clickable (Sense::hover()) so its post-children
+        // WidgetRect never occludes copy_icon_button or steals clicks from selectable labels.
+        let inner = egui::Frame::new()
+            .fill(card_fill)
+            .stroke(card_stroke)
+            .corner_radius(6.0)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+
+                let copy_resp = ui
+                    .horizontal(|ui| {
+                        let idx_resp = ui.label(
+                            RichText::new(format!("#{}", card.index + 1))
+                                .size(11.5)
+                                .color(ui.visuals().weak_text_color()),
+                        );
+
+                        let (copy_btn_resp, header_gap_resp) = ui
+                            .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let tip = if card_copied {
+                                    "コピーしました"
+                                } else {
+                                    "この文の訳文をコピー"
+                                };
+                                let btn_resp = copy_icon_button(ui, dark, card_copied, tip);
+                                if btn_resp.clicked() {
+                                    ctx.copy_text(card.translated_text.clone());
+                                    *new_copy_feedback =
+                                        Some(CopyTargetId::SentenceCard(card.index));
+                                    *copy_status = Some(format!(
+                                        "#{} の訳文をコピーしました。",
+                                        card.index + 1
+                                    ));
+                                }
+
+                                let rem_w = ui.available_width();
+                                let gap_resp = if rem_w > 1.0 {
+                                    Some(
+                                        ui.allocate_exact_size(
+                                            egui::vec2(rem_w, crate::icons::COPY_ICON_BTN_SIZE.y),
+                                            Sense::hover(),
+                                        )
+                                        .1,
+                                    )
+                                } else {
+                                    None
+                                };
+                                (btn_resp, gap_resp)
+                            })
+                            .inner;
+
+                        for header_part in [Some(idx_resp), header_gap_resp].into_iter().flatten() {
+                            let header_hit = header_part.interact(Sense::click());
+                            if header_hit.secondary_clicked() {
+                                latched_context_words.remove(&card.index);
+                            }
+                            header_hit.context_menu(|ui| {
+                                render_card_context_menu(
+                                    ui,
+                                    ctx,
+                                    card,
+                                    None,
+                                    deferred_action,
+                                    copy_status,
+                                );
+                            });
+                        }
+
+                        copy_btn_resp
+                    })
+                    .inner;
+
+                ui.add_space(2.0);
+
+                let (_, primary_reading_fg, secondary_reading_fg) = reading_palette(dark);
+                let (src_resp, src_galley) = render_selectable_sentence_label(
+                    ui,
+                    &card.source_text,
+                    secondary_reading_fg,
+                    font_size,
+                );
+
+                ui.add_space(4.0);
+
+                let (trans_resp, trans_galley) = render_selectable_sentence_label(
+                    ui,
+                    &card.translated_text,
+                    primary_reading_fg,
+                    font_size + 0.5,
+                );
+
+                if src_resp.secondary_clicked() {
+                    if let Some(word) = char_index_at_pointer(
+                        &card.source_text,
+                        &src_galley,
+                        src_resp.rect,
+                        pointer_pos,
+                    )
+                    .and_then(|ch_idx| extract_word_at_char(&card.source_text, ch_idx))
+                    {
+                        latched_context_words.insert(card.index, word);
+                    } else {
+                        latched_context_words.remove(&card.index);
+                    }
+                } else if trans_resp.secondary_clicked() {
+                    if let Some(word) = char_index_at_pointer(
+                        &card.translated_text,
+                        &trans_galley,
+                        trans_resp.rect,
+                        pointer_pos,
+                    )
+                    .and_then(|ch_idx| extract_word_at_char(&card.translated_text, ch_idx))
+                    {
+                        latched_context_words.insert(card.index, word);
+                    } else {
+                        latched_context_words.remove(&card.index);
+                    }
+                }
+
+                let latched_word = latched_context_words.get(&card.index).cloned();
+
+                src_resp.context_menu(|ui| {
+                    render_card_context_menu(
+                        ui,
+                        ctx,
+                        card,
+                        latched_word.as_deref(),
+                        deferred_action,
+                        copy_status,
+                    );
+                });
+                trans_resp.context_menu(|ui| {
+                    render_card_context_menu(
+                        ui,
+                        ctx,
+                        card,
+                        latched_word.as_deref(),
+                        deferred_action,
+                        copy_status,
+                    );
+                });
+
+                copy_resp
+            });
+
+        ui.add_space(8.0);
+        inner.inner
+    })
+    .inner
+}
+
+fn render_selectable_sentence_label(
+    ui: &mut Ui,
+    text: &str,
+    fg_color: Color32,
+    font_size: f32,
+) -> (egui::Response, Arc<egui::Galley>) {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = ui.available_width().max(40.0);
+    job.append(
+        text,
+        0.0,
+        TextFormat {
+            font_id: FontId::proportional(font_size),
+            color: fg_color,
+            ..Default::default()
+        },
+    );
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let resp = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
+    (resp, galley)
+}
+
+fn char_index_at_pointer(
+    text: &str,
+    galley: &egui::Galley,
+    label_rect: Rect,
+    pointer_pos: Option<Pos2>,
+) -> Option<usize> {
+    let p_pos = pointer_pos?;
+    if !label_rect.expand(2.0).contains(p_pos) {
+        return None;
+    }
+    let rel_pos = p_pos - label_rect.min;
+    let cursor = galley.cursor_from_pos(rel_pos);
+    let row = galley.rows.get(cursor.rcursor.row)?;
+    let row_rect = row.rect;
+    if rel_pos.y < row_rect.min.y - 2.0
+        || rel_pos.y > row_rect.max.y + 2.0
+        || rel_pos.x < row_rect.min.x - 2.0
+        || rel_pos.x > row_rect.max.x + 4.0
+    {
+        return None;
+    }
+
+    let total_chars = text.chars().count();
+    if total_chars == 0 {
+        return None;
+    }
+    let caret_rect = galley.pos_from_cursor(&cursor);
+    let raw_idx = cursor.ccursor.index;
+    let adjusted_idx = if rel_pos.x < caret_rect.min.x && raw_idx > 0 {
+        raw_idx - 1
+    } else {
+        raw_idx
+    };
+    Some(adjusted_idx.min(total_chars - 1))
+}
+
+fn render_card_context_menu(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    card: &SentenceCard,
+    hovered_word: Option<&str>,
+    deferred_action: &mut Option<DeferredUiAction>,
+    copy_status: &mut Option<String>,
+) {
+    if let Some(word) = hovered_word
+        && !word.trim().is_empty()
+    {
+        let clean = word.trim();
+        if ui.button(format!("「{clean}」をコピー")).clicked() {
+            ctx.copy_text(clean.to_string());
+            *copy_status = Some(format!("「{clean}」をコピーしました。"));
+            ui.close_menu();
+        }
+        if ui.button(format!("「{clean}」を辞書引き")).clicked() {
+            *deferred_action = Some(DeferredUiAction::LookupWordInDictionary(clean.to_string()));
+            ui.close_menu();
+        }
+        ui.separator();
+    }
+
+    if ui.button("訳文をコピー").clicked() {
+        ctx.copy_text(card.translated_text.clone());
+        *copy_status = Some(format!("#{} の訳文をコピーしました。", card.index + 1));
+        ui.close_menu();
+    }
+    if ui.button("原文をコピー").clicked() {
+        ctx.copy_text(card.source_text.clone());
+        *copy_status = Some(format!("#{} の原文をコピーしました。", card.index + 1));
+        ui.close_menu();
+    }
+    if ui.button("原文＋訳文をペアでコピー").clicked() {
+        let pair = format!("{}\n{}", card.source_text, card.translated_text);
+        ctx.copy_text(pair);
+        *copy_status = Some(format!(
+            "#{} の原文＋訳文ペアをコピーしました。",
+            card.index + 1
+        ));
+        ui.close_menu();
+    }
+    if ui.button("この原文を入力欄へセット").clicked() {
+        *deferred_action = Some(DeferredUiAction::SetInputText(card.source_text.clone()));
+        ui.close_menu();
+    }
+}
+
+fn paint_subtle_card_divider(ui: &mut Ui, dark: bool) {
+    let width = ui.available_width().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), Sense::hover());
+    let div_color = if dark {
+        Color32::from_rgba_unmultiplied(148, 163, 184, 36)
+    } else {
+        Color32::from_rgba_unmultiplied(100, 116, 139, 36)
+    };
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.min.x, rect.center().y),
+            Pos2::new(rect.max.x, rect.center().y),
+        ],
+        Stroke::new(1.0_f32, div_color),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_dictionary_examples_list(
+    ui: &mut Ui,
+    cand_idx: usize,
+    examples: &[DictionaryExample],
+    dark: bool,
+    font_size: f32,
+    primary_reading_fg: Color32,
+    secondary_reading_fg: Color32,
+    hl_bg: Color32,
+    hl_fg: Color32,
+) -> Vec<Rect> {
+    let bar_color = if dark {
+        Color32::from_rgba_unmultiplied(59, 130, 246, 195)
+    } else {
+        Color32::from_rgba_unmultiplied(37, 99, 235, 175)
+    };
+    let mut pair_rects = Vec::with_capacity(examples.len());
+
+    ui.scope(|ui| {
+        ui.style_mut().spacing.item_spacing.y = 0.0;
+        for (ex_idx, ex) in examples.iter().enumerate() {
+            ui.push_id(("dict_example", cand_idx, ex_idx), |ui| {
+                // Keep outer example Frame strictly non-clickable (Sense::hover()) so the painted
+                // accent bar never intercepts clicks or partial drag-selection on example sentences.
+                let pair_frame = egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 13,
+                        right: 2,
+                        top: 1,
+                        bottom: 1,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.style_mut().spacing.item_spacing.y = 2.5;
+                        render_highlighted_example(
+                            ui,
+                            ex,
+                            font_size,
+                            primary_reading_fg,
+                            secondary_reading_fg,
+                            hl_bg,
+                            hl_fg,
+                        );
+                    });
+
+                let pair_rect = pair_frame.response.rect;
+                let bar_max_y = (pair_rect.max.y - 1.5).max(pair_rect.min.y + 4.0);
+                let bar_rect = Rect::from_min_max(
+                    Pos2::new(pair_rect.min.x + 1.0, pair_rect.min.y + 1.5),
+                    Pos2::new(pair_rect.min.x + 4.0, bar_max_y),
+                );
+                ui.painter()
+                    .rect_filled(bar_rect, egui::CornerRadius::same(2), bar_color);
+                pair_rects.push(pair_rect);
+            });
+
+            if ex_idx + 1 < examples.len() {
+                ui.add_space(11.0);
+            }
+        }
+    });
+
+    pair_rects
+}
+
+fn render_highlighted_example(
+    ui: &mut Ui,
+    ex: &DictionaryExample,
+    font_size: f32,
+    primary_reading_fg: Color32,
+    secondary_reading_fg: Color32,
+    hl_bg: Color32,
+    hl_fg: Color32,
+) {
+    let font_id = FontId::proportional(font_size);
+    let src_normal = TextFormat {
+        font_id: font_id.clone(),
+        color: secondary_reading_fg,
+        ..Default::default()
+    };
+    let tgt_normal = TextFormat {
+        font_id: font_id.clone(),
+        color: primary_reading_fg,
+        ..Default::default()
+    };
+    let hl_fmt = TextFormat {
+        font_id,
+        color: hl_fg,
+        background: hl_bg,
+        ..Default::default()
+    };
+
+    let mut src_job = LayoutJob::default();
+    src_job.wrap.max_width = ui.available_width().max(40.0);
+    src_job.append(&ex.source_prefix, 0.0, src_normal.clone());
+    src_job.append(&ex.source_term, 0.0, hl_fmt.clone());
+    src_job.append(&ex.source_suffix, 0.0, src_normal);
+    ui.add(egui::Label::new(src_job).selectable(true));
+
+    let mut tgt_job = LayoutJob::default();
+    tgt_job.wrap.max_width = ui.available_width().max(40.0);
+    tgt_job.append(&ex.target_prefix, 0.0, tgt_normal.clone());
+    tgt_job.append(&ex.target_term, 0.0, hl_fmt);
+    tgt_job.append(&ex.target_suffix, 0.0, tgt_normal);
+    ui.add(egui::Label::new(tgt_job).selectable(true));
+}
+
+fn load_windows_candidate_fonts() -> HashMap<String, Arc<FontData>> {
+    let fonts_dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+
+    let mut loaded = HashMap::new();
+    for (family_label, filename) in FONT_CANDIDATES {
+        let full_path = fonts_dir.join(filename);
+        if let Ok(bytes) = fs::read(&full_path) {
+            loaded.insert(
+                (*family_label).to_string(),
+                Arc::new(FontData::from_owned(bytes)),
+            );
+        }
+    }
+    loaded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::Modifiers;
+
+    fn enter_key_event(modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn japanese_ime_enter_guard_blocks_submission_during_ime_events() {
+        // Bare Enter with focus and zero IME events -> BareEnter submission
+        let normal_events = vec![enter_key_event(Modifiers::NONE)];
+        assert_eq!(
+            evaluate_ime_safe_submit(&normal_events, true, true, false),
+            SubmitTrigger::BareEnter
+        );
+
+        // Bare Enter when an Ime(Commit) or Ime(Preedit) event exists in frame -> BLOCKED
+        let ime_commit_frame = vec![
+            egui::Event::Ime(egui::ImeEvent::Commit("変換確定".to_string())),
+            enter_key_event(Modifiers::NONE),
+        ];
+        assert_eq!(
+            evaluate_ime_safe_submit(&ime_commit_frame, true, true, false),
+            SubmitTrigger::None
+        );
+
+        // Bare Enter while preedit was active -> BLOCKED
+        assert_eq!(
+            evaluate_ime_safe_submit(&normal_events, true, true, true),
+            SubmitTrigger::None
+        );
+
+        // Shift+Enter -> inserts newline (SubmitTrigger::None)
+        let shift_enter = vec![enter_key_event(Modifiers::SHIFT)];
+        assert_eq!(
+            evaluate_ime_safe_submit(&shift_enter, true, true, false),
+            SubmitTrigger::None
+        );
+
+        // Ctrl+Enter -> ALWAYS submits regardless of enter_to_submit checkbox
+        let ctrl_enter = vec![enter_key_event(Modifiers::CTRL)];
+        assert_eq!(
+            evaluate_ime_safe_submit(&ctrl_enter, false, false, false),
+            SubmitTrigger::CtrlEnter
+        );
+    }
+
+    #[test]
+    fn sentence_card_copy_icon_button_receives_hover_and_primary_click_with_context_menus() {
+        let cards = build_sentence_cards("Cats sleep.", "猫は眠る。", None);
+        assert_eq!(cards.len(), 1);
+        let card = &cards[0];
+
+        let ctx = egui::Context::default();
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 360.0));
+        let mut latched_words = HashMap::new();
+
+        let mut run_card_frame = |events: Vec<egui::Event>| {
+            let raw_input = egui::RawInput {
+                screen_rect: Some(screen_rect),
+                events,
+                ..Default::default()
+            };
+            let mut copy_rect = Rect::NOTHING;
+            let mut copy_hovered = false;
+            let mut copy_clicked = false;
+            let mut copy_feedback = None;
+            let mut deferred = None;
+            let mut status = None;
+
+            let _ = ctx.run(raw_input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let pointer_pos =
+                        ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+                    let resp = render_sentence_card(
+                        ui,
+                        ctx,
+                        card,
+                        true,
+                        false,
+                        15.0,
+                        pointer_pos,
+                        &mut latched_words,
+                        &mut copy_feedback,
+                        &mut deferred,
+                        &mut status,
+                    );
+                    copy_rect = resp.rect;
+                    copy_hovered = resp.hovered();
+                    copy_clicked = resp.clicked();
+                });
+            });
+
+            (copy_rect, copy_hovered, copy_clicked, copy_feedback, status)
+        };
+
+        // Pass 1: Initial layout pass establishes widget rects in egui memory.
+        let (copy_rect, _, _, _, _) = run_card_frame(Vec::new());
+        assert!(
+            (copy_rect.width() - 30.0).abs() < 1e-3 && (copy_rect.height() - 26.0).abs() < 1e-3,
+            "Unexpected copy button rect: {copy_rect:?}"
+        );
+        let target_pos = copy_rect.center();
+
+        // Pass 2: Move pointer over copy_icon_button and press Primary mouse button.
+        let (_, hovered_on_press, clicked_on_press, _, _) = run_card_frame(vec![
+            egui::Event::PointerMoved(target_pos),
+            egui::Event::PointerButton {
+                pos: target_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        assert!(
+            hovered_on_press,
+            "Expected copy_icon_button to be hovered (unoccluded by outer Frame)"
+        );
+        assert!(!clicked_on_press);
+
+        // Pass 3: Release Primary mouse button over copy_icon_button -> must fire clicked()!
+        let (_, hovered_on_release, clicked_on_release, copy_feedback, status) =
+            run_card_frame(vec![
+                egui::Event::PointerMoved(target_pos),
+                egui::Event::PointerButton {
+                    pos: target_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        assert!(hovered_on_release);
+        assert!(
+            clicked_on_release,
+            "Expected primary click on Sentence Card copy_icon_button to succeed"
+        );
+        assert_eq!(copy_feedback, Some(CopyTargetId::SentenceCard(0)));
+        assert_eq!(status.as_deref(), Some("#1 の訳文をコピーしました。"));
+    }
+
+    #[test]
+    fn dark_and_light_reading_palettes_maintain_high_contrast() {
+        let (dark_editor, dark_primary, dark_secondary) = reading_palette(true);
+        assert_eq!(dark_editor, Color32::from_rgb(243, 246, 252));
+        assert_eq!(dark_primary, Color32::from_rgb(243, 246, 252));
+        assert_eq!(dark_secondary, Color32::from_rgb(186, 198, 216));
+        assert!(dark_editor.r() >= 235 && dark_editor.g() >= 235 && dark_editor.b() >= 235);
+        assert!(dark_primary.r() >= 235 && dark_primary.g() >= 235 && dark_primary.b() >= 235);
+        assert!(
+            dark_secondary.r() >= 175 && dark_secondary.g() >= 175 && dark_secondary.b() >= 175
+        );
+
+        let (light_editor, light_primary, light_secondary) = reading_palette(false);
+        assert_eq!(light_editor, Color32::from_rgb(15, 23, 42));
+        assert_eq!(light_primary, Color32::from_rgb(15, 23, 42));
+        assert_eq!(light_secondary, Color32::from_rgb(71, 85, 105));
+        assert!(light_primary.r() <= 30 && light_primary.g() <= 30 && light_primary.b() <= 50);
+        assert!(light_secondary.r() <= 90 && light_secondary.g() <= 95);
+    }
+
+    #[test]
+    fn ime_confirmation_enter_never_inserts_newline_in_multiline_text_edit() {
+        fn key_enter(pressed: bool, repeat: bool, modifiers: Modifiers) -> egui::Event {
+            egui::Event::Key {
+                key: Key::Enter,
+                physical_key: Some(Key::Enter),
+                pressed,
+                repeat,
+                modifiers,
+            }
+        }
+
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 360.0));
+        let input_id = Id::new(INPUT_TEXT_EDIT_ID);
+
+        for enter_to_submit in [true, false] {
+            let ctx = egui::Context::default();
+            let mut text = String::new();
+            let mut ime_preedit_active = false;
+            let mut suppress_ime_enter_until_release = false;
+
+            let run_editor_frame = |ctx: &egui::Context,
+                                    text: &mut String,
+                                    enter_to_submit: bool,
+                                    ime_preedit_active: &mut bool,
+                                    suppress_until_release: &mut bool,
+                                    events: Vec<egui::Event>| {
+                let mut trigger = SubmitTrigger::None;
+                let raw_input = egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw_input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let has_focus = ctx.memory(|m| m.has_focus(input_id));
+                        trigger = ctx.input_mut(|i| {
+                            filter_input_ime_and_enter_events(
+                                &mut i.events,
+                                enter_to_submit,
+                                has_focus,
+                                ime_preedit_active,
+                                suppress_until_release,
+                            )
+                        });
+                        ui.add(
+                            egui::TextEdit::multiline(text)
+                                .id(input_id)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                });
+                trigger
+            };
+
+            // Initial layout + focus acquisition on TextEdit::multiline
+            let _ = run_editor_frame(
+                &ctx,
+                &mut text,
+                enter_to_submit,
+                &mut ime_preedit_active,
+                &mut suppress_ime_enter_until_release,
+                Vec::new(),
+            );
+            ctx.memory_mut(|m| m.request_focus(input_id));
+
+            // Case A: Windows sends standalone Ime(Enabled) on focus, then Preedit("じっき"),
+            // then same-frame [Key(Enter, pressed: true), Ime(Disabled), Ime(Commit("実機")), Ime(Disabled), Key(Enter, pressed: false)].
+            let trig_enabled = run_editor_frame(
+                &ctx,
+                &mut text,
+                enter_to_submit,
+                &mut ime_preedit_active,
+                &mut suppress_ime_enter_until_release,
+                vec![egui::Event::Ime(egui::ImeEvent::Enabled)],
+            );
+            assert_eq!(trig_enabled, SubmitTrigger::None);
+            assert!(!ime_preedit_active);
+
+            let trig_preedit_a = run_editor_frame(
+                &ctx,
+                &mut text,
+                enter_to_submit,
+                &mut ime_preedit_active,
+                &mut suppress_ime_enter_until_release,
+                vec![egui::Event::Ime(egui::ImeEvent::Preedit(
+                    "じっき".to_string(),
+                ))],
+            );
+            assert_eq!(trig_preedit_a, SubmitTrigger::None);
+            assert!(ime_preedit_active);
+
+            let trig_commit_a = run_editor_frame(
+                &ctx,
+                &mut text,
+                enter_to_submit,
+                &mut ime_preedit_active,
+                &mut suppress_ime_enter_until_release,
+                vec![
+                    key_enter(true, false, Modifiers::NONE),
+                    egui::Event::Ime(egui::ImeEvent::Disabled),
+                    egui::Event::Ime(egui::ImeEvent::Commit("実機".to_string())),
+                    egui::Event::Ime(egui::ImeEvent::Disabled),
+                    key_enter(false, false, Modifiers::NONE),
+                ],
+            );
+            assert_eq!(trig_commit_a, SubmitTrigger::None);
+            assert_eq!(
+                text, "実機",
+                "Same-frame IME confirmation Enter inserted newline when enter_to_submit={enter_to_submit}"
+            );
+            assert!(!ime_preedit_active);
+            assert!(!suppress_ime_enter_until_release);
+
+            // Case B: Split-frame IME confirmation + held auto-repeat Enter across frames
+            let _ = run_editor_frame(
+                &ctx,
+                &mut text,
+                enter_to_submit,
+                &mut ime_preedit_active,
+                &mut suppress_ime_enter_until_release,
+                vec![egui::Event::Ime(egui::ImeEvent::Preedit(
+                    "かくにん".to_string(),
+                ))],
+            );
+            assert!(ime_preedit_active);
+
+            // Frame 2: VK_PROCESSKEY Key(Enter, pressed: true) arrives one frame BEFORE Ime(Commit)
+            let trig_split_press = run_editor_frame(
+                &ctx,
+                &mut text,
+                enter_to_submit,
+                &mut ime_preedit_active,
+                &mut suppress_ime_enter_until_release,
+                vec![key_enter(true, false, Modifiers::NONE)],
+            );
+            assert_eq!(trig_split_press, SubmitTrigger::None);
+            assert!(suppress_ime_enter_until_release);
+
+            // Frame 3: Ime(Commit("確認")) + Ime(Disabled) (key still held down -> suppress_ime_enter_until_release stays true)
+            let trig_split_commit = run_editor_frame(
+                &ctx,
+                &mut text,
+                enter_to_submit,
+                &mut ime_preedit_active,
+                &mut suppress_ime_enter_until_release,
+                vec![
+                    egui::Event::Ime(egui::ImeEvent::Commit("確認".to_string())),
+                    egui::Event::Ime(egui::ImeEvent::Disabled),
+                ],
+            );
+            assert_eq!(trig_split_commit, SubmitTrigger::None);
+            assert_eq!(text, "実機確認");
+            assert!(suppress_ime_enter_until_release);
+
+            // Frame 4: Held auto-repeat Key(Enter, repeat: true) followed by Key(Enter, pressed: false)
+            let trig_repeat_release = run_editor_frame(
+                &ctx,
+                &mut text,
+                enter_to_submit,
+                &mut ime_preedit_active,
+                &mut suppress_ime_enter_until_release,
+                vec![
+                    key_enter(true, true, Modifiers::NONE),
+                    key_enter(false, false, Modifiers::NONE),
+                ],
+            );
+            assert_eq!(trig_repeat_release, SubmitTrigger::None);
+            assert_eq!(
+                text, "実機確認",
+                "Split-frame/repeat IME Enter inserted newline when enter_to_submit={enter_to_submit}"
+            );
+            assert!(!suppress_ime_enter_until_release);
+
+            // Case C: Normal English/post-commit bare Enter after standalone Ime(Enabled)
+            let _ = run_editor_frame(
+                &ctx,
+                &mut text,
+                enter_to_submit,
+                &mut ime_preedit_active,
+                &mut suppress_ime_enter_until_release,
+                vec![egui::Event::Ime(egui::ImeEvent::Enabled)],
+            );
+            let trig_normal_enter = run_editor_frame(
+                &ctx,
+                &mut text,
+                enter_to_submit,
+                &mut ime_preedit_active,
+                &mut suppress_ime_enter_until_release,
+                vec![
+                    key_enter(true, false, Modifiers::NONE),
+                    key_enter(false, false, Modifiers::NONE),
+                ],
+            );
+            if enter_to_submit {
+                assert_eq!(trig_normal_enter, SubmitTrigger::BareEnter);
+                assert_eq!(text, "実機確認");
+            } else {
+                assert_eq!(trig_normal_enter, SubmitTrigger::None);
+                assert_eq!(text, "実機確認\n");
+            }
+
+            // Case D: Shift+Enter ALWAYS inserts '\n' without submitting
+            let expected_after_shift = format!("{text}\n");
+            let trig_shift_enter = run_editor_frame(
+                &ctx,
+                &mut text,
+                enter_to_submit,
+                &mut ime_preedit_active,
+                &mut suppress_ime_enter_until_release,
+                vec![
+                    key_enter(true, false, Modifiers::SHIFT),
+                    key_enter(false, false, Modifiers::SHIFT),
+                ],
+            );
+            assert_eq!(trig_shift_enter, SubmitTrigger::None);
+            assert_eq!(text, expected_after_shift);
+        }
+    }
+
+    #[test]
+    fn dictionary_examples_accent_bar_renders_multi_pair_layout_without_id_collisions() {
+        let examples = vec![
+            DictionaryExample {
+                source_prefix: "You can ".to_string(),
+                source_term: "override".to_string(),
+                source_suffix: " the default setting.".to_string(),
+                target_prefix: "既定の設定を".to_string(),
+                target_term: "上書き".to_string(),
+                target_suffix: "できます。".to_string(),
+            },
+            DictionaryExample {
+                source_prefix: "Manual ".to_string(),
+                source_term: "override".to_string(),
+                source_suffix: " is available during emergencies.".to_string(),
+                target_prefix: "緊急時には手動での".to_string(),
+                target_term: "上書き".to_string(),
+                target_suffix: "操作が可能です。".to_string(),
+            },
+            DictionaryExample {
+                source_prefix: "When multiple configuration layers exist, local policies "
+                    .to_string(),
+                source_term: "override".to_string(),
+                source_suffix:
+                    " inherited global defaults across every active workspace environment."
+                        .to_string(),
+                target_prefix: "複数の設定レイヤーが存在する場合、ローカルポリシーは全体の既定値を"
+                    .to_string(),
+                target_term: "上書き".to_string(),
+                target_suffix: "してすべてのアクティブな環境に適用されます。".to_string(),
+            },
+        ];
+
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(380.0, 480.0));
+
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            let (_, primary_fg, secondary_fg) = reading_palette(dark);
+            let (hl_bg, hl_fg) = if dark {
+                (
+                    Color32::from_rgb(217, 119, 6),
+                    Color32::from_rgb(255, 251, 235),
+                )
+            } else {
+                (
+                    Color32::from_rgb(254, 240, 138),
+                    Color32::from_rgb(15, 23, 42),
+                )
+            };
+
+            let mut last_rects = Vec::new();
+            for _pass in 0..2 {
+                let raw_input = egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw_input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        paint_subtle_card_divider(ui, dark);
+                        ui.add_space(8.0);
+                        last_rects = render_dictionary_examples_list(
+                            ui,
+                            0,
+                            &examples,
+                            dark,
+                            14.5,
+                            primary_fg,
+                            secondary_fg,
+                            hl_bg,
+                            hl_fg,
+                        );
+                    });
+                });
+            }
+
+            assert_eq!(last_rects.len(), 3);
+            for (idx, r) in last_rects.iter().enumerate() {
+                assert!(
+                    r.width() > 100.0 && r.height() > 20.0,
+                    "Invalid example pair #{idx} rect in dark={dark}: {r:?}"
+                );
+            }
+            // Verify exact 11.0 px inter-pair spacing rhythm and multi-line expansion on pair #3
+            assert!(((last_rects[1].min.y - last_rects[0].max.y) - 11.0).abs() < 0.5);
+            assert!(((last_rects[2].min.y - last_rects[1].max.y) - 11.0).abs() < 0.5);
+            assert!(
+                last_rects[2].height() >= last_rects[0].height(),
+                "Multi-line wrapped example pair must expand vertically"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_modal_three_section_cards_align_columns_cleanly() {
+        assert!((SETTINGS_LABEL_COL_WIDTH - 144.0).abs() < f32::EPSILON);
+
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(960.0, 820.0));
+
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            let (cmd_tx, _cmd_rx) = mpsc::channel();
+            let (_evt_tx, evt_rx) = mpsc::channel();
+            let cred_store: Arc<dyn CredentialStore> =
+                Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+            let mut cfg = AppConfig {
+                dark_mode: dark,
+                font_size: 15.0,
+                ..AppConfig::default()
+            };
+            cfg.sanitize();
+
+            let mut app = TranslatorApp {
+                endpoint_draft: cfg.azure_endpoint.clone(),
+                region_draft: cfg.azure_region.clone(),
+                config: cfg,
+                config_store: None,
+                quota_store: None,
+                fallback_quota: QuotaUsage::default(),
+                cred_store,
+                loaded_system_fonts: HashMap::new(),
+                applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+                applied_theme_key: None,
+                direction: LanguageDirection::AutoJaEn,
+                query_mode: QueryMode::Auto,
+                input_text: String::new(),
+                ime_preedit_active: false,
+                suppress_ime_enter_until_release: false,
+                result_view: ResultView::Empty,
+                latched_context_words: HashMap::new(),
+                copy_feedback: None,
+                worker_tx: cmd_tx,
+                worker_rx: evt_rx,
+                next_request_id: 1,
+                active_query_id: None,
+                active_conn_test_id: None,
+                show_settings_modal: true,
+                api_key_draft: String::new(),
+                show_api_key: false,
+                has_saved_api_key: true,
+                manual_quota_draft: "12500".to_string(),
+                confirm_quota_reset: false,
+                status_message: String::new(),
+                status_is_error: false,
+                pending_programmatic_resize_frames: 0,
+            };
+
+            let mut run_modal_pass = |font_size: f32| {
+                app.config.font_size = font_size;
+                app.sync_fonts_and_visuals(&ctx);
+                let mut metrics = SettingsModalLayoutMetrics::default();
+                let raw_input = egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw_input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_width(532.0);
+                        metrics = app.render_settings_modal_contents(ctx, ui);
+                    });
+                });
+                metrics
+            };
+
+            // Warm-up + measure at default 15.0 px and max 22.0 px body font size
+            let _ = run_modal_pass(15.0);
+            let m15 = run_modal_pass(15.0);
+            let m22 = run_modal_pass(22.0);
+
+            assert_eq!(m15.card_rects.len(), 3);
+            assert_eq!(m22.card_rects.len(), 3);
+
+            // Verify 12.0 px inter-card spacing between the 3 elevated section cards
+            assert!(((m15.card_rects[1].min.y - m15.card_rects[0].max.y) - 12.0).abs() < 0.5);
+            assert!(((m15.card_rects[2].min.y - m15.card_rects[1].max.y) - 12.0).abs() < 0.5);
+
+            // Verify unified Column-2 left X alignment across all 3 section cards
+            assert!(
+                (m15.col2_left_x[0] - m15.col2_left_x[1]).abs() < 1.0
+                    && (m15.col2_left_x[1] - m15.col2_left_x[2]).abs() < 1.0,
+                "Column 2 left edges misaligned across cards: {:?}",
+                m15.col2_left_x
+            );
+
+            // Verify Endpoint input, Region input, and API key [表示]/[隠す] button align flush on right edge
+            assert!(
+                (m15.endpoint_rect.max.x - m15.region_rect.max.x).abs() < 1.0,
+                "Endpoint and Region right edges differ: {:?} vs {:?}",
+                m15.endpoint_rect,
+                m15.region_rect
+            );
+            assert!(
+                (m15.endpoint_rect.max.x - m15.api_toggle_btn_rect.max.x).abs() < 1.0,
+                "Endpoint right edge and API toggle button right edge differ: {:?} vs {:?}",
+                m15.endpoint_rect,
+                m15.api_toggle_btn_rect
+            );
+
+            // Verify pinned modal font metrics keep the font-size slider stationary when font_size changes 15 -> 22 px
+            assert!(
+                (m15.font_slider_rect.min.y - m22.font_slider_rect.min.y).abs() < 1.0
+                    && (m15.font_slider_rect.height() - m22.font_slider_rect.height()).abs() < 1.0,
+                "Font-size slider shifted when body font_size changed 15->22: {:?} vs {:?}",
+                m15.font_slider_rect,
+                m22.font_slider_rect
+            );
+        }
+    }
+}

@@ -1,0 +1,1007 @@
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+
+use eframe::egui::epaint::PathShape;
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, CursorIcon, FontId, Painter, Pos2, Rect, Response, Sense,
+    Shape, Stroke, StrokeKind, Ui, Vec2,
+};
+
+pub const ICON_BTN_SIZE: Vec2 = egui::vec2(32.0, 28.0);
+pub const BADGE_BTN_SIZE: Vec2 = egui::vec2(46.0, 28.0);
+pub const COPY_ICON_BTN_SIZE: Vec2 = egui::vec2(30.0, 26.0);
+pub const COPY_ALL_BADGE_SIZE: Vec2 = egui::vec2(58.0, 26.0);
+pub const RETRANSLATE_BADGE_SIZE: Vec2 = egui::vec2(68.0, 26.0);
+pub const EXAMPLE_TOGGLE_BADGE_SIZE: Vec2 = egui::vec2(56.0, 26.0);
+
+const CRESCENT_OUTER_RADIUS: f32 = 6.8;
+const CRESCENT_INNER_RADIUS: f32 = 5.6;
+const CRESCENT_CUTOUT_OFFSET: Vec2 = egui::vec2(3.2, -2.4);
+const CRESCENT_ARC_SEGMENTS: usize = 17;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolbarIcon {
+    SplitLeftRight,
+    SplitTopBottom,
+    AutoResizeWindow,
+    ThemeToggle { dark_mode: bool },
+    AlwaysOnTopPin,
+    SettingsGear { needs_attention: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputPaneIcon {
+    PlayExecute { in_flight: bool },
+    EnterKeyToggle,
+    OcrViewfinderPlaceholder,
+    TrashClear,
+}
+
+pub fn is_ratio_off_center(current_ratio: f32) -> bool {
+    (current_ratio - 0.50).abs() > 0.005
+}
+
+struct ButtonPalette {
+    fill: Color32,
+    border: Stroke,
+    fg: Color32,
+}
+
+fn resolve_button_palette(
+    ui: &Ui,
+    dark_mode: bool,
+    active: bool,
+    enabled: bool,
+    hovered: bool,
+) -> ButtonPalette {
+    if !enabled {
+        let fill = if dark_mode {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 4)
+        } else {
+            Color32::from_rgba_unmultiplied(15, 23, 42, 4)
+        };
+        let border_color = if dark_mode {
+            Color32::from_rgb(52, 58, 70)
+        } else {
+            Color32::from_rgb(218, 225, 235)
+        };
+        return ButtonPalette {
+            fill,
+            border: Stroke::new(1.0_f32, border_color),
+            fg: ui.visuals().text_color().gamma_multiply(0.38),
+        };
+    }
+
+    if active {
+        let fill = if dark_mode {
+            Color32::from_rgba_unmultiplied(59, 130, 246, if hovered { 78 } else { 58 })
+        } else {
+            Color32::from_rgba_unmultiplied(59, 130, 246, if hovered { 60 } else { 40 })
+        };
+        let border_color = if dark_mode {
+            if hovered {
+                Color32::from_rgb(96, 165, 250)
+            } else {
+                Color32::from_rgb(59, 130, 246)
+            }
+        } else {
+            Color32::from_rgb(37, 99, 235)
+        };
+        ButtonPalette {
+            fill,
+            border: Stroke::new(1.5_f32, border_color),
+            fg: ui.visuals().strong_text_color(),
+        }
+    } else {
+        let fill = if hovered {
+            ui.visuals().widgets.hovered.bg_fill
+        } else if dark_mode {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 8)
+        } else {
+            Color32::from_rgba_unmultiplied(15, 23, 42, 6)
+        };
+        let border_color = if dark_mode {
+            if hovered {
+                Color32::from_rgb(100, 116, 139)
+            } else {
+                Color32::from_rgb(68, 75, 90)
+            }
+        } else if hovered {
+            Color32::from_rgb(148, 163, 184)
+        } else {
+            Color32::from_rgb(203, 213, 225)
+        };
+        ButtonPalette {
+            fill,
+            border: Stroke::new(1.0_f32, border_color),
+            fg: ui.visuals().text_color(),
+        }
+    }
+}
+
+fn resolve_emerald_copied_palette(dark_mode: bool) -> ButtonPalette {
+    if dark_mode {
+        ButtonPalette {
+            fill: Color32::from_rgba_unmultiplied(16, 185, 129, 52),
+            border: Stroke::new(1.5_f32, Color32::from_rgb(52, 211, 153)),
+            fg: Color32::from_rgb(167, 243, 208),
+        }
+    } else {
+        ButtonPalette {
+            fill: Color32::from_rgba_unmultiplied(16, 185, 129, 36),
+            border: Stroke::new(1.5_f32, Color32::from_rgb(5, 150, 105)),
+            fg: Color32::from_rgb(4, 120, 87),
+        }
+    }
+}
+
+fn attach_tooltip(resp: Response, tooltip: &str) -> Response {
+    if tooltip.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(tooltip).on_disabled_hover_text(tooltip)
+    }
+}
+
+pub fn toolbar_icon_button(
+    ui: &mut Ui,
+    icon: ToolbarIcon,
+    dark_mode: bool,
+    active: bool,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(ICON_BTN_SIZE, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+
+    let pal = resolve_button_palette(ui, dark_mode, active, true, resp.hovered());
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        CornerRadius::same(6),
+        pal.fill,
+        pal.border,
+        StrokeKind::Inside,
+    );
+
+    let c = rect.center();
+    let accent_pane_fill = Color32::from_rgba_unmultiplied(59, 130, 246, 115);
+
+    match icon {
+        ToolbarIcon::SplitLeftRight => {
+            if active {
+                let left_pane = Rect::from_min_max(
+                    Pos2::new(c.x - 8.0, c.y - 6.0),
+                    Pos2::new(c.x - 0.5, c.y + 6.0),
+                );
+                painter.rect_filled(left_pane, CornerRadius::same(1), accent_pane_fill);
+            }
+            let outer = Rect::from_center_size(c, egui::vec2(18.0, 14.0));
+            painter.rect_stroke(
+                outer,
+                CornerRadius::same(2),
+                Stroke::new(1.5_f32, pal.fg),
+                StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, c.y - 7.0), Pos2::new(c.x, c.y + 7.0)],
+                Stroke::new(1.5_f32, pal.fg),
+            );
+        }
+
+        ToolbarIcon::SplitTopBottom => {
+            if active {
+                let top_pane = Rect::from_min_max(
+                    Pos2::new(c.x - 8.0, c.y - 6.0),
+                    Pos2::new(c.x + 8.0, c.y - 0.5),
+                );
+                painter.rect_filled(top_pane, CornerRadius::same(1), accent_pane_fill);
+            }
+            let outer = Rect::from_center_size(c, egui::vec2(18.0, 14.0));
+            painter.rect_stroke(
+                outer,
+                CornerRadius::same(2),
+                Stroke::new(1.5_f32, pal.fg),
+                StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - 9.0, c.y), Pos2::new(c.x + 9.0, c.y)],
+                Stroke::new(1.5_f32, pal.fg),
+            );
+        }
+
+        ToolbarIcon::AutoResizeWindow => {
+            let outer = Rect::from_center_size(c, egui::vec2(17.0, 13.0));
+            painter.rect_stroke(
+                outer,
+                CornerRadius::same(2),
+                Stroke::new(1.4_f32, pal.fg),
+                StrokeKind::Inside,
+            );
+            let p0 = Pos2::new(c.x - 4.5, c.y + 3.0);
+            let p1 = Pos2::new(c.x + 4.5, c.y - 3.0);
+            let arrow_stroke = Stroke::new(1.5_f32, pal.fg);
+            painter.line_segment([p0, p1], arrow_stroke);
+            painter.line_segment([Pos2::new(p1.x - 3.8, p1.y), p1], arrow_stroke);
+            painter.line_segment([Pos2::new(p1.x, p1.y + 3.8), p1], arrow_stroke);
+            painter.line_segment([Pos2::new(p0.x + 3.4, p0.y), p0], arrow_stroke);
+            painter.line_segment([Pos2::new(p0.x, p0.y - 3.4), p0], arrow_stroke);
+        }
+
+        ToolbarIcon::ThemeToggle {
+            dark_mode: is_dark_icon,
+        } => {
+            if is_dark_icon {
+                let (outer_arc, inner_arc) = build_crescent_arcs(c);
+                let moon_fill = Color32::from_rgba_unmultiplied(147, 197, 253, 36);
+                for idx in 0..CRESCENT_ARC_SEGMENTS {
+                    if idx == 0 {
+                        painter.add(Shape::convex_polygon(
+                            vec![outer_arc[0], outer_arc[1], inner_arc[1]],
+                            moon_fill,
+                            Stroke::NONE,
+                        ));
+                    } else if idx + 1 == CRESCENT_ARC_SEGMENTS {
+                        painter.add(Shape::convex_polygon(
+                            vec![outer_arc[idx], outer_arc[idx + 1], inner_arc[idx]],
+                            moon_fill,
+                            Stroke::NONE,
+                        ));
+                    } else {
+                        painter.add(Shape::convex_polygon(
+                            vec![
+                                outer_arc[idx],
+                                outer_arc[idx + 1],
+                                inner_arc[idx + 1],
+                                inner_arc[idx],
+                            ],
+                            moon_fill,
+                            Stroke::NONE,
+                        ));
+                    }
+                }
+                painter.add(Shape::Path(PathShape::closed_line(
+                    crescent_moon_points(c),
+                    Stroke::new(1.5_f32, pal.fg),
+                )));
+            } else {
+                painter.circle_filled(c, 3.4, Color32::from_rgba_unmultiplied(245, 158, 11, 34));
+                painter.circle_stroke(c, 3.4, Stroke::new(1.5_f32, pal.fg));
+                let ray_stroke = Stroke::new(1.5_f32, pal.fg);
+                for i in 0..8 {
+                    let angle = (i as f32) * FRAC_PI_4;
+                    let (sin_a, cos_a) = angle.sin_cos();
+                    let p_in = Pos2::new(c.x + cos_a * 5.4, c.y + sin_a * 5.4);
+                    let p_out = Pos2::new(c.x + cos_a * 7.6, c.y + sin_a * 7.6);
+                    painter.line_segment([p_in, p_out], ray_stroke);
+                }
+            }
+        }
+
+        ToolbarIcon::AlwaysOnTopPin => {
+            let p0 = Pos2::new(c.x - 2.8, c.y - 6.5);
+            let p1 = Pos2::new(c.x + 2.8, c.y - 6.5);
+            let p2 = Pos2::new(c.x + 2.2, c.y - 1.0);
+            let p3 = Pos2::new(c.x + 5.0, c.y + 1.5);
+            let p4 = Pos2::new(c.x - 5.0, c.y + 1.5);
+            let p5 = Pos2::new(c.x - 2.2, c.y - 1.0);
+
+            if active {
+                painter.add(Shape::convex_polygon(
+                    vec![p0, p1, p2, p5],
+                    accent_pane_fill,
+                    Stroke::NONE,
+                ));
+                painter.add(Shape::convex_polygon(
+                    vec![p5, p2, p3, p4],
+                    accent_pane_fill,
+                    Stroke::NONE,
+                ));
+            }
+
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 3.8, c.y - 6.5),
+                    Pos2::new(c.x + 3.8, c.y - 6.5),
+                ],
+                Stroke::new(1.6_f32, pal.fg),
+            );
+            painter.add(Shape::Path(PathShape::closed_line(
+                vec![p0, p1, p2, p3, p4, p5],
+                Stroke::new(1.5_f32, pal.fg),
+            )));
+            painter.line_segment(
+                [Pos2::new(c.x, c.y + 1.5), Pos2::new(c.x, c.y + 7.2)],
+                Stroke::new(1.6_f32, pal.fg),
+            );
+        }
+
+        ToolbarIcon::SettingsGear { needs_attention } => {
+            let teeth_stroke = Stroke::new(1.9_f32, pal.fg);
+            for i in 0..8 {
+                let angle = (i as f32) * FRAC_PI_4;
+                let (sin_a, cos_a) = angle.sin_cos();
+                let p_in = Pos2::new(c.x + cos_a * 5.4, c.y + sin_a * 5.4);
+                let p_out = Pos2::new(c.x + cos_a * 7.6, c.y + sin_a * 7.6);
+                painter.line_segment([p_in, p_out], teeth_stroke);
+            }
+            painter.circle_stroke(c, 5.6, Stroke::new(1.2_f32, pal.fg));
+            painter.circle_stroke(c, 3.6, Stroke::new(1.6_f32, pal.fg));
+
+            if needs_attention {
+                painter.circle_filled(
+                    Pos2::new(rect.max.x - 5.5, rect.min.y + 5.5),
+                    2.4,
+                    Color32::from_rgb(245, 158, 11),
+                );
+            }
+        }
+    }
+
+    resp
+}
+
+pub fn ratio_reset_badge_button(ui: &mut Ui, dark_mode: bool, current_ratio: f32) -> Response {
+    let active = is_ratio_off_center(current_ratio);
+    let (rect, resp) = ui.allocate_exact_size(BADGE_BTN_SIZE, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = resolve_button_palette(ui, dark_mode, active, true, resp.hovered());
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(6),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "50:50",
+            FontId::monospace(11.5),
+            pal.fg,
+        );
+    }
+
+    resp
+}
+
+pub fn input_pane_icon_button(
+    ui: &mut Ui,
+    icon: InputPaneIcon,
+    dark_mode: bool,
+    active: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> Response {
+    let is_spinning = matches!(icon, InputPaneIcon::PlayExecute { in_flight: true });
+    let clickable = enabled && !is_spinning;
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+
+    let (rect, resp) = ui.allocate_exact_size(ICON_BTN_SIZE, sense);
+    if clickable && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if is_spinning {
+        ui.ctx().request_repaint();
+    }
+
+    if ui.is_rect_visible(rect) {
+        let frame_active = if matches!(icon, InputPaneIcon::PlayExecute { .. }) {
+            clickable || is_spinning
+        } else {
+            active
+        };
+        let frame_enabled = clickable || is_spinning;
+        let pal = resolve_button_palette(
+            ui,
+            dark_mode,
+            frame_active,
+            frame_enabled,
+            clickable && resp.hovered(),
+        );
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(6),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        let c = rect.center();
+        match icon {
+            InputPaneIcon::PlayExecute { in_flight } => {
+                if in_flight {
+                    let time = ui.input(|i| i.time);
+                    let arc_color = if dark_mode {
+                        Color32::from_rgb(96, 165, 250)
+                    } else {
+                        Color32::from_rgb(37, 99, 235)
+                    };
+                    let pts = spinner_arc_points(c, 5.8, time, 20);
+                    painter.add(Shape::Path(PathShape::line(
+                        pts,
+                        Stroke::new(1.8_f32, arc_color),
+                    )));
+                } else {
+                    let tri = vec![
+                        Pos2::new(c.x - 3.8, c.y - 5.2),
+                        Pos2::new(c.x + 5.6, c.y),
+                        Pos2::new(c.x - 3.8, c.y + 5.2),
+                    ];
+                    let tri_color = if clickable {
+                        if dark_mode {
+                            Color32::from_rgb(147, 197, 253)
+                        } else {
+                            Color32::from_rgb(37, 99, 235)
+                        }
+                    } else {
+                        pal.fg
+                    };
+                    painter.add(Shape::convex_polygon(
+                        tri,
+                        tri_color,
+                        Stroke::new(0.5_f32, tri_color),
+                    ));
+                }
+            }
+
+            InputPaneIcon::EnterKeyToggle => {
+                let s = Stroke::new(1.6_f32, pal.fg);
+                let top_right = Pos2::new(c.x + 5.0, c.y - 4.6);
+                let corner = Pos2::new(c.x + 5.0, c.y + 2.0);
+                let tip = Pos2::new(c.x - 5.0, c.y + 2.0);
+                painter.line_segment([top_right, corner], s);
+                painter.line_segment([corner, tip], s);
+                painter.line_segment([Pos2::new(c.x - 1.6, c.y - 1.3), tip], s);
+                painter.line_segment([Pos2::new(c.x - 1.6, c.y + 5.3), tip], s);
+            }
+
+            InputPaneIcon::OcrViewfinderPlaceholder => {
+                let s = Stroke::new(1.5_f32, pal.fg);
+                let x0 = c.x - 6.5;
+                let x1 = c.x + 6.5;
+                let y0 = c.y - 5.5;
+                let y1 = c.y + 5.5;
+                let arm = 3.4;
+
+                // Four corner brackets (top-left, top-right, bottom-right, bottom-left)
+                painter.add(Shape::Path(PathShape::line(
+                    vec![
+                        Pos2::new(x0, y0 + arm),
+                        Pos2::new(x0, y0),
+                        Pos2::new(x0 + arm, y0),
+                    ],
+                    s,
+                )));
+                painter.add(Shape::Path(PathShape::line(
+                    vec![
+                        Pos2::new(x1 - arm, y0),
+                        Pos2::new(x1, y0),
+                        Pos2::new(x1, y0 + arm),
+                    ],
+                    s,
+                )));
+                painter.add(Shape::Path(PathShape::line(
+                    vec![
+                        Pos2::new(x1, y1 - arm),
+                        Pos2::new(x1, y1),
+                        Pos2::new(x1 - arm, y1),
+                    ],
+                    s,
+                )));
+                painter.add(Shape::Path(PathShape::line(
+                    vec![
+                        Pos2::new(x0 + arm, y1),
+                        Pos2::new(x0, y1),
+                        Pos2::new(x0, y1 - arm),
+                    ],
+                    s,
+                )));
+                painter.circle_stroke(c, 1.9, Stroke::new(1.3_f32, pal.fg));
+            }
+
+            InputPaneIcon::TrashClear => {
+                let s = Stroke::new(1.5_f32, pal.fg);
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x - 5.6, c.y - 4.0),
+                        Pos2::new(c.x + 5.6, c.y - 4.0),
+                    ],
+                    s,
+                );
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x - 2.0, c.y - 5.8),
+                        Pos2::new(c.x + 2.0, c.y - 5.8),
+                    ],
+                    s,
+                );
+                painter.add(Shape::Path(PathShape::line(
+                    vec![
+                        Pos2::new(c.x - 4.3, c.y - 4.0),
+                        Pos2::new(c.x - 3.5, c.y + 5.8),
+                        Pos2::new(c.x + 3.5, c.y + 5.8),
+                        Pos2::new(c.x + 4.3, c.y - 4.0),
+                    ],
+                    s,
+                )));
+                let rib_stroke = Stroke::new(1.2_f32, pal.fg);
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x - 1.3, c.y - 1.6),
+                        Pos2::new(c.x - 1.3, c.y + 3.6),
+                    ],
+                    rib_stroke,
+                );
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x + 1.3, c.y - 1.6),
+                        Pos2::new(c.x + 1.3, c.y + 3.6),
+                    ],
+                    rib_stroke,
+                );
+            }
+        }
+    }
+
+    attach_tooltip(resp, tooltip)
+}
+
+pub fn copy_icon_button(ui: &mut Ui, dark_mode: bool, copied: bool, tooltip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(COPY_ICON_BTN_SIZE, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = if copied {
+            resolve_emerald_copied_palette(dark_mode)
+        } else {
+            resolve_button_palette(ui, dark_mode, false, true, resp.hovered())
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+        draw_copy_or_check_glyph(painter, rect.center(), copied, pal.fg);
+    }
+
+    attach_tooltip(resp, tooltip)
+}
+
+pub fn copy_all_badge_button(
+    ui: &mut Ui,
+    dark_mode: bool,
+    copied: bool,
+    enabled: bool,
+) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(COPY_ALL_BADGE_SIZE, sense);
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = if copied && enabled {
+            resolve_emerald_copied_palette(dark_mode)
+        } else {
+            resolve_button_palette(ui, dark_mode, false, enabled, enabled && resp.hovered())
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        let ic = Pos2::new(rect.min.x + 13.0, rect.center().y);
+        draw_copy_or_check_glyph(painter, ic, copied && enabled, pal.fg);
+
+        painter.text(
+            Pos2::new(rect.min.x + 39.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            "全訳",
+            FontId::proportional(12.0),
+            pal.fg,
+        );
+    }
+
+    let tooltip = if copied && enabled {
+        "コピーしました"
+    } else {
+        "全カードの日本語訳をまとめてコピー"
+    };
+    attach_tooltip(resp, tooltip)
+}
+
+pub fn retranslate_sentence_badge_button(ui: &mut Ui, dark_mode: bool, enabled: bool) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(RETRANSLATE_BADGE_SIZE, sense);
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = resolve_button_palette(ui, dark_mode, false, enabled, enabled && resp.hovered());
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        let ic = Pos2::new(rect.min.x + 13.0, rect.center().y);
+        let s = Stroke::new(1.4_f32, pal.fg);
+        // Three stacked horizontal document text lines on the left
+        painter.line_segment(
+            [
+                Pos2::new(ic.x - 5.4, ic.y - 3.8),
+                Pos2::new(ic.x + 1.2, ic.y - 3.8),
+            ],
+            s,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(ic.x - 5.4, ic.y - 0.5),
+                Pos2::new(ic.x - 0.6, ic.y - 0.5),
+            ],
+            s,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(ic.x - 5.4, ic.y + 2.8),
+                Pos2::new(ic.x - 1.4, ic.y + 2.8),
+            ],
+            s,
+        );
+        // Right-pointing mini arrow on the lower right
+        let arrow_tip = Pos2::new(ic.x + 5.6, ic.y + 1.8);
+        painter.line_segment([Pos2::new(ic.x + 0.4, ic.y + 1.8), arrow_tip], s);
+        painter.line_segment([Pos2::new(ic.x + 3.2, ic.y - 0.4), arrow_tip], s);
+        painter.line_segment([Pos2::new(ic.x + 3.2, ic.y + 4.0), arrow_tip], s);
+
+        painter.text(
+            Pos2::new(rect.min.x + 44.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            "文章訳",
+            FontId::proportional(12.0),
+            pal.fg,
+        );
+    }
+
+    attach_tooltip(
+        resp,
+        "辞書引きではなく通常の文章翻訳 (/translate) として再取得",
+    )
+}
+
+pub fn example_toggle_badge_button(
+    ui: &mut Ui,
+    dark_mode: bool,
+    expanded: bool,
+    loading: bool,
+    has_examples: bool,
+) -> Response {
+    let clickable = has_examples && !loading;
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(EXAMPLE_TOGGLE_BADGE_SIZE, sense);
+    if clickable && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if loading {
+        ui.ctx().request_repaint();
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = resolve_button_palette(
+            ui,
+            dark_mode,
+            has_examples && expanded,
+            has_examples,
+            clickable && resp.hovered(),
+        );
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        painter.text(
+            Pos2::new(rect.min.x + 20.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            "例文",
+            FontId::proportional(12.0),
+            pal.fg,
+        );
+
+        let cx = rect.max.x - 11.5;
+        let cy = rect.center().y;
+        if has_examples && loading {
+            let time = ui.input(|i| i.time);
+            let pts = spinner_arc_points(Pos2::new(cx, cy), 4.2, time, 16);
+            painter.add(Shape::Path(PathShape::line(
+                pts,
+                Stroke::new(1.5_f32, pal.fg),
+            )));
+        } else if has_examples && expanded {
+            painter.add(Shape::Path(PathShape::line(
+                vec![
+                    Pos2::new(cx - 3.6, cy + 2.0),
+                    Pos2::new(cx, cy - 1.8),
+                    Pos2::new(cx + 3.6, cy + 2.0),
+                ],
+                Stroke::new(1.6_f32, pal.fg),
+            )));
+        } else {
+            painter.add(Shape::Path(PathShape::line(
+                vec![
+                    Pos2::new(cx - 3.6, cy - 1.6),
+                    Pos2::new(cx, cy + 2.2),
+                    Pos2::new(cx + 3.6, cy - 1.6),
+                ],
+                Stroke::new(1.6_f32, pal.fg),
+            )));
+        }
+    }
+
+    let tooltip = if !has_examples {
+        "この訳語には利用可能な例文がありません"
+    } else if loading {
+        "例文を取得中..."
+    } else if expanded {
+        "例文を閉じる"
+    } else {
+        "使用例文を展開 (/dictionary/examples)"
+    };
+    attach_tooltip(resp, tooltip)
+}
+
+fn draw_copy_or_check_glyph(painter: &Painter, ic: Pos2, copied: bool, fg: Color32) {
+    if copied {
+        let check_pts = vec![
+            Pos2::new(ic.x - 4.4, ic.y + 0.2),
+            Pos2::new(ic.x - 1.2, ic.y + 3.5),
+            Pos2::new(ic.x + 4.6, ic.y - 3.2),
+        ];
+        painter.add(Shape::Path(PathShape::line(
+            check_pts,
+            Stroke::new(1.8_f32, fg),
+        )));
+    } else {
+        let (front_rect, back_sheet) = overlapping_squares_geometry(ic);
+        let s = Stroke::new(1.5_f32, fg);
+        painter.rect_stroke(front_rect, CornerRadius::same(2), s, StrokeKind::Inside);
+        painter.add(Shape::Path(PathShape::line(back_sheet.to_vec(), s)));
+    }
+}
+
+pub fn overlapping_squares_geometry(ic: Pos2) -> (Rect, [Pos2; 5]) {
+    let front_rect =
+        Rect::from_center_size(Pos2::new(ic.x + 1.6, ic.y + 1.6), egui::vec2(9.0, 10.2));
+    let back_sheet = [
+        Pos2::new(ic.x - 2.9, ic.y + 3.4),
+        Pos2::new(ic.x - 4.8, ic.y + 3.4),
+        Pos2::new(ic.x - 4.8, ic.y - 6.0),
+        Pos2::new(ic.x + 3.6, ic.y - 6.0),
+        Pos2::new(ic.x + 3.6, ic.y - 3.5),
+    ];
+    (front_rect, back_sheet)
+}
+
+pub fn spinner_arc_points(center: Pos2, radius: f32, time_secs: f64, segments: usize) -> Vec<Pos2> {
+    let segs = segments.max(4);
+    let sweep = 3.0 * FRAC_PI_2; // 270 degrees
+    let start_angle = ((time_secs * 5.5).rem_euclid(f64::from(TAU))) as f32;
+
+    let mut pts = Vec::with_capacity(segs + 1);
+    for i in 0..=segs {
+        let frac = (i as f32) / (segs as f32);
+        let angle = start_angle + sweep * frac;
+        let (sin_a, cos_a) = angle.sin_cos();
+        pts.push(Pos2::new(
+            center.x + cos_a * radius,
+            center.y + sin_a * radius,
+        ));
+    }
+    pts
+}
+
+pub fn crescent_moon_points(c: Pos2) -> Vec<Pos2> {
+    let (mut outline, inner_arc) = build_crescent_arcs(c);
+    for p in inner_arc[1..CRESCENT_ARC_SEGMENTS].iter().rev() {
+        outline.push(*p);
+    }
+    outline
+}
+
+fn build_crescent_arcs(c: Pos2) -> (Vec<Pos2>, Vec<Pos2>) {
+    let r1 = CRESCENT_OUTER_RADIUS;
+    let r2 = CRESCENT_INNER_RADIUS;
+    let offset = CRESCENT_CUTOUT_OFFSET;
+    let c2 = c + offset;
+    let d = offset.length();
+
+    // Exact circle-circle intersection angle around `c`
+    let base_angle = offset.y.atan2(offset.x);
+    let cos_alpha = ((r1 * r1 + d * d - r2 * r2) / (2.0 * r1 * d)).clamp(-1.0, 1.0);
+    let alpha = cos_alpha.acos();
+
+    let outer_start = base_angle + alpha;
+    let outer_end = base_angle + TAU - alpha;
+
+    let mut outer_arc = Vec::with_capacity(CRESCENT_ARC_SEGMENTS + 1);
+    for i in 0..=CRESCENT_ARC_SEGMENTS {
+        let t = (i as f32) / (CRESCENT_ARC_SEGMENTS as f32);
+        let theta = outer_start + (outer_end - outer_start) * t;
+        let (sin_t, cos_t) = theta.sin_cos();
+        outer_arc.push(Pos2::new(c.x + cos_t * r1, c.y + sin_t * r1));
+    }
+
+    let tip_start = outer_arc[0];
+    let tip_end = outer_arc[CRESCENT_ARC_SEGMENTS];
+    let mut inner_start = (tip_start.y - c2.y).atan2(tip_start.x - c2.x);
+    let mut inner_end = (tip_end.y - c2.y).atan2(tip_end.x - c2.x);
+
+    // Ensure we sweep along the interior (concave cutout) side of circle `c2`
+    while inner_end <= inner_start {
+        inner_end += TAU;
+    }
+    if inner_end - inner_start > std::f32::consts::PI {
+        inner_start += TAU;
+        std::mem::swap(&mut inner_start, &mut inner_end);
+        let mut inner_arc = Vec::with_capacity(CRESCENT_ARC_SEGMENTS + 1);
+        for i in 0..=CRESCENT_ARC_SEGMENTS {
+            let t = 1.0 - (i as f32) / (CRESCENT_ARC_SEGMENTS as f32);
+            let phi = inner_start + (inner_end - inner_start) * t;
+            let (sin_p, cos_p) = phi.sin_cos();
+            inner_arc.push(Pos2::new(c2.x + cos_p * r2, c2.y + sin_p * r2));
+        }
+        inner_arc[0] = tip_start;
+        inner_arc[CRESCENT_ARC_SEGMENTS] = tip_end;
+        return (outer_arc, inner_arc);
+    }
+
+    let mut inner_arc = Vec::with_capacity(CRESCENT_ARC_SEGMENTS + 1);
+    for i in 0..=CRESCENT_ARC_SEGMENTS {
+        let t = (i as f32) / (CRESCENT_ARC_SEGMENTS as f32);
+        let phi = inner_start + (inner_end - inner_start) * t;
+        let (sin_p, cos_p) = phi.sin_cos();
+        inner_arc.push(Pos2::new(c2.x + cos_p * r2, c2.y + sin_p * r2));
+    }
+    inner_arc[0] = tip_start;
+    inner_arc[CRESCENT_ARC_SEGMENTS] = tip_end;
+
+    (outer_arc, inner_arc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crescent_moon_geometry_is_finite_closed_and_bounded() {
+        let center = Pos2::new(16.0, 14.0);
+        let pts = crescent_moon_points(center);
+
+        assert!(
+            (28..=36).contains(&pts.len()),
+            "Unexpected point count: {}",
+            pts.len()
+        );
+
+        for p in &pts {
+            assert!(
+                p.x.is_finite() && p.y.is_finite(),
+                "Non-finite point: {p:?}"
+            );
+            let dx = (p.x - center.x).abs();
+            let dy = (p.y - center.y).abs();
+            let dist = (*p - center).length();
+            assert!(dx <= 8.0 && dy <= 8.0, "Point outside 16x16 box: {p:?}");
+            assert!(dist <= 8.0, "Point exceeds 8.0 px radius: dist={dist}");
+        }
+
+        for i in 0..pts.len() {
+            let next = pts[(i + 1) % pts.len()];
+            let seg_len = (next - pts[i]).length();
+            assert!(
+                seg_len > 0.05 && seg_len < 6.0,
+                "Abnormal segment: {seg_len}"
+            );
+        }
+    }
+
+    #[test]
+    fn ratio_off_center_threshold_detection() {
+        assert!(!is_ratio_off_center(0.50));
+        assert!(!is_ratio_off_center(0.504));
+        assert!(!is_ratio_off_center(0.496));
+        assert!(is_ratio_off_center(0.42));
+        assert!(is_ratio_off_center(0.51));
+    }
+
+    #[test]
+    fn spinner_arc_points_remain_finite_and_bounded_across_timestamps() {
+        let center = Pos2::new(16.0, 14.0);
+        let button_half_min = ICON_BTN_SIZE.x.min(ICON_BTN_SIZE.y) * 0.5; // 14.0 px
+
+        for t in [0.0_f64, 1.23_f64, 100.0_f64] {
+            let pts = spinner_arc_points(center, 5.8, t, 20);
+            assert_eq!(pts.len(), 21);
+            for p in &pts {
+                assert!(
+                    p.x.is_finite() && p.y.is_finite(),
+                    "Non-finite spinner point at t={t}: {p:?}"
+                );
+                let dist = (*p - center).length();
+                assert!(
+                    (dist - 5.8).abs() < 1e-3 && dist < button_half_min,
+                    "Spinner point out of expected radius at t={t}: dist={dist}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_squares_geometry_fits_strictly_inside_16x16_box() {
+        let ic = Pos2::new(15.0, 13.0);
+        let (front_rect, back_sheet) = overlapping_squares_geometry(ic);
+
+        for corner in [
+            front_rect.left_top(),
+            front_rect.right_top(),
+            front_rect.left_bottom(),
+            front_rect.right_bottom(),
+        ] {
+            assert!(corner.x.is_finite() && corner.y.is_finite());
+            assert!(
+                (corner.x - ic.x).abs() <= 8.0 && (corner.y - ic.y).abs() <= 8.0,
+                "Front sheet corner outside 16x16 box: {corner:?}"
+            );
+        }
+
+        for p in &back_sheet {
+            assert!(p.x.is_finite() && p.y.is_finite());
+            assert!(
+                (p.x - ic.x).abs() <= 8.0 && (p.y - ic.y).abs() <= 8.0,
+                "Back sheet vertex outside 16x16 box: {p:?}"
+            );
+        }
+    }
+}

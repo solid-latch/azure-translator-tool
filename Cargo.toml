@@ -11,4 +11,15 @@ serde_json = "1.0"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 encoding_rs = "0.8"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Credentials",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

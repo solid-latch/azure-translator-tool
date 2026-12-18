@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,8 +18,8 @@ use eframe::egui::{
 use crate::alignment::{SentenceCard, build_sentence_cards, extract_word_at_char};
 use crate::azure::{AzureAuth, AzureClient, DictionaryExample, DictionaryLookupItem};
 use crate::config::{
-    AppConfig, ConfigStore, FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, SPLIT_RATIO_MAX,
-    SPLIT_RATIO_MIN, SplitOrientation,
+    AppConfig, ConfigStore, FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, HotkeyBinding,
+    OCR_DELAY_SECS_MAX, OCR_DELAY_SECS_MIN, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, SplitOrientation,
 };
 use crate::credentials::CredentialStore;
 use crate::icons::{
@@ -35,6 +36,7 @@ use crate::routing::{
     ExecutionPlan, InitialRoute, LanguageDirection, QueryMode, normalize_input_lines, plan_request,
     resolve_after_cjk_detect,
 };
+use crate::tray::{HotkeyRegStatus, OcrTriggerSource, TrayEvent, TrayHandle};
 
 const SPLITTER_THICKNESS: f32 = 10.0;
 const INPUT_TEXT_EDIT_ID: &str = "primary_source_input_text_edit";
@@ -72,6 +74,151 @@ pub enum SubmitTrigger {
     None,
     BareEnter,
     CtrlEnter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeySlot {
+    ToggleWindow,
+    OcrCapture,
+}
+
+pub fn egui_key_to_win32_vk(key: egui::Key) -> Option<u32> {
+    match key {
+        Key::A => Some(0x41),
+        Key::B => Some(0x42),
+        Key::C => Some(0x43),
+        Key::D => Some(0x44),
+        Key::E => Some(0x45),
+        Key::F => Some(0x46),
+        Key::G => Some(0x47),
+        Key::H => Some(0x48),
+        Key::I => Some(0x49),
+        Key::J => Some(0x4A),
+        Key::K => Some(0x4B),
+        Key::L => Some(0x4C),
+        Key::M => Some(0x4D),
+        Key::N => Some(0x4E),
+        Key::O => Some(0x4F),
+        Key::P => Some(0x50),
+        Key::Q => Some(0x51),
+        Key::R => Some(0x52),
+        Key::S => Some(0x53),
+        Key::T => Some(0x54),
+        Key::U => Some(0x55),
+        Key::V => Some(0x56),
+        Key::W => Some(0x57),
+        Key::X => Some(0x58),
+        Key::Y => Some(0x59),
+        Key::Z => Some(0x5A),
+        Key::Num0 => Some(0x30),
+        Key::Num1 => Some(0x31),
+        Key::Num2 => Some(0x32),
+        Key::Num3 => Some(0x33),
+        Key::Num4 => Some(0x34),
+        Key::Num5 => Some(0x35),
+        Key::Num6 => Some(0x36),
+        Key::Num7 => Some(0x37),
+        Key::Num8 => Some(0x38),
+        Key::Num9 => Some(0x39),
+        Key::F1 => Some(0x70),
+        Key::F2 => Some(0x71),
+        Key::F3 => Some(0x72),
+        Key::F4 => Some(0x73),
+        Key::F5 => Some(0x74),
+        Key::F6 => Some(0x75),
+        Key::F7 => Some(0x76),
+        Key::F8 => Some(0x77),
+        Key::F9 => Some(0x78),
+        Key::F10 => Some(0x79),
+        Key::F11 => Some(0x7A),
+        Key::F12 => Some(0x7B),
+        Key::Space => Some(0x20),
+        Key::Insert => Some(0x2D),
+        Key::Home => Some(0x24),
+        Key::End => Some(0x23),
+        Key::PageUp => Some(0x21),
+        Key::PageDown => Some(0x22),
+        Key::Minus => Some(0xBD),
+        Key::Plus | Key::Equals => Some(0xBB),
+        Key::OpenBracket => Some(0xDB),
+        Key::CloseBracket => Some(0xDD),
+        Key::Slash => Some(0xBF),
+        Key::Period => Some(0xBE),
+        Key::Comma => Some(0xBC),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HotkeyRecordOutcome {
+    NoChange,
+    Cancelled,
+    Cleared,
+    Rejected(String),
+    Recorded(HotkeyBinding),
+}
+
+fn evaluate_hotkey_recording_events(
+    events: &mut Vec<egui::Event>,
+    other_slot_binding: &HotkeyBinding,
+) -> HotkeyRecordOutcome {
+    let mut outcome = HotkeyRecordOutcome::NoChange;
+
+    for ev in events.iter() {
+        if let egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = ev
+        {
+            if *key == Key::Escape {
+                outcome = HotkeyRecordOutcome::Cancelled;
+                break;
+            }
+            if matches!(key, Key::Backspace | Key::Delete)
+                && !modifiers.ctrl
+                && !modifiers.alt
+                && !modifiers.shift
+            {
+                outcome = HotkeyRecordOutcome::Cleared;
+                break;
+            }
+            if let Some(vk) = egui_key_to_win32_vk(*key) {
+                let ctrl = modifiers.ctrl;
+                let alt = modifiers.alt;
+                let shift = modifiers.shift;
+                if !(ctrl || alt || shift) {
+                    outcome = HotkeyRecordOutcome::Rejected(
+                        "Ctrl / Alt / Shift のいずれかと組み合わせて押してください (Escでキャンセル)"
+                            .to_string(),
+                    );
+                } else {
+                    let candidate = HotkeyBinding {
+                        enabled: true,
+                        ctrl,
+                        alt,
+                        shift,
+                        win: false,
+                        vk: Some(vk),
+                    };
+                    if candidate.same_combo(other_slot_binding) {
+                        outcome = HotkeyRecordOutcome::Rejected(
+                            "もう一方のホットキーと同じ組み合わせは設定できません".to_string(),
+                        );
+                    } else {
+                        outcome = HotkeyRecordOutcome::Recorded(candidate);
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    // Consume keyboard/text events while actively recording a hotkey so no TextEdit or Window Escape handles them.
+    events.retain(|ev| !matches!(ev, egui::Event::Key { .. } | egui::Event::Text(_)));
+
+    outcome
 }
 
 #[cfg(test)]
@@ -329,7 +476,9 @@ enum WorkerEvent {
     },
 }
 
-fn spawn_azure_worker() -> (Sender<WorkerCommand>, Receiver<WorkerEvent>) {
+fn spawn_azure_worker(
+    window_hidden: Arc<AtomicBool>,
+) -> (Sender<WorkerCommand>, Receiver<WorkerEvent>) {
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
     let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
 
@@ -369,7 +518,9 @@ fn spawn_azure_worker() -> (Sender<WorkerCommand>, Receiver<WorkerEvent>) {
                         },
                     };
                     let _ = evt_tx.send(evt);
-                    ctx.request_repaint();
+                    if !window_hidden.load(Ordering::SeqCst) {
+                        ctx.request_repaint();
+                    }
                 }
 
                 WorkerCommand::ExecuteQuery {
@@ -407,7 +558,9 @@ fn spawn_azure_worker() -> (Sender<WorkerCommand>, Receiver<WorkerEvent>) {
                         },
                     };
                     let _ = evt_tx.send(evt);
-                    ctx.request_repaint();
+                    if !window_hidden.load(Ordering::SeqCst) {
+                        ctx.request_repaint();
+                    }
                 }
 
                 WorkerCommand::FetchExamples {
@@ -450,7 +603,9 @@ fn spawn_azure_worker() -> (Sender<WorkerCommand>, Receiver<WorkerEvent>) {
                         },
                     };
                     let _ = evt_tx.send(evt);
-                    ctx.request_repaint();
+                    if !window_hidden.load(Ordering::SeqCst) {
+                        ctx.request_repaint();
+                    }
                 }
             }
         }
@@ -758,6 +913,14 @@ pub struct TranslatorApp {
     status_message: String,
     status_is_error: bool,
     pending_programmatic_resize_frames: u8,
+
+    tray_handle: Option<TrayHandle>,
+    window_hidden: Arc<AtomicBool>,
+    exit_requested: bool,
+    recording_hotkey: Option<HotkeySlot>,
+    hotkey_record_hint: Option<(HotkeySlot, String)>,
+    toggle_hotkey_status: HotkeyRegStatus,
+    ocr_hotkey_status: HotkeyRegStatus,
 }
 
 impl TranslatorApp {
@@ -768,9 +931,11 @@ impl TranslatorApp {
         quota_store: Option<QuotaStore>,
         cred_store: Arc<dyn CredentialStore>,
         startup_warning: Option<String>,
+        tray_handle: Option<TrayHandle>,
     ) -> Self {
         let loaded_system_fonts = load_windows_candidate_fonts();
-        let (worker_tx, worker_rx) = spawn_azure_worker();
+        let window_hidden = Arc::new(AtomicBool::new(false));
+        let (worker_tx, worker_rx) = spawn_azure_worker(Arc::clone(&window_hidden));
 
         let has_saved_api_key = cred_store.get_api_key().ok().flatten().is_some();
 
@@ -833,8 +998,17 @@ impl TranslatorApp {
             status_message,
             status_is_error,
             pending_programmatic_resize_frames: 0,
+            tray_handle,
+            window_hidden,
+            exit_requested: false,
+            recording_hotkey: None,
+            hotkey_record_hint: None,
+            toggle_hotkey_status: HotkeyRegStatus::Disabled,
+            ocr_hotkey_status: HotkeyRegStatus::Disabled,
         };
 
+        app.refresh_fallback_hotkey_statuses();
+        app.sync_tray_state();
         app.sync_fonts_and_visuals(ctx);
         app
     }
@@ -870,11 +1044,192 @@ impl TranslatorApp {
 
     fn save_config(&mut self) {
         self.config.sanitize();
+        self.refresh_fallback_hotkey_statuses();
+        self.sync_tray_state();
         if let Some(store) = &self.config_store
             && let Err(err) = store.save(&self.config)
         {
             self.set_status(err, true);
         }
+    }
+
+    fn sync_tray_state(&self) {
+        if let Some(tray) = &self.tray_handle {
+            tray.sync_config(&self.config);
+        }
+    }
+
+    fn refresh_fallback_hotkey_statuses(&mut self) {
+        if self.tray_handle.is_none() {
+            self.toggle_hotkey_status = if self.config.toggle_window_hotkey.enabled
+                && self.config.toggle_window_hotkey.is_valid_combo()
+            {
+                HotkeyRegStatus::Registered
+            } else {
+                HotkeyRegStatus::Disabled
+            };
+            self.ocr_hotkey_status = if self.config.ocr_capture_hotkey.enabled
+                && self.config.ocr_capture_hotkey.is_valid_combo()
+            {
+                HotkeyRegStatus::Registered
+            } else {
+                HotkeyRegStatus::Disabled
+            };
+        }
+    }
+
+    fn is_exit_requested(&self) -> bool {
+        self.exit_requested
+            || self
+                .tray_handle
+                .as_ref()
+                .is_some_and(TrayHandle::is_exit_requested)
+    }
+
+    fn emit_wake_and_focus_viewport_cmds(&mut self, ctx: &egui::Context) {
+        self.window_hidden.store(false, Ordering::SeqCst);
+        let level = if self.config.always_on_top {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn hide_window_to_tray(&mut self, ctx: &egui::Context) {
+        self.recording_hotkey = None;
+        self.hotkey_record_hint = None;
+        self.copy_feedback = None;
+        self.window_hidden.store(true, Ordering::SeqCst);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    fn poll_tray_events(&mut self, ctx: &egui::Context) {
+        let mut drained = Vec::new();
+        if let Some(tray) = &self.tray_handle {
+            while let Some(evt) = tray.try_recv() {
+                drained.push(evt);
+            }
+        }
+
+        for evt in drained {
+            match evt {
+                TrayEvent::ShowAndFocusWindow => {
+                    self.emit_wake_and_focus_viewport_cmds(ctx);
+                }
+                TrayEvent::HideWindowToTray => {
+                    self.hide_window_to_tray(ctx);
+                }
+                TrayEvent::OpenSettings => {
+                    self.emit_wake_and_focus_viewport_cmds(ctx);
+                    self.show_settings_modal = true;
+                }
+                TrayEvent::SetAlwaysOnTop(val) => {
+                    self.config.always_on_top = val;
+                    self.save_config();
+                    let level = if val {
+                        egui::WindowLevel::AlwaysOnTop
+                    } else {
+                        egui::WindowLevel::Normal
+                    };
+                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+                }
+                TrayEvent::TriggerOcrCapture { delay_secs, source } => {
+                    self.emit_wake_and_focus_viewport_cmds(ctx);
+                    self.handle_ocr_capture_request(ctx, delay_secs, source);
+                }
+                TrayEvent::HotkeyStatusUpdated {
+                    toggle_status,
+                    ocr_status,
+                } => {
+                    self.toggle_hotkey_status = toggle_status;
+                    self.ocr_hotkey_status = ocr_status;
+                }
+                TrayEvent::ExitRequested => {
+                    self.exit_requested = true;
+                    self.window_hidden.store(false, Ordering::SeqCst);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn handle_hotkey_recording_input(&mut self, events: &mut Vec<egui::Event>) {
+        let Some(slot) = self.recording_hotkey else {
+            return;
+        };
+        let other = match slot {
+            HotkeySlot::ToggleWindow => self.config.ocr_capture_hotkey.clone(),
+            HotkeySlot::OcrCapture => self.config.toggle_window_hotkey.clone(),
+        };
+
+        match evaluate_hotkey_recording_events(events, &other) {
+            HotkeyRecordOutcome::NoChange => {}
+            HotkeyRecordOutcome::Cancelled => {
+                self.recording_hotkey = None;
+                self.hotkey_record_hint = None;
+            }
+            HotkeyRecordOutcome::Cleared => {
+                match slot {
+                    HotkeySlot::ToggleWindow => {
+                        self.config.toggle_window_hotkey = HotkeyBinding::default();
+                    }
+                    HotkeySlot::OcrCapture => {
+                        self.config.ocr_capture_hotkey = HotkeyBinding::default();
+                    }
+                }
+                self.recording_hotkey = None;
+                self.hotkey_record_hint = None;
+                self.save_config();
+            }
+            HotkeyRecordOutcome::Rejected(msg) => {
+                self.hotkey_record_hint = Some((slot, msg));
+            }
+            HotkeyRecordOutcome::Recorded(binding) => {
+                match slot {
+                    HotkeySlot::ToggleWindow => {
+                        self.config.toggle_window_hotkey = binding;
+                    }
+                    HotkeySlot::OcrCapture => {
+                        self.config.ocr_capture_hotkey = binding;
+                    }
+                }
+                self.recording_hotkey = None;
+                self.hotkey_record_hint = None;
+                self.save_config();
+            }
+        }
+    }
+
+    fn handle_ocr_capture_request(
+        &mut self,
+        _ctx: &egui::Context,
+        delay_secs: u32,
+        source: OcrTriggerSource,
+    ) {
+        let auto_label = if self.config.ocr_auto_translate {
+            "自動翻訳: ON"
+        } else {
+            "自動翻訳: OFF (入力欄反映のみ)"
+        };
+        let msg = if delay_secs == 0 {
+            format!(
+                "[{}] 範囲OCR「切り取り (即時)」を受け付けました（{} / 画面キャプチャ・ONNX OCRは Phase 2-2 で接続予定）。",
+                source.label(),
+                auto_label
+            )
+        } else {
+            format!(
+                "[{}] 範囲OCR「{}秒後切り取り」を受け付けました（{} / 画面キャプチャ・ONNX OCRは Phase 2-2 で接続予定）。",
+                source.label(),
+                delay_secs,
+                auto_label
+            )
+        };
+        self.set_status(msg, false);
     }
 
     fn current_quota_usage(&self) -> &QuotaUsage {
@@ -1529,9 +1884,9 @@ impl TranslatorApp {
                 // Right Cluster (visual left-to-right order: [ThemeToggle] [AlwaysOnTopPin] [SettingsGear])
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let gear_tooltip = if self.has_saved_api_key {
-                        "設定 (外観・フォント・Azure APIキー・月次クォータ)"
+                        "設定 (外観・常駐・ホットキー・OCR・Azure APIキー・月次クォータ)"
                     } else {
-                        "設定 (外観・フォント・Azure APIキー・月次クォータ) — APIキー未設定"
+                        "設定 (外観・常駐・ホットキー・OCR・Azure APIキー・月次クォータ) — APIキー未設定"
                     };
                     if toolbar_icon_button(
                         ui,
@@ -1545,6 +1900,11 @@ impl TranslatorApp {
                     .clicked()
                     {
                         self.show_settings_modal = !self.show_settings_modal;
+                        if !self.show_settings_modal {
+                            self.confirm_quota_reset = false;
+                            self.recording_hotkey = None;
+                            self.hotkey_record_hint = None;
+                        }
                     }
 
                     let pin_state = if self.config.always_on_top {
@@ -1619,7 +1979,7 @@ impl TranslatorApp {
                     .color(count_color),
                 );
 
-                // Right cluster (visual left-to-right on screen: [PlayExecute] [EnterKeyToggle] [OcrViewfinderPlaceholder] [TrashClear])
+                // Right cluster (visual left-to-right on screen: [PlayExecute] [EnterKeyToggle] [OcrViewfinder] [TrashClear])
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if input_pane_icon_button(
                         ui,
@@ -1634,14 +1994,48 @@ impl TranslatorApp {
                         self.input_text.clear();
                     }
 
-                    let _ = input_pane_icon_button(
+                    let ocr_tooltip = if self.config.ocr_capture_hotkey.enabled
+                        && self.config.ocr_capture_hotkey.is_valid_combo()
+                    {
+                        format!(
+                            "範囲OCR取込 ({}) — 左クリック: 切り取り / 右クリック: ディレイ切り取りメニュー",
+                            self.config.ocr_capture_hotkey.format_display()
+                        )
+                    } else {
+                        "範囲OCR取込 (左クリック: 切り取り / 右クリック: ディレイ切り取りメニュー)"
+                            .to_string()
+                    };
+                    let ocr_resp = input_pane_icon_button(
                         ui,
-                        InputPaneIcon::OcrViewfinderPlaceholder,
+                        InputPaneIcon::OcrViewfinder,
                         dark,
                         false,
-                        false,
-                        "範囲OCR取込 (Phase 2 で実装予定)",
+                        true,
+                        &ocr_tooltip,
                     );
+                    if ocr_resp.clicked() {
+                        self.handle_ocr_capture_request(ctx, 0, OcrTriggerSource::InputPaneButton);
+                    }
+                    let delay_secs = self.config.ocr_delay_secs;
+                    ocr_resp.context_menu(|ui| {
+                        ui.set_min_width(152.0);
+                        if ui.button("切り取り (即時)").clicked() {
+                            ui.close_menu();
+                            self.handle_ocr_capture_request(
+                                ctx,
+                                0,
+                                OcrTriggerSource::InputPaneButton,
+                            );
+                        }
+                        if ui.button(format!("{delay_secs}秒後切り取り")).clicked() {
+                            ui.close_menu();
+                            self.handle_ocr_capture_request(
+                                ctx,
+                                delay_secs,
+                                OcrTriggerSource::InputPaneButton,
+                            );
+                        }
+                    });
 
                     let enter_tooltip = if self.config.enter_to_submit {
                         "Enterで実行 (Shift+Enterで改行): ON (クリックでOFF)"
@@ -2116,11 +2510,11 @@ impl TranslatorApp {
             .inner_margin(egui::Margin::symmetric(14, 12));
 
         let mut open = self.show_settings_modal;
-        egui::Window::new("設定 (外観・フォント / Azure API 認証 / F0 月次クォータ)")
+        egui::Window::new("設定 (外観 / 常駐・ホットキー・OCR / Azure API / F0 クォータ)")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_width(560.0)
+            .default_width(580.0)
             .min_width(520.0)
             .frame(window_frame)
             .show(ctx, |ui| {
@@ -2129,8 +2523,125 @@ impl TranslatorApp {
 
         if !open {
             self.confirm_quota_reset = false;
+            self.recording_hotkey = None;
+            self.hotkey_record_hint = None;
         }
         self.show_settings_modal = open;
+    }
+
+    fn render_hotkey_setting_row(
+        &mut self,
+        ui: &mut Ui,
+        slot: HotkeySlot,
+        secondary_reading_fg: Color32,
+    ) {
+        let is_recording = self.recording_hotkey == Some(slot);
+        let (binding, status) = match slot {
+            HotkeySlot::ToggleWindow => (
+                self.config.toggle_window_hotkey.clone(),
+                self.toggle_hotkey_status.clone(),
+            ),
+            HotkeySlot::OcrCapture => (
+                self.config.ocr_capture_hotkey.clone(),
+                self.ocr_hotkey_status.clone(),
+            ),
+        };
+        let valid_combo = binding.is_valid_combo();
+        let mut enabled = binding.enabled && valid_combo;
+
+        ui.vertical(|ui| {
+            ui.style_mut().spacing.item_spacing.y = 4.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.style_mut().spacing.item_spacing.x = 6.0;
+
+                if ui
+                    .add_enabled(valid_combo, egui::Checkbox::new(&mut enabled, "有効"))
+                    .changed()
+                {
+                    match slot {
+                        HotkeySlot::ToggleWindow => {
+                            self.config.toggle_window_hotkey.enabled = enabled;
+                        }
+                        HotkeySlot::OcrCapture => {
+                            self.config.ocr_capture_hotkey.enabled = enabled;
+                        }
+                    }
+                    self.save_config();
+                }
+
+                let btn_label = if is_recording {
+                    "キーを入力... (Esc中止)".to_string()
+                } else {
+                    binding.format_display()
+                };
+                if ui
+                    .add_sized(
+                        [148.0, 26.0],
+                        egui::Button::new(btn_label).selected(is_recording),
+                    )
+                    .clicked()
+                {
+                    if is_recording {
+                        self.recording_hotkey = None;
+                        self.hotkey_record_hint = None;
+                    } else {
+                        self.recording_hotkey = Some(slot);
+                        self.hotkey_record_hint = None;
+                    }
+                }
+
+                if ui
+                    .add_enabled(valid_combo || is_recording, egui::Button::new("解除"))
+                    .clicked()
+                {
+                    match slot {
+                        HotkeySlot::ToggleWindow => {
+                            self.config.toggle_window_hotkey = HotkeyBinding::default();
+                        }
+                        HotkeySlot::OcrCapture => {
+                            self.config.ocr_capture_hotkey = HotkeyBinding::default();
+                        }
+                    }
+                    if is_recording {
+                        self.recording_hotkey = None;
+                    }
+                    self.hotkey_record_hint = None;
+                    self.save_config();
+                }
+
+                match &status {
+                    HotkeyRegStatus::Disabled => {
+                        ui.label(RichText::new("無効").size(11.5).color(secondary_reading_fg));
+                    }
+                    HotkeyRegStatus::Registered => {
+                        ui.label(
+                            RichText::new("● 登録済み")
+                                .size(11.5)
+                                .color(Color32::from_rgb(34, 197, 94))
+                                .strong(),
+                        );
+                    }
+                    HotkeyRegStatus::Failed(reason) => {
+                        ui.label(
+                            RichText::new(format!("▲ {reason}"))
+                                .size(11.5)
+                                .color(Color32::from_rgb(239, 68, 68))
+                                .strong(),
+                        );
+                    }
+                }
+            });
+
+            if let Some((hint_slot, hint_msg)) = &self.hotkey_record_hint
+                && *hint_slot == slot
+            {
+                ui.label(
+                    RichText::new(hint_msg)
+                        .size(11.5)
+                        .color(Color32::from_rgb(245, 158, 11)),
+                );
+            }
+        });
     }
 
     fn render_settings_modal_contents(
@@ -2326,7 +2837,125 @@ impl TranslatorApp {
 
                         ui.add_space(12.0);
 
-                        // Card 2: Azure API Credentials
+                        // Card 2: System Tray Residency, Global Hotkeys & OCR Settings
+                        let card_tray_rect = render_settings_section_card(
+                            ui,
+                            dark,
+                            primary_reading_fg,
+                            secondary_reading_fg,
+                            "常駐・ホットキー・OCR設定",
+                            Some("タスクトレイ格納時の動作、グローバルホットキー (初期値OFF)、範囲OCRのディレイ秒数を設定します。"),
+                            |ui| {
+                                ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
+                                egui::Grid::new("settings_tray_hotkey_ocr_grid")
+                                    .num_columns(2)
+                                    .spacing([SETTINGS_GRID_COL_GAP, SETTINGS_GRID_ROW_GAP])
+                                    .show(ui, |ui| {
+                                        render_settings_grid_label(
+                                            ui,
+                                            "閉じるボタン (×)",
+                                            secondary_reading_fg,
+                                        );
+                                        let tray_row1 = ui.horizontal_wrapped(|ui| {
+                                            if ui
+                                                .checkbox(
+                                                    &mut self.config.close_to_tray,
+                                                    "タスクトレイに格納する (完全終了はトレイ右クリック「終了」から)",
+                                                )
+                                                .changed()
+                                            {
+                                                self.save_config();
+                                            }
+                                        });
+                                        metrics.col2_left_x[1] = tray_row1.response.rect.min.x;
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "表示切替ホットキー",
+                                            secondary_reading_fg,
+                                        );
+                                        self.render_hotkey_setting_row(
+                                            ui,
+                                            HotkeySlot::ToggleWindow,
+                                            secondary_reading_fg,
+                                        );
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "範囲OCRホットキー",
+                                            secondary_reading_fg,
+                                        );
+                                        self.render_hotkey_setting_row(
+                                            ui,
+                                            HotkeySlot::OcrCapture,
+                                            secondary_reading_fg,
+                                        );
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "ディレイ切り取り",
+                                            secondary_reading_fg,
+                                        );
+                                        ui.horizontal_wrapped(|ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Slider::new(
+                                                        &mut self.config.ocr_delay_secs,
+                                                        OCR_DELAY_SECS_MIN..=OCR_DELAY_SECS_MAX,
+                                                    )
+                                                    .suffix(" 秒"),
+                                                )
+                                                .changed()
+                                            {
+                                                self.save_config();
+                                            }
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "(トレイ / OCRボタン右クリック: 「{}秒後切り取り」)",
+                                                    self.config.ocr_delay_secs
+                                                ))
+                                                .size(11.5)
+                                                .color(secondary_reading_fg),
+                                            );
+                                        });
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "OCR読取後の動作",
+                                            secondary_reading_fg,
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.style_mut().spacing.item_spacing.y = 3.0;
+                                            if ui
+                                                .checkbox(
+                                                    &mut self.config.ocr_auto_translate,
+                                                    "読み取り完了後に自動で翻訳 / 辞書引きを実行する",
+                                                )
+                                                .changed()
+                                            {
+                                                self.save_config();
+                                            }
+                                            ui.label(
+                                                RichText::new(
+                                                    "※ OFF時は入力欄へのテキスト反映のみで停止 (F0枠節約)",
+                                                )
+                                                .size(11.5)
+                                                .color(secondary_reading_fg),
+                                            );
+                                        });
+                                        ui.end_row();
+                                    });
+                            },
+                        );
+                        metrics.card_rects.push(card_tray_rect);
+
+                        ui.add_space(12.0);
+
+                        // Card 3: Azure API Credentials
                         let card2_rect = render_settings_section_card(
                             ui,
                             dark,
@@ -2360,7 +2989,7 @@ impl TranslatorApp {
                                         );
                                         let ep_outer_rect =
                                             ep_resp.rect.expand2(egui::vec2(8.0, 6.0));
-                                        metrics.col2_left_x[1] = ep_outer_rect.min.x;
+                                        metrics.col2_left_x[2] = ep_outer_rect.min.x;
                                         metrics.endpoint_rect = ep_outer_rect;
                                         if ep_resp.lost_focus() {
                                             self.config.azure_endpoint =
@@ -2738,7 +3367,7 @@ impl TranslatorApp {
                                                 }
                                             }
                                         });
-                                        metrics.col2_left_x[2] = override_row.response.rect.min.x;
+                                        metrics.col2_left_x[3] = override_row.response.rect.min.x;
                                         ui.end_row();
                                     });
                             },
@@ -2755,7 +3384,7 @@ impl TranslatorApp {
 #[derive(Debug, Clone)]
 struct SettingsModalLayoutMetrics {
     card_rects: Vec<Rect>,
-    col2_left_x: [f32; 3],
+    col2_left_x: [f32; 4],
     endpoint_rect: Rect,
     region_rect: Rect,
     api_toggle_btn_rect: Rect,
@@ -2766,7 +3395,7 @@ impl Default for SettingsModalLayoutMetrics {
     fn default() -> Self {
         Self {
             card_rects: Vec::new(),
-            col2_left_x: [0.0; 3],
+            col2_left_x: [0.0; 4],
             endpoint_rect: Rect::NOTHING,
             region_rect: Rect::NOTHING,
             api_toggle_btn_rect: Rect::NOTHING,
@@ -2839,6 +3468,23 @@ fn render_settings_grid_label(ui: &mut Ui, label: &str, secondary_reading_fg: Co
 
 impl eframe::App for TranslatorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_tray_events(ctx);
+
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if !self.is_exit_requested() && self.config.close_to_tray {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_window_to_tray(ctx);
+            } else if let Some(tray) = &self.tray_handle {
+                tray.mark_exit_requested();
+            }
+        }
+
+        if self.recording_hotkey.is_some() {
+            ctx.input_mut(|i| {
+                self.handle_hotkey_recording_input(&mut i.events);
+            });
+        }
+
         self.expire_copy_feedback();
         self.poll_worker_events();
         self.sync_fonts_and_visuals(ctx);
@@ -3012,6 +3658,9 @@ impl eframe::App for TranslatorApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_config();
+        if let Some(tray) = &mut self.tray_handle {
+            tray.shutdown();
+        }
     }
 }
 
@@ -3949,10 +4598,10 @@ mod tests {
     }
 
     #[test]
-    fn settings_modal_three_section_cards_align_columns_cleanly() {
+    fn settings_modal_four_section_cards_align_columns_cleanly() {
         assert!((SETTINGS_LABEL_COL_WIDTH - 144.0).abs() < f32::EPSILON);
 
-        let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(960.0, 820.0));
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(960.0, 1280.0));
 
         for dark in [true, false] {
             let ctx = egui::Context::default();
@@ -4001,6 +4650,13 @@ mod tests {
                 status_message: String::new(),
                 status_is_error: false,
                 pending_programmatic_resize_frames: 0,
+                tray_handle: None,
+                window_hidden: Arc::new(AtomicBool::new(false)),
+                exit_requested: false,
+                recording_hotkey: None,
+                hotkey_record_hint: None,
+                toggle_hotkey_status: HotkeyRegStatus::Disabled,
+                ocr_hotkey_status: HotkeyRegStatus::Disabled,
             };
 
             let mut run_modal_pass = |font_size: f32| {
@@ -4025,18 +4681,20 @@ mod tests {
             let m15 = run_modal_pass(15.0);
             let m22 = run_modal_pass(22.0);
 
-            assert_eq!(m15.card_rects.len(), 3);
-            assert_eq!(m22.card_rects.len(), 3);
+            assert_eq!(m15.card_rects.len(), 4);
+            assert_eq!(m22.card_rects.len(), 4);
 
-            // Verify 12.0 px inter-card spacing between the 3 elevated section cards
+            // Verify 12.0 px inter-card spacing between all 4 elevated section cards
             assert!(((m15.card_rects[1].min.y - m15.card_rects[0].max.y) - 12.0).abs() < 0.5);
             assert!(((m15.card_rects[2].min.y - m15.card_rects[1].max.y) - 12.0).abs() < 0.5);
+            assert!(((m15.card_rects[3].min.y - m15.card_rects[2].max.y) - 12.0).abs() < 0.5);
 
-            // Verify unified Column-2 left X alignment across all 3 section cards
+            // Verify unified Column-2 left X alignment across all 4 section cards
             assert!(
                 (m15.col2_left_x[0] - m15.col2_left_x[1]).abs() < 1.0
-                    && (m15.col2_left_x[1] - m15.col2_left_x[2]).abs() < 1.0,
-                "Column 2 left edges misaligned across cards: {:?}",
+                    && (m15.col2_left_x[1] - m15.col2_left_x[2]).abs() < 1.0
+                    && (m15.col2_left_x[2] - m15.col2_left_x[3]).abs() < 1.0,
+                "Column 2 left edges misaligned across 4 cards: {:?}",
                 m15.col2_left_x
             );
 
@@ -4063,5 +4721,160 @@ mod tests {
                 m22.font_slider_rect
             );
         }
+    }
+
+    #[test]
+    fn hotkey_recording_captures_modified_keys_rejects_bare_keys_and_clears() {
+        let ctx = egui::Context::default();
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+        let mut app = TranslatorApp::new(
+            &ctx,
+            AppConfig::default(),
+            None,
+            None,
+            cred_store,
+            None,
+            None,
+        );
+
+        let key_press = |key: Key, modifiers: egui::Modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+
+        // 1. Bare Key::S without modifiers is rejected with guidance message; stays in recording mode.
+        app.recording_hotkey = Some(HotkeySlot::ToggleWindow);
+        let mut events = vec![key_press(Key::S, egui::Modifiers::NONE)];
+        app.handle_hotkey_recording_input(&mut events);
+        assert!(events.is_empty());
+        assert_eq!(app.recording_hotkey, Some(HotkeySlot::ToggleWindow));
+        assert_eq!(app.config.toggle_window_hotkey, HotkeyBinding::default());
+        assert!(
+            app.hotkey_record_hint
+                .as_ref()
+                .is_some_and(|(slot, msg)| *slot == HotkeySlot::ToggleWindow
+                    && msg.contains("Ctrl / Alt / Shift"))
+        );
+
+        // 2. Alt + Shift + Key::S records HotkeyBinding { enabled: true, alt: true, shift: true, vk: Some(0x53), .. }.
+        let alt_shift = egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..egui::Modifiers::NONE
+        };
+        let mut events = vec![key_press(Key::S, alt_shift)];
+        app.handle_hotkey_recording_input(&mut events);
+        assert_eq!(app.recording_hotkey, None);
+        assert!(app.hotkey_record_hint.is_none());
+        assert_eq!(
+            app.config.toggle_window_hotkey,
+            HotkeyBinding {
+                enabled: true,
+                ctrl: false,
+                alt: true,
+                shift: true,
+                win: false,
+                vk: Some(0x53),
+            }
+        );
+        assert_eq!(
+            app.config.toggle_window_hotkey.format_display(),
+            "Alt + Shift + S"
+        );
+
+        // 3. Duplicate combo against the other slot is rejected and stays in recording mode.
+        app.recording_hotkey = Some(HotkeySlot::OcrCapture);
+        let mut events = vec![key_press(Key::S, alt_shift)];
+        app.handle_hotkey_recording_input(&mut events);
+        assert_eq!(app.recording_hotkey, Some(HotkeySlot::OcrCapture));
+        assert_eq!(app.config.ocr_capture_hotkey, HotkeyBinding::default());
+        assert!(
+            app.hotkey_record_hint
+                .as_ref()
+                .is_some_and(|(slot, msg)| *slot == HotkeySlot::OcrCapture && msg.contains("同じ"))
+        );
+
+        // 4. Key::Escape cancels recording without mutating existing binding.
+        app.recording_hotkey = Some(HotkeySlot::ToggleWindow);
+        let mut events = vec![key_press(Key::Escape, egui::Modifiers::NONE)];
+        app.handle_hotkey_recording_input(&mut events);
+        assert_eq!(app.recording_hotkey, None);
+        assert_eq!(
+            app.config.toggle_window_hotkey.format_display(),
+            "Alt + Shift + S"
+        );
+
+        // 5. Key::Backspace without modifiers clears assigned binding back to 未設定.
+        app.recording_hotkey = Some(HotkeySlot::ToggleWindow);
+        let mut events = vec![key_press(Key::Backspace, egui::Modifiers::NONE)];
+        app.handle_hotkey_recording_input(&mut events);
+        assert_eq!(app.recording_hotkey, None);
+        assert_eq!(app.config.toggle_window_hotkey, HotkeyBinding::default());
+        assert_eq!(app.config.toggle_window_hotkey.format_display(), "未設定");
+    }
+
+    #[test]
+    fn close_to_tray_intercepts_window_close_and_wake_resyncs_visibility() {
+        let ctx = egui::Context::default();
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+        let mut app = TranslatorApp::new(
+            &ctx,
+            AppConfig::default(),
+            None,
+            None,
+            cred_store,
+            None,
+            None,
+        );
+        assert!(app.config.close_to_tray);
+
+        let mut frame = eframe::Frame::_new_kittest();
+
+        // Simulate user clicking window 'X' (`ViewportEvent::Close`) while `close_to_tray == true`
+        let mut close_input = egui::RawInput::default();
+        close_input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+
+        let close_output = ctx.run(close_input, |ctx| {
+            eframe::App::update(&mut app, ctx, &mut frame);
+        });
+        let root_cmds = &close_output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(root_cmds.contains(&egui::ViewportCommand::CancelClose));
+        assert!(root_cmds.contains(&egui::ViewportCommand::Visible(false)));
+        assert!(app.window_hidden.load(Ordering::SeqCst));
+
+        // Simulate waking window from tray/hotkey: must re-sync Visible(true), Minimized(false), and Focus
+        let wake_output = ctx.run(egui::RawInput::default(), |ctx| {
+            app.emit_wake_and_focus_viewport_cmds(ctx);
+        });
+        let wake_cmds = &wake_output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(wake_cmds.contains(&egui::ViewportCommand::Visible(true)));
+        assert!(wake_cmds.contains(&egui::ViewportCommand::Minimized(false)));
+        assert!(wake_cmds.contains(&egui::ViewportCommand::Focus));
+        assert!(!app.window_hidden.load(Ordering::SeqCst));
+
+        // When `close_to_tray == false`, clicking 'X' must NOT emit `CancelClose`
+        app.config.close_to_tray = false;
+        let mut direct_exit_input = egui::RawInput::default();
+        direct_exit_input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let exit_output = ctx.run(direct_exit_input, |ctx| {
+            eframe::App::update(&mut app, ctx, &mut frame);
+        });
+        let exit_cmds = &exit_output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(!exit_cmds.contains(&egui::ViewportCommand::CancelClose));
     }
 }

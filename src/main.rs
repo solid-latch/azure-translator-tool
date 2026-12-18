@@ -8,17 +8,25 @@ mod credentials;
 mod icons;
 mod quota;
 mod routing;
+mod tray;
 
 use std::sync::Arc;
 
 use eframe::egui;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::app::TranslatorApp;
 use crate::config::{AppConfig, ConfigStore, SplitOrientation};
 use crate::credentials::WinCredStore;
+use crate::icons::generate_app_icon_rgba;
 use crate::quota::QuotaStore;
+use crate::tray::{TrayHandle, TraySharedSnapshot, acquire_single_instance_or_wake_existing};
 
 fn main() -> eframe::Result<()> {
+    let Some(_single_instance_guard) = acquire_single_instance_or_wake_existing() else {
+        return Ok(());
+    };
+
     let mut startup_warning: Option<String> = None;
 
     let config_store = match ConfigStore::new_default() {
@@ -55,10 +63,17 @@ fn main() -> eframe::Result<()> {
         SplitOrientation::TopBottom => config.saved_tb_size,
     };
 
+    let app_icon = egui::IconData {
+        rgba: generate_app_icon_rgba(64),
+        width: 64,
+        height: 64,
+    };
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Azure Translator Tool (v3.0 / F0)")
         .with_inner_size([initial_size[0], initial_size[1]])
-        .with_min_inner_size([420.0, 360.0]);
+        .with_min_inner_size([420.0, 360.0])
+        .with_icon(Arc::new(app_icon));
 
     if config.always_on_top {
         viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnTop);
@@ -75,6 +90,18 @@ fn main() -> eframe::Result<()> {
         "Azure Translator Tool",
         native_options,
         Box::new(move |cc| {
+            let main_hwnd_raw = cc.window_handle().ok().and_then(|wh| match wh.as_raw() {
+                RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+                _ => None,
+            });
+            let tray_handle = main_hwnd_raw.map(|hwnd| {
+                TrayHandle::spawn(
+                    hwnd,
+                    cc.egui_ctx.clone(),
+                    TraySharedSnapshot::from_config(&config),
+                )
+            });
+
             Ok(Box::new(TranslatorApp::new(
                 &cc.egui_ctx,
                 config,
@@ -82,6 +109,7 @@ fn main() -> eframe::Result<()> {
                 quota_store,
                 cred_store,
                 startup_warning,
+                tray_handle,
             )))
         }),
     )

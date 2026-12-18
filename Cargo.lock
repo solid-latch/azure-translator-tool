@@ -423,6 +423,7 @@ dependencies = [
  "chrono",
  "eframe",
  "encoding_rs",
+ "raw-window-handle",
  "reqwest",
  "serde",
  "serde_json",

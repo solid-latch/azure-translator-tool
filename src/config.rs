@@ -12,6 +12,107 @@ pub const SPLIT_RATIO_MIN: f32 = 0.20;
 pub const SPLIT_RATIO_MAX: f32 = 0.80;
 pub const FONT_SIZE_MIN: f32 = 12.0;
 pub const FONT_SIZE_MAX: f32 = 22.0;
+pub const OCR_DELAY_SECS_MIN: u32 = 1;
+pub const OCR_DELAY_SECS_MAX: u32 = 30;
+pub const DEFAULT_OCR_DELAY_SECS: u32 = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HotkeyBinding {
+    pub enabled: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    pub vk: Option<u32>,
+}
+
+pub fn hotkey_vk_display_name(vk: u32) -> Option<String> {
+    match vk {
+        0x30..=0x39 | 0x41..=0x5A => Some((vk as u8 as char).to_string()),
+        0x70..=0x7B => Some(format!("F{}", vk - 0x70 + 1)),
+        0x20 => Some("Space".to_string()),
+        0x2D => Some("Insert".to_string()),
+        0x24 => Some("Home".to_string()),
+        0x23 => Some("End".to_string()),
+        0x21 => Some("PageUp".to_string()),
+        0x22 => Some("PageDown".to_string()),
+        0x2C => Some("PrintScreen".to_string()),
+        0xBD => Some("-".to_string()),
+        0xBB => Some("+".to_string()),
+        0xDB => Some("[".to_string()),
+        0xDD => Some("]".to_string()),
+        0xBF => Some("/".to_string()),
+        0xBE => Some(".".to_string()),
+        0xBC => Some(",".to_string()),
+        _ => None,
+    }
+}
+
+pub fn is_supported_hotkey_vk(vk: u32) -> bool {
+    hotkey_vk_display_name(vk).is_some()
+}
+
+impl HotkeyBinding {
+    pub fn has_any_modifier(&self) -> bool {
+        self.ctrl || self.alt || self.shift || self.win
+    }
+
+    pub fn is_valid_combo(&self) -> bool {
+        self.has_any_modifier() && self.vk.is_some_and(is_supported_hotkey_vk)
+    }
+
+    pub fn sanitize(&mut self) {
+        if !self.is_valid_combo() {
+            self.vk = if self.vk.is_some_and(is_supported_hotkey_vk) && self.has_any_modifier() {
+                self.vk
+            } else {
+                None
+            };
+            self.ctrl = false;
+            self.alt = false;
+            self.shift = false;
+            self.win = false;
+            self.enabled = false;
+        }
+    }
+
+    pub fn format_display(&self) -> String {
+        if !self.is_valid_combo() {
+            return "未設定".to_string();
+        }
+        let Some(key_name) = self.vk.and_then(hotkey_vk_display_name) else {
+            return "未設定".to_string();
+        };
+        let mut parts: Vec<&str> = Vec::with_capacity(5);
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        if self.win {
+            parts.push("Win");
+        }
+        let mut out = parts.join(" + ");
+        out.push_str(" + ");
+        out.push_str(&key_name);
+        out
+    }
+
+    pub fn same_combo(&self, other: &Self) -> bool {
+        self.is_valid_combo()
+            && other.is_valid_combo()
+            && self.ctrl == other.ctrl
+            && self.alt == other.alt
+            && self.shift == other.shift
+            && self.win == other.win
+            && self.vk == other.vk
+    }
+}
 
 pub const FONT_CANDIDATES: &[(&str, &str)] = &[
     ("メイリオ", "meiryo.ttc"),
@@ -46,6 +147,11 @@ pub struct AppConfig {
     pub always_on_top: bool,
     pub enter_to_submit: bool,
     pub local_quota_hard_guard: bool,
+    pub close_to_tray: bool,
+    pub ocr_delay_secs: u32,
+    pub ocr_auto_translate: bool,
+    pub toggle_window_hotkey: HotkeyBinding,
+    pub ocr_capture_hotkey: HotkeyBinding,
 }
 
 impl Default for AppConfig {
@@ -67,6 +173,11 @@ impl Default for AppConfig {
             always_on_top: false,
             enter_to_submit: true,
             local_quota_hard_guard: true,
+            close_to_tray: true,
+            ocr_delay_secs: DEFAULT_OCR_DELAY_SECS,
+            ocr_auto_translate: false,
+            toggle_window_hotkey: HotkeyBinding::default(),
+            ocr_capture_hotkey: HotkeyBinding::default(),
         }
     }
 }
@@ -103,6 +214,20 @@ impl AppConfig {
             self.font_family = DEFAULT_FONT_FAMILY.to_string();
         } else {
             self.font_family = trimmed_font.to_string();
+        }
+
+        self.ocr_delay_secs = self
+            .ocr_delay_secs
+            .clamp(OCR_DELAY_SECS_MIN, OCR_DELAY_SECS_MAX);
+        self.toggle_window_hotkey.sanitize();
+        self.ocr_capture_hotkey.sanitize();
+        if self.toggle_window_hotkey.enabled
+            && self.ocr_capture_hotkey.enabled
+            && self
+                .toggle_window_hotkey
+                .same_combo(&self.ocr_capture_hotkey)
+        {
+            self.ocr_capture_hotkey.enabled = false;
         }
     }
 
@@ -364,5 +489,85 @@ mod tests {
         .sanitized();
         assert_eq!(low_font.font_size, 12.0);
         assert_eq!(low_font.lr_split_ratio, 0.50);
+    }
+
+    #[test]
+    fn phase2_1_tray_hotkey_and_ocr_defaults_and_sanitization() {
+        let def = AppConfig::default();
+        assert!(def.close_to_tray);
+        assert_eq!(def.ocr_delay_secs, 5);
+        assert!(!def.ocr_auto_translate);
+        assert!(!def.toggle_window_hotkey.enabled);
+        assert_eq!(def.toggle_window_hotkey.vk, None);
+        assert_eq!(def.toggle_window_hotkey.format_display(), "未設定");
+        assert!(!def.ocr_capture_hotkey.enabled);
+        assert_eq!(def.ocr_capture_hotkey.vk, None);
+        assert_eq!(def.ocr_capture_hotkey.format_display(), "未設定");
+
+        // Clamping ocr_delay_secs & rejecting modifier-less hotkeys
+        let sanitized_low = AppConfig {
+            ocr_delay_secs: 0,
+            toggle_window_hotkey: HotkeyBinding {
+                enabled: true,
+                ctrl: false,
+                alt: false,
+                shift: false,
+                win: false,
+                vk: Some(0x41), // bare 'A'
+            },
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(sanitized_low.ocr_delay_secs, 1);
+        assert!(!sanitized_low.toggle_window_hotkey.enabled);
+        assert_eq!(sanitized_low.toggle_window_hotkey.vk, None);
+        assert_eq!(
+            sanitized_low.toggle_window_hotkey.format_display(),
+            "未設定"
+        );
+
+        let combo = HotkeyBinding {
+            enabled: true,
+            ctrl: false,
+            alt: true,
+            shift: true,
+            win: false,
+            vk: Some(0x53), // 'S'
+        };
+        assert!(combo.is_valid_combo());
+        assert_eq!(combo.format_display(), "Alt + Shift + S");
+
+        let fn_combo = HotkeyBinding {
+            enabled: true,
+            ctrl: true,
+            alt: false,
+            shift: true,
+            win: false,
+            vk: Some(0x78), // F9
+        };
+        assert_eq!(fn_combo.format_display(), "Ctrl + Shift + F9");
+
+        // Duplicate hotkey deduplication disables second slot
+        let dedup = AppConfig {
+            ocr_delay_secs: 99,
+            toggle_window_hotkey: combo.clone(),
+            ocr_capture_hotkey: combo.clone(),
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(dedup.ocr_delay_secs, 30);
+        assert!(dedup.toggle_window_hotkey.enabled);
+        assert!(!dedup.ocr_capture_hotkey.enabled);
+        assert_eq!(dedup.ocr_capture_hotkey.format_display(), "Alt + Shift + S");
+
+        // Persistence round-trip & zero API key fields
+        let tmp = TempTestDir::new("phase2_1");
+        let store = ConfigStore::with_dir(tmp.0.clone()).unwrap();
+        store.save(&dedup).unwrap();
+        let raw_json = fs::read_to_string(store.config_path()).unwrap();
+        assert!(!raw_json.to_ascii_lowercase().contains("api_key"));
+        assert!(!raw_json.to_ascii_lowercase().contains("subscription"));
+        let reloaded = store.load().unwrap();
+        assert_eq!(reloaded, dedup);
     }
 }

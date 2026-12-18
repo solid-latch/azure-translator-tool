@@ -1,2 +1,8 @@
 /target
 .env*
+/config.json
+/usage.json
+/quota.json
+/models/
+*.onnx
+*.onnx.part

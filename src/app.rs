@@ -17,6 +17,7 @@ use eframe::egui::{
 
 use crate::alignment::{SentenceCard, build_sentence_cards, extract_word_at_char};
 use crate::azure::{AzureAuth, AzureClient, DictionaryExample, DictionaryLookupItem};
+use crate::capture::{CaptureController, CaptureOutcomeEvent, read_clipboard_image_rgba};
 use crate::config::{
     AppConfig, ConfigStore, FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, HotkeyBinding,
     OCR_DELAY_SECS_MAX, OCR_DELAY_SECS_MIN, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, SplitOrientation,
@@ -26,6 +27,10 @@ use crate::icons::{
     InputPaneIcon, ToolbarIcon, copy_all_badge_button, copy_icon_button,
     example_toggle_badge_button, input_pane_icon_button, ratio_reset_badge_button,
     retranslate_sentence_badge_button, toolbar_icon_button,
+};
+use crate::ocr::{
+    OcrModelAvailability, OcrWorkerCommand, OcrWorkerEvent, inspect_ocr_models,
+    open_models_directory, spawn_ocr_model_download, spawn_ocr_worker,
 };
 use crate::quota::{
     MONTHLY_F0_LIMIT_CHARS, QuotaOutcome, QuotaStore, QuotaUsage, cost_dictionary_examples,
@@ -37,6 +42,7 @@ use crate::routing::{
     resolve_after_cjk_detect,
 };
 use crate::tray::{HotkeyRegStatus, OcrTriggerSource, TrayEvent, TrayHandle};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
 const SPLITTER_THICKNESS: f32 = 10.0;
 const INPUT_TEXT_EDIT_ID: &str = "primary_source_input_text_edit";
@@ -921,6 +927,16 @@ pub struct TranslatorApp {
     hotkey_record_hint: Option<(HotkeySlot, String)>,
     toggle_hotkey_status: HotkeyRegStatus,
     ocr_hotkey_status: HotkeyRegStatus,
+
+    capture_ctrl: Option<Arc<CaptureController>>,
+    capture_rx: Receiver<CaptureOutcomeEvent>,
+    ocr_tx: Sender<OcrWorkerCommand>,
+    ocr_evt_tx: Sender<OcrWorkerEvent>,
+    ocr_rx: Receiver<OcrWorkerEvent>,
+    ocr_in_flight: bool,
+    ocr_model_status: OcrModelAvailability,
+    model_download_progress: Option<String>,
+    ctrl_v_down_latched: bool,
 }
 
 impl TranslatorApp {
@@ -936,6 +952,25 @@ impl TranslatorApp {
         let loaded_system_fonts = load_windows_candidate_fonts();
         let window_hidden = Arc::new(AtomicBool::new(false));
         let (worker_tx, worker_rx) = spawn_azure_worker(Arc::clone(&window_hidden));
+        let (ocr_tx, ocr_evt_tx, ocr_rx) = spawn_ocr_worker(Arc::clone(&window_hidden));
+
+        let app_dir_override = config_store.as_ref().map(|s| s.dir().to_path_buf());
+        let ocr_model_status = inspect_ocr_models(app_dir_override.as_deref());
+
+        let (capture_tx, capture_rx) = mpsc::channel();
+        let capture_ctrl = tray_handle.as_ref().map(|tray| {
+            let ctrl = CaptureController::new(
+                tray.main_hwnd_raw(),
+                tray.helper_hwnd_arc(),
+                Arc::clone(&window_hidden),
+                tray.exit_requested_arc(),
+                app_dir_override.clone(),
+                ctx.clone(),
+                capture_tx,
+            );
+            tray.attach_capture_controller(Arc::clone(&ctrl));
+            ctrl
+        });
 
         let has_saved_api_key = cred_store.get_api_key().ok().flatten().is_some();
 
@@ -1005,6 +1040,15 @@ impl TranslatorApp {
             hotkey_record_hint: None,
             toggle_hotkey_status: HotkeyRegStatus::Disabled,
             ocr_hotkey_status: HotkeyRegStatus::Disabled,
+            capture_ctrl,
+            capture_rx,
+            ocr_tx,
+            ocr_evt_tx,
+            ocr_rx,
+            ocr_in_flight: false,
+            ocr_model_status,
+            model_download_progress: None,
+            ctrl_v_down_latched: false,
         };
 
         app.refresh_fallback_hotkey_statuses();
@@ -1125,6 +1169,7 @@ impl TranslatorApp {
                 }
                 TrayEvent::OpenSettings => {
                     self.emit_wake_and_focus_viewport_cmds(ctx);
+                    self.refresh_ocr_model_status();
                     self.show_settings_modal = true;
                 }
                 TrayEvent::SetAlwaysOnTop(val) => {
@@ -1136,10 +1181,6 @@ impl TranslatorApp {
                         egui::WindowLevel::Normal
                     };
                     ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-                }
-                TrayEvent::TriggerOcrCapture { delay_secs, source } => {
-                    self.emit_wake_and_focus_viewport_cmds(ctx);
-                    self.handle_ocr_capture_request(ctx, delay_secs, source);
                 }
                 TrayEvent::HotkeyStatusUpdated {
                     toggle_status,
@@ -1204,32 +1245,283 @@ impl TranslatorApp {
         }
     }
 
+    fn app_dir_override(&self) -> Option<PathBuf> {
+        self.config_store.as_ref().map(|s| s.dir().to_path_buf())
+    }
+
+    fn refresh_ocr_model_status(&mut self) {
+        let dir_override = self.app_dir_override();
+        self.ocr_model_status = inspect_ocr_models(dir_override.as_deref());
+    }
+
+    fn prompt_missing_ocr_models(&mut self) {
+        self.show_settings_modal = true;
+        self.set_status(
+            "英語OCRモデル (.onnx) が未配置です。設定画面の「モデルを自動ダウンロード」から取得してください。",
+            true,
+        );
+    }
+
+    fn start_ocr_model_download(&mut self, ctx: &egui::Context) {
+        if self.model_download_progress.is_some() {
+            return;
+        }
+        let dir_override = self.app_dir_override();
+        self.model_download_progress = Some("ダウンロードを準備中...".to_string());
+        self.set_status(
+            "英語OCRモデル (.onnx) の自動ダウンロードを開始しました...",
+            false,
+        );
+        spawn_ocr_model_download(
+            dir_override,
+            self.ocr_evt_tx.clone(),
+            ctx.clone(),
+            Arc::clone(&self.window_hidden),
+        );
+    }
+
+    fn dispatch_rgba_to_ocr_worker(
+        &mut self,
+        ctx: &egui::Context,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        source_label: impl Into<String>,
+    ) {
+        self.refresh_ocr_model_status();
+        let Some((det_path, rec_path)) = self.ocr_model_status.model_paths() else {
+            self.prompt_missing_ocr_models();
+            return;
+        };
+        let source_label = source_label.into();
+        self.ocr_in_flight = true;
+        let progress_msg = if source_label == "クリップボード画像" {
+            "クリップボード画像の英語OCRを実行中...".to_string()
+        } else {
+            format!("[{source_label}] 英語OCR認識を実行中 ({width}×{height} px)...")
+        };
+        self.set_status(progress_msg, false);
+        if self
+            .ocr_tx
+            .send(OcrWorkerCommand::RunInference {
+                det_path,
+                rec_path,
+                width,
+                height,
+                rgba,
+                source_label,
+                ctx: ctx.clone(),
+            })
+            .is_err()
+        {
+            self.ocr_in_flight = false;
+            self.set_status("OCRワーカーへの画像送信に失敗しました。", true);
+        }
+    }
+
     fn handle_ocr_capture_request(
         &mut self,
         _ctx: &egui::Context,
         delay_secs: u32,
         source: OcrTriggerSource,
     ) {
-        let auto_label = if self.config.ocr_auto_translate {
-            "自動翻訳: ON"
+        if self.ocr_in_flight {
+            self.set_status(
+                "英語OCRの認識処理を実行中です。完了までお待ちください。",
+                false,
+            );
+            return;
+        }
+        self.refresh_ocr_model_status();
+        if !self.ocr_model_status.is_ready() {
+            self.prompt_missing_ocr_models();
+            return;
+        }
+        if let Some(ctrl) = self.capture_ctrl.clone() {
+            if delay_secs > 0 {
+                self.set_status(
+                    format!(
+                        "[{}] {}秒後に範囲切り取りを開始します（トレイアイコンに残り秒数を表示 / Escで中止）。",
+                        source.label(),
+                        delay_secs
+                    ),
+                    false,
+                );
+            }
+            ctrl.trigger_capture(delay_secs, source);
         } else {
-            "自動翻訳: OFF (入力欄反映のみ)"
-        };
-        let msg = if delay_secs == 0 {
-            format!(
-                "[{}] 範囲OCR「切り取り (即時)」を受け付けました（{} / 画面キャプチャ・ONNX OCRは Phase 2-2 で接続予定）。",
-                source.label(),
-                auto_label
-            )
-        } else {
-            format!(
-                "[{}] 範囲OCR「{}秒後切り取り」を受け付けました（{} / 画面キャプチャ・ONNX OCRは Phase 2-2 で接続予定）。",
-                source.label(),
-                delay_secs,
-                auto_label
-            )
-        };
-        self.set_status(msg, false);
+            self.set_status("画面キャプチャコントローラが利用できません。", true);
+        }
+    }
+
+    fn poll_capture_events(&mut self, ctx: &egui::Context) {
+        while let Ok(evt) = self.capture_rx.try_recv() {
+            match evt {
+                CaptureOutcomeEvent::MissingModels => {
+                    self.emit_wake_and_focus_viewport_cmds(ctx);
+                    self.refresh_ocr_model_status();
+                    self.prompt_missing_ocr_models();
+                }
+                CaptureOutcomeEvent::Captured {
+                    width,
+                    height,
+                    rgba,
+                    source,
+                } => {
+                    self.emit_wake_and_focus_viewport_cmds(ctx);
+                    self.dispatch_rgba_to_ocr_worker(ctx, width, height, rgba, source.label());
+                }
+                CaptureOutcomeEvent::Canceled {
+                    source,
+                    restore_window,
+                } => {
+                    if restore_window {
+                        self.emit_wake_and_focus_viewport_cmds(ctx);
+                        self.set_status(
+                            format!("[{}] 範囲切り取りをキャンセルしました。", source.label()),
+                            false,
+                        );
+                    }
+                }
+                CaptureOutcomeEvent::Failed { source, error } => {
+                    self.emit_wake_and_focus_viewport_cmds(ctx);
+                    self.set_status(format!("[{}] {error}", source.label()), true);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn apply_ocr_inference_result(
+        &mut self,
+        ctx: &egui::Context,
+        source_label: &str,
+        result: Result<String, String>,
+    ) {
+        self.emit_wake_and_focus_viewport_cmds(ctx);
+        match result {
+            Ok(text) => {
+                if text.trim().is_empty() {
+                    self.set_status("画像内に英語テキストが検出されませんでした。", false);
+                } else {
+                    // Option 3-A: Replace existing input text with the newly recognized OCR text.
+                    self.input_text = text;
+                    if self.config.ocr_auto_translate {
+                        self.start_query(ctx, false);
+                    } else {
+                        // Option 5-B default: Stop at input population (0 F0 chars billed) and focus editor.
+                        ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
+                        let char_count = normalize_input_lines(&self.input_text).chars().count();
+                        let prefix = if source_label.is_empty() {
+                            String::new()
+                        } else {
+                            format!("[{source_label}] ")
+                        };
+                        self.set_status(
+                            format!(
+                                "{prefix}英語OCR完了 ({} 文字を入力欄に反映しました — Enter または ▶ で翻訳)",
+                                format_chars_with_commas(char_count as u64)
+                            ),
+                            false,
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                self.set_status(err, true);
+            }
+        }
+    }
+
+    fn poll_ocr_events(&mut self, ctx: &egui::Context) {
+        while let Ok(evt) = self.ocr_rx.try_recv() {
+            match evt {
+                OcrWorkerEvent::ModelDownloadProgress { step_label } => {
+                    self.model_download_progress = Some(step_label);
+                }
+                OcrWorkerEvent::ModelDownloadFinished(Ok(status)) => {
+                    self.model_download_progress = None;
+                    self.ocr_model_status = status;
+                    self.set_status(
+                        "英語OCRモデル (.onnx) のダウンロードと検証が完了しました。",
+                        false,
+                    );
+                }
+                OcrWorkerEvent::ModelDownloadFinished(Err(err)) => {
+                    self.model_download_progress = None;
+                    self.refresh_ocr_model_status();
+                    self.set_status(err, true);
+                }
+                OcrWorkerEvent::InferenceFinished {
+                    source_label,
+                    result,
+                } => {
+                    self.ocr_in_flight = false;
+                    self.apply_ocr_inference_result(ctx, &source_label, result);
+                }
+            }
+        }
+    }
+
+    fn detect_image_paste_shortcut(&mut self, ctx: &egui::Context) -> bool {
+        let (focused, pure_ctrl, saw_text_paste, saw_synthetic_ctrl_v) = ctx.input(|i| {
+            let pure_ctrl =
+                (i.modifiers.ctrl || i.modifiers.command) && !i.modifiers.alt && !i.modifiers.shift;
+            let saw_text_paste = i
+                .events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::Paste(_)));
+            let saw_synthetic_ctrl_v = i.events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    egui::Event::Key {
+                        key: Key::V,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if (modifiers.ctrl || modifiers.command) && !modifiers.alt && !modifiers.shift
+                )
+            });
+            (i.focused, pure_ctrl, saw_text_paste, saw_synthetic_ctrl_v)
+        });
+
+        // `egui-winit 0.31.1` swallows `Event::Key { key: Key::V, pressed: true }` when `Ctrl+V` is
+        // pressed with an image-only clipboard (`arboard.get_text() == Err`). Poll Win32 physical
+        // `V` key state on a rising-edge latch while preserving normal `Event::Paste` text handling.
+        let win32_v_down =
+            focused && pure_ctrl && (unsafe { GetAsyncKeyState(0x56) } as u16 & 0x8000) != 0;
+        let win32_rising_edge = win32_v_down && !self.ctrl_v_down_latched;
+        self.ctrl_v_down_latched = win32_v_down;
+
+        if self.show_settings_modal
+            || self.recording_hotkey.is_some()
+            || self.ocr_in_flight
+            || saw_text_paste
+        {
+            return false;
+        }
+
+        win32_rising_edge || (saw_synthetic_ctrl_v && !win32_v_down)
+    }
+
+    fn poll_clipboard_image_paste(&mut self, ctx: &egui::Context) {
+        if !self.detect_image_paste_shortcut(ctx) {
+            return;
+        }
+        match read_clipboard_image_rgba() {
+            Ok(Some((w, h, rgba))) => {
+                self.refresh_ocr_model_status();
+                if !self.ocr_model_status.is_ready() {
+                    self.prompt_missing_ocr_models();
+                } else {
+                    self.dispatch_rgba_to_ocr_worker(ctx, w, h, rgba, "クリップボード画像");
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                self.set_status(err, true);
+            }
+        }
     }
 
     fn current_quota_usage(&self) -> &QuotaUsage {
@@ -1900,7 +2192,9 @@ impl TranslatorApp {
                     .clicked()
                     {
                         self.show_settings_modal = !self.show_settings_modal;
-                        if !self.show_settings_modal {
+                        if self.show_settings_modal {
+                            self.refresh_ocr_model_status();
+                        } else {
                             self.confirm_quota_reset = false;
                             self.recording_hotkey = None;
                             self.hotkey_record_hint = None;
@@ -1994,23 +2288,25 @@ impl TranslatorApp {
                         self.input_text.clear();
                     }
 
-                    let ocr_tooltip = if self.config.ocr_capture_hotkey.enabled
+                    let ocr_tooltip = if self.ocr_in_flight {
+                        "英語OCR認識を実行中...".to_string()
+                    } else if self.config.ocr_capture_hotkey.enabled
                         && self.config.ocr_capture_hotkey.is_valid_combo()
                     {
                         format!(
-                            "範囲OCR取込 ({}) — 左クリック: 切り取り / 右クリック: ディレイ切り取りメニュー",
+                            "範囲OCR取込 ({}) — 左クリック: 切り取り / 右クリック: ディレイ切り取り / Ctrl+V: 画像貼付OCR",
                             self.config.ocr_capture_hotkey.format_display()
                         )
                     } else {
-                        "範囲OCR取込 (左クリック: 切り取り / 右クリック: ディレイ切り取りメニュー)"
+                        "範囲OCR取込 (左クリック: 切り取り / 右クリック: ディレイ切り取り / Ctrl+V: 画像貼付OCR)"
                             .to_string()
                     };
                     let ocr_resp = input_pane_icon_button(
                         ui,
                         InputPaneIcon::OcrViewfinder,
                         dark,
-                        false,
-                        true,
+                        self.ocr_in_flight,
+                        !self.ocr_in_flight,
                         &ocr_tooltip,
                     );
                     if ocr_resp.clicked() {
@@ -2948,6 +3244,113 @@ impl TranslatorApp {
                                             );
                                         });
                                         ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "英語OCRモデル",
+                                            secondary_reading_fg,
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.style_mut().spacing.item_spacing.y = 6.0;
+                                            if let Some(progress_text) =
+                                                &self.model_download_progress
+                                            {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.style_mut().spacing.item_spacing.x = 6.0;
+                                                    ui.spinner();
+                                                    ui.label(
+                                                        RichText::new("⟳ ダウンロード中...")
+                                                            .size(12.0)
+                                                            .color(Color32::from_rgb(59, 130, 246))
+                                                            .strong(),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(progress_text)
+                                                            .size(11.5)
+                                                            .color(secondary_reading_fg),
+                                                    );
+                                                });
+                                            } else {
+                                                match &self.ocr_model_status {
+                                                    OcrModelAvailability::Ready {
+                                                        total_bytes,
+                                                        ..
+                                                    } => {
+                                                        let mb =
+                                                            *total_bytes as f64 / (1024.0 * 1024.0);
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.style_mut().spacing.item_spacing.x =
+                                                                6.0;
+                                                            ui.label(
+                                                                RichText::new("● 配置済み")
+                                                                    .size(12.0)
+                                                                    .color(Color32::from_rgb(
+                                                                        34, 197, 94,
+                                                                    ))
+                                                                    .strong(),
+                                                            );
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "models/ ({mb:.1} MB)"
+                                                                ))
+                                                                .size(11.5)
+                                                                .color(secondary_reading_fg),
+                                                            );
+                                                        });
+                                                    }
+                                                    OcrModelAvailability::Missing { .. } => {
+                                                        ui.label(
+                                                            RichText::new(
+                                                                "▲ 未配置 (初回ダウンロードまたは models/ 配置が必要)",
+                                                            )
+                                                            .size(12.0)
+                                                            .color(Color32::from_rgb(245, 158, 11))
+                                                            .strong(),
+                                                        );
+                                                    }
+                                                }
+                                            }
+
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.style_mut().spacing.item_spacing.x = 8.0;
+                                                let downloading =
+                                                    self.model_download_progress.is_some();
+                                                let dl_label = if self.ocr_model_status.is_ready() {
+                                                    "モデルを再取得"
+                                                } else {
+                                                    "モデルを自動ダウンロード (~12MB)"
+                                                };
+                                                if ui
+                                                    .add_enabled(
+                                                        !downloading,
+                                                        egui::Button::new(dl_label),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.start_ocr_model_download(ctx);
+                                                }
+                                                if ui.button("配置先フォルダを開く").clicked() {
+                                                    self.refresh_ocr_model_status();
+                                                    match open_models_directory(
+                                                        &self.ocr_model_status,
+                                                    ) {
+                                                        Ok(dir) => {
+                                                            self.set_status(
+                                                                format!(
+                                                                    "モデル配置先フォルダを開きました: {}",
+                                                                    dir.display()
+                                                                ),
+                                                                false,
+                                                            );
+                                                        }
+                                                        Err(err) => {
+                                                            self.set_status(err, true);
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        });
+                                        ui.end_row();
                                     });
                             },
                         );
@@ -3469,6 +3872,8 @@ fn render_settings_grid_label(ui: &mut Ui, label: &str, secondary_reading_fg: Co
 impl eframe::App for TranslatorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_tray_events(ctx);
+        self.poll_capture_events(ctx);
+        self.poll_ocr_events(ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) {
             if !self.is_exit_requested() && self.config.close_to_tray {
@@ -3485,6 +3890,7 @@ impl eframe::App for TranslatorApp {
             });
         }
 
+        self.poll_clipboard_image_paste(ctx);
         self.expire_copy_feedback();
         self.poll_worker_events();
         self.sync_fonts_and_visuals(ctx);
@@ -4607,6 +5013,9 @@ mod tests {
             let ctx = egui::Context::default();
             let (cmd_tx, _cmd_rx) = mpsc::channel();
             let (_evt_tx, evt_rx) = mpsc::channel();
+            let (_capture_tx, capture_rx) = mpsc::channel();
+            let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
+            let (ocr_evt_tx, ocr_rx) = mpsc::channel();
             let cred_store: Arc<dyn CredentialStore> =
                 Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
 
@@ -4657,6 +5066,17 @@ mod tests {
                 hotkey_record_hint: None,
                 toggle_hotkey_status: HotkeyRegStatus::Disabled,
                 ocr_hotkey_status: HotkeyRegStatus::Disabled,
+                capture_ctrl: None,
+                capture_rx,
+                ocr_tx,
+                ocr_evt_tx,
+                ocr_rx,
+                ocr_in_flight: false,
+                ocr_model_status: OcrModelAvailability::Missing {
+                    target_dir: PathBuf::from("models"),
+                },
+                model_download_progress: None,
+                ctrl_v_down_latched: false,
             };
 
             let mut run_modal_pass = |font_size: f32| {
@@ -4876,5 +5296,126 @@ mod tests {
         });
         let exit_cmds = &exit_output.viewport_output[&egui::ViewportId::ROOT].commands;
         assert!(!exit_cmds.contains(&egui::ViewportCommand::CancelClose));
+    }
+
+    #[test]
+    fn ocr_result_replaces_input_text_and_respects_ocr_auto_translate_flag() {
+        let ctx = egui::Context::default();
+        let (worker_tx, worker_cmd_rx) = mpsc::channel();
+        let (_worker_evt_tx, worker_rx) = mpsc::channel();
+        let (_capture_tx, capture_rx) = mpsc::channel();
+        let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
+        let (ocr_evt_tx, ocr_rx) = mpsc::channel();
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+        let cfg = AppConfig::default();
+        assert!(!cfg.ocr_auto_translate);
+
+        let mut app = TranslatorApp {
+            endpoint_draft: cfg.azure_endpoint.clone(),
+            region_draft: cfg.azure_region.clone(),
+            config: cfg,
+            config_store: None,
+            quota_store: None,
+            fallback_quota: QuotaUsage::default(),
+            cred_store,
+            loaded_system_fonts: HashMap::new(),
+            applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+            applied_theme_key: None,
+            direction: LanguageDirection::AutoJaEn,
+            query_mode: QueryMode::Auto,
+            input_text: "Previous text that must be overwritten".to_string(),
+            ime_preedit_active: false,
+            suppress_ime_enter_until_release: false,
+            result_view: ResultView::Empty,
+            latched_context_words: HashMap::new(),
+            copy_feedback: None,
+            worker_tx,
+            worker_rx,
+            next_request_id: 1,
+            active_query_id: None,
+            active_conn_test_id: None,
+            show_settings_modal: false,
+            api_key_draft: String::new(),
+            show_api_key: false,
+            has_saved_api_key: true,
+            manual_quota_draft: "0".to_string(),
+            confirm_quota_reset: false,
+            status_message: String::new(),
+            status_is_error: false,
+            pending_programmatic_resize_frames: 0,
+            tray_handle: None,
+            window_hidden: Arc::new(AtomicBool::new(true)),
+            exit_requested: false,
+            recording_hotkey: None,
+            hotkey_record_hint: None,
+            toggle_hotkey_status: HotkeyRegStatus::Disabled,
+            ocr_hotkey_status: HotkeyRegStatus::Disabled,
+            capture_ctrl: None,
+            capture_rx,
+            ocr_tx,
+            ocr_evt_tx,
+            ocr_rx,
+            ocr_in_flight: false,
+            ocr_model_status: OcrModelAvailability::Missing {
+                target_dir: PathBuf::from("models"),
+            },
+            model_download_progress: None,
+            ctrl_v_down_latched: false,
+        };
+
+        // 1. Non-empty OCR text replaces existing `input_text` (3-A), wakes viewport, and stops
+        // without dispatching any Azure API worker command when `ocr_auto_translate == false` (5-B).
+        let out1 = ctx.run(egui::RawInput::default(), |ctx| {
+            app.apply_ocr_inference_result(
+                ctx,
+                "トレイメニュー",
+                Ok("Recognized English paragraph from screen.".to_string()),
+            );
+        });
+        assert_eq!(app.input_text, "Recognized English paragraph from screen.");
+        assert!(!app.window_hidden.load(Ordering::SeqCst));
+        let root_cmds = &out1.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(root_cmds.contains(&egui::ViewportCommand::Visible(true)));
+        assert!(root_cmds.contains(&egui::ViewportCommand::Focus));
+        assert!(
+            worker_cmd_rx.try_recv().is_err(),
+            "ocr_auto_translate == false must dispatch zero Azure API requests (0 F0 chars)"
+        );
+        assert!(!app.status_is_error);
+        assert!(app.status_message.contains("英語OCR完了"));
+
+        // 2. Empty/whitespace OCR result leaves existing `input_text` untouched and consumes 0 F0 quota.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.apply_ocr_inference_result(ctx, "トレイメニュー", Ok("   \n\t  ".to_string()));
+        });
+        assert_eq!(app.input_text, "Recognized English paragraph from screen.");
+        assert!(worker_cmd_rx.try_recv().is_err());
+        assert!(!app.status_is_error);
+        assert_eq!(
+            app.status_message,
+            "画像内に英語テキストが検出されませんでした。"
+        );
+
+        // 3. When `ocr_auto_translate == true`, non-empty OCR text overwrites `input_text` and dispatches query.
+        app.config.ocr_auto_translate = true;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.apply_ocr_inference_result(
+                ctx,
+                "ホットキー",
+                Ok("Auto translate this sentence.".to_string()),
+            );
+        });
+        assert_eq!(app.input_text, "Auto translate this sentence.");
+        match worker_cmd_rx.try_recv() {
+            Ok(WorkerCommand::ExecuteQuery { input_text, .. }) => {
+                assert_eq!(input_text, "Auto translate this sentence.");
+            }
+            other => panic!(
+                "Expected ExecuteQuery worker command, got {}",
+                other.is_ok()
+            ),
+        }
     }
 }

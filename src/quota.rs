@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{resolve_default_app_data_dir, write_json_atomic};
+use crate::config::{resolve_portable_app_dir, write_json_atomic};
 
 pub const MONTHLY_F0_LIMIT_CHARS: u64 = 2_000_000;
 
@@ -184,7 +184,7 @@ pub struct QuotaStore {
 
 impl QuotaStore {
     pub fn new_default() -> Result<Self, String> {
-        let dir = resolve_default_app_data_dir()?;
+        let dir = resolve_portable_app_dir()?;
         Self::with_dir(dir)
     }
 

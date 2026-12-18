@@ -1042,6 +1042,188 @@ pub fn generate_app_icon_rgba(size: u32) -> Vec<u8> {
     buf
 }
 
+const DIGIT_GLYPHS_5X7: [[u8; 7]; 10] = [
+    // 0
+    [
+        0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+    ],
+    // 1
+    [
+        0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+    ],
+    // 2
+    [
+        0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+    ],
+    // 3
+    [
+        0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+    ],
+    // 4
+    [
+        0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+    ],
+    // 5
+    [
+        0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+    ],
+    // 6
+    [
+        0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+    ],
+    // 7
+    [
+        0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+    ],
+    // 8
+    [
+        0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+    ],
+    // 9
+    [
+        0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+    ],
+];
+
+fn push_digit_cells_5x7(
+    digit: usize,
+    origin_x: f32,
+    origin_y: f32,
+    cell_w: f32,
+    cell_h: f32,
+    out: &mut Vec<(f32, f32, f32, f32)>,
+) {
+    let rows = &DIGIT_GLYPHS_5X7[digit.min(9)];
+    for (row_idx, &mask) in rows.iter().enumerate() {
+        let y0 = origin_y + (row_idx as f32) * cell_h;
+        let y1 = y0 + cell_h;
+        for col_idx in 0..5 {
+            if (mask & (1 << (4 - col_idx))) != 0 {
+                let x0 = origin_x + (col_idx as f32) * cell_w;
+                let x1 = x0 + cell_w;
+                out.push((x0, y0, x1, y1));
+            }
+        }
+    }
+}
+
+fn sdf_axis_box(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    let hx = (x1 - x0) * 0.5;
+    let hy = (y1 - y0) * 0.5;
+    let dx = (px - cx).abs() - hx;
+    let dy = (py - cy).abs() - hy;
+    dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0)
+}
+
+/// Generates a high-contrast amber/orange rounded-square RGBA (`size * size * 4` bytes) tray countdown icon
+/// displaying `remaining_secs` (`1..=99`, typically `1..=30`) in crisp white numerals.
+pub fn generate_countdown_icon_rgba(size: u32, remaining_secs: u32) -> Vec<u8> {
+    if size == 0 {
+        return Vec::new();
+    }
+    let secs = remaining_secs.clamp(1, 99);
+    let sz = size as usize;
+    let mut buf = vec![0u8; sz * sz * 4];
+    let s = size as f32;
+    let center = s * 0.5;
+    let margin = (s * 0.04).max(0.75);
+    let half_extent = (center - margin).max(1.0);
+    let corner_radius = s * 0.22;
+
+    let mut cells: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(56);
+    if secs < 10 {
+        let cell_w = s * (3.0 / 32.0);
+        let cell_h = s * (2.75 / 32.0);
+        let start_x = ((s - 5.0 * cell_w) * 0.5).round();
+        let start_y = ((s - 7.0 * cell_h) * 0.5).round();
+        push_digit_cells_5x7(secs as usize, start_x, start_y, cell_w, cell_h, &mut cells);
+    } else {
+        let tens = (secs / 10) as usize;
+        let ones = (secs % 10) as usize;
+        let cell_w = s * (2.0 / 32.0);
+        let cell_h = s * (2.5 / 32.0);
+        let gap = s * (2.0 / 32.0);
+        let total_w = 10.0 * cell_w + gap;
+        let start_x0 = ((s - total_w) * 0.5).round();
+        let start_x1 = start_x0 + 5.0 * cell_w + gap;
+        let start_y = ((s - 7.0 * cell_h) * 0.5).round();
+        push_digit_cells_5x7(tens, start_x0, start_y, cell_w, cell_h, &mut cells);
+        push_digit_cells_5x7(ones, start_x1, start_y, cell_w, cell_h, &mut cells);
+    }
+
+    let min_cell_dist = |px: f32, py: f32| -> f32 {
+        let mut best = f32::INFINITY;
+        for &(x0, y0, x1, y1) in &cells {
+            let d = sdf_axis_box(px, py, x0, y0, x1, y1);
+            if d < best {
+                best = d;
+            }
+        }
+        best
+    };
+
+    let scale = s / 32.0;
+    let shadow_off_x = 0.55 * scale;
+    let shadow_off_y = 0.75 * scale;
+    let shadow_expand = 0.45 * scale;
+
+    for y in 0..size {
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+
+            let badge_sdf = sdf_rounded_box(px, py, center, center, half_extent, corner_radius);
+            let badge_alpha = (0.5 - badge_sdf).clamp(0.0, 1.0);
+            if badge_alpha <= 0.0 {
+                continue;
+            }
+
+            // High-visibility amber-orange gradient: rgb(234, 88, 12) -> rgb(154, 52, 18)
+            let grad_t = (((px / s) + (py / s)) * 0.5).clamp(0.0, 1.0);
+            let mut r = lerp_f32(234.0, 154.0, grad_t);
+            let mut g = lerp_f32(88.0, 52.0, grad_t);
+            let mut b = lerp_f32(12.0, 18.0, grad_t);
+
+            // Warm gold inner border: rgb(253, 224, 71)
+            let border_dist = (badge_sdf + 0.85).abs();
+            let border_cov = (0.95 - border_dist).clamp(0.0, 1.0) * 0.62;
+            if border_cov > 0.0 {
+                r = lerp_f32(r, 253.0, border_cov);
+                g = lerp_f32(g, 224.0, border_cov);
+                b = lerp_f32(b, 71.0, border_cov);
+            }
+
+            // Subtle dark 1px drop-outline: rgba(15, 23, 42, 180)
+            let shadow_d = min_cell_dist(px - shadow_off_x, py - shadow_off_y) - shadow_expand;
+            let shadow_cov = (0.5 - shadow_d).clamp(0.0, 1.0) * (180.0 / 255.0);
+            if shadow_cov > 0.0 {
+                r = lerp_f32(r, 15.0, shadow_cov);
+                g = lerp_f32(g, 23.0, shadow_cov);
+                b = lerp_f32(b, 42.0, shadow_cov);
+            }
+
+            // Pure white foreground numeral: rgb(255, 255, 255)
+            let fg_d = min_cell_dist(px, py);
+            let fg_cov = (0.5 - fg_d).clamp(0.0, 1.0);
+            if fg_cov > 0.0 {
+                r = lerp_f32(r, 255.0, fg_cov);
+                g = lerp_f32(g, 255.0, fg_cov);
+                b = lerp_f32(b, 255.0, fg_cov);
+            }
+
+            let idx = ((y as usize) * sz + (x as usize)) * 4;
+            buf[idx] = r.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 1] = g.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 2] = b.round().clamp(0.0, 255.0) as u8;
+            buf[idx + 3] = (badge_alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1165,6 +1347,47 @@ mod tests {
             assert!(
                 has_emblem_white,
                 "Expected crisp white emblem pixels at size={size}"
+            );
+        }
+    }
+
+    #[test]
+    fn countdown_tray_icon_renders_single_and_double_digits_with_transparent_corners() {
+        let icon_5 = generate_countdown_icon_rgba(32, 5);
+        let icon_30 = generate_countdown_icon_rgba(32, 30);
+        assert_eq!(icon_5.len(), 32 * 32 * 4);
+        assert_eq!(icon_30.len(), 32 * 32 * 4);
+        assert_ne!(icon_5, icon_30);
+
+        for (label, rgba) in [("5s", &icon_5), ("30s", &icon_30)] {
+            let px_at = |x: usize, y: usize| -> [u8; 4] {
+                let i = (y * 32 + x) * 4;
+                [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+            };
+
+            // Outer corners must be transparent
+            assert_eq!(px_at(0, 0)[3], 0, "{label}: top-left corner alpha");
+            assert_eq!(px_at(31, 0)[3], 0, "{label}: top-right corner alpha");
+            assert_eq!(px_at(0, 31)[3], 0, "{label}: bottom-left corner alpha");
+            assert_eq!(px_at(31, 31)[3], 0, "{label}: bottom-right corner alpha");
+
+            // Interior badge pixels must be opaque
+            assert_eq!(px_at(16, 16)[3], 255, "{label}: center alpha");
+            assert_eq!(px_at(6, 6)[3], 255, "{label}: upper-left badge alpha");
+
+            // Central glyph region [4..28, 6..26] must contain pure white numeral foreground pixels
+            let mut white_count = 0usize;
+            for y in 6..26 {
+                for x in 4..28 {
+                    let p = px_at(x, y);
+                    if p == [255, 255, 255, 255] {
+                        white_count += 1;
+                    }
+                }
+            }
+            assert!(
+                white_count >= 20,
+                "{label}: expected crisp pure-white numeral pixels, found {white_count}"
             );
         }
     }

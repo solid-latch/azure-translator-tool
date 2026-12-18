@@ -3,9 +3,11 @@
 mod alignment;
 mod app;
 mod azure;
+mod capture;
 mod config;
 mod credentials;
 mod icons;
+mod ocr;
 mod quota;
 mod routing;
 mod tray;

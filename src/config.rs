@@ -255,10 +255,13 @@ fn clamp_or_default(val: f32, min: f32, max: f32, default: f32) -> f32 {
     }
 }
 
-pub fn resolve_default_app_data_dir() -> Result<PathBuf, String> {
-    let base = std::env::var_os("APPDATA")
-        .ok_or_else(|| "環境変数 APPDATA が見つかりません".to_string())?;
-    let dir = PathBuf::from(base).join("azure-translator-tool");
+pub fn resolve_portable_app_dir() -> Result<PathBuf, String> {
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("実行ファイルパスの取得に失敗しました: {e}"))?;
+    let dir = exe_path
+        .parent()
+        .ok_or_else(|| "実行ファイルの親ディレクトリを特定できません".to_string())?
+        .to_path_buf();
     fs::create_dir_all(&dir).map_err(|e| {
         format!(
             "設定ディレクトリ {} の作成に失敗しました: {e}",
@@ -321,7 +324,7 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn new_default() -> Result<Self, String> {
-        let dir = resolve_default_app_data_dir()?;
+        let dir = resolve_portable_app_dir()?;
         Self::with_dir(dir)
     }
 
@@ -333,6 +336,10 @@ impl ConfigStore {
             )
         })?;
         Ok(Self { dir })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn config_path(&self) -> PathBuf {
@@ -569,5 +576,16 @@ mod tests {
         assert!(!raw_json.to_ascii_lowercase().contains("subscription"));
         let reloaded = store.load().unwrap();
         assert_eq!(reloaded, dedup);
+    }
+
+    #[test]
+    fn portable_app_dir_resolves_to_current_exe_parent() {
+        let expected = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let resolved = resolve_portable_app_dir().unwrap();
+        assert_eq!(resolved, expected);
     }
 }

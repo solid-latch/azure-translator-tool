@@ -23,7 +23,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     UnregisterHotKey,
 };
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, AppendMenuW, CW_USEDEFAULT, CreateIconIndirect,
@@ -37,8 +38,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
 };
 
+use crate::capture::CaptureController;
 use crate::config::{AppConfig, HotkeyBinding};
-use crate::icons::generate_app_icon_rgba;
+use crate::icons::{generate_app_icon_rgba, generate_countdown_icon_rgba};
 
 const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\AzureTranslatorTool_SingleInstance_v1";
 const HELPER_WINDOW_CLASS_NAME: &str = "AzureTranslatorToolTrayHelper_v1";
@@ -50,6 +52,7 @@ const TRAY_TOOLTIP: &str = "Azure Translator Tool";
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_SYNC_HOTKEYS: u32 = WM_APP + 2;
 const WM_SHUTDOWN_HELPER: u32 = WM_APP + 3;
+pub const WM_UPDATE_TRAY_COUNTDOWN: u32 = WM_APP + 4;
 
 const TRAY_ICON_UID: u32 = 1;
 const HOTKEY_ID_TOGGLE_WINDOW: i32 = 1;
@@ -61,6 +64,7 @@ const ID_TRAY_OCR_DELAY: usize = 1003;
 const ID_TRAY_ALWAYS_ON_TOP: usize = 1004;
 const ID_TRAY_SETTINGS: usize = 1005;
 const ID_TRAY_EXIT: usize = 1006;
+const ID_TRAY_CANCEL_COUNTDOWN: usize = 1007;
 
 fn encode_utf16_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -122,10 +126,6 @@ pub enum TrayEvent {
     HideWindowToTray,
     OpenSettings,
     SetAlwaysOnTop(bool),
-    TriggerOcrCapture {
-        delay_secs: u32,
-        source: OcrTriggerSource,
-    },
     HotkeyStatusUpdated {
         toggle_status: HotkeyRegStatus,
         ocr_status: HotkeyRegStatus,
@@ -189,7 +189,9 @@ pub fn acquire_single_instance_or_wake_existing() -> Option<SingleInstanceGuard>
 }
 
 pub struct TrayHandle {
+    main_hwnd_raw: isize,
     shared: Arc<Mutex<TraySharedSnapshot>>,
+    capture_ctrl: Arc<Mutex<Option<Arc<CaptureController>>>>,
     exit_requested: Arc<AtomicBool>,
     helper_hwnd: Arc<AtomicIsize>,
     evt_rx: Receiver<TrayEvent>,
@@ -204,12 +206,14 @@ impl TrayHandle {
         initial_snapshot: TraySharedSnapshot,
     ) -> Self {
         let shared = Arc::new(Mutex::new(initial_snapshot));
+        let capture_ctrl = Arc::new(Mutex::new(None));
         let exit_requested = Arc::new(AtomicBool::new(false));
         let helper_hwnd = Arc::new(AtomicIsize::new(0));
         let (evt_tx, evt_rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<isize>(1);
 
         let shared_bg = Arc::clone(&shared);
+        let capture_bg = Arc::clone(&capture_ctrl);
         let exit_bg = Arc::clone(&exit_requested);
         let helper_bg = Arc::clone(&helper_hwnd);
 
@@ -220,6 +224,7 @@ impl TrayHandle {
                     main_hwnd_raw,
                     egui_ctx,
                     shared_bg,
+                    capture_bg,
                     exit_bg,
                     helper_bg,
                     evt_tx,
@@ -231,13 +236,35 @@ impl TrayHandle {
         let _ = ready_rx.recv_timeout(Duration::from_millis(1500));
 
         Self {
+            main_hwnd_raw,
             shared,
+            capture_ctrl,
             exit_requested,
             helper_hwnd,
             evt_rx,
             join_handle,
             shutdown_sent: false,
         }
+    }
+
+    pub fn main_hwnd_raw(&self) -> isize {
+        self.main_hwnd_raw
+    }
+
+    pub fn helper_hwnd_arc(&self) -> Arc<AtomicIsize> {
+        Arc::clone(&self.helper_hwnd)
+    }
+
+    pub fn exit_requested_arc(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.exit_requested)
+    }
+
+    pub fn attach_capture_controller(&self, ctrl: Arc<CaptureController>) {
+        let mut guard = self
+            .capture_ctrl
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(ctrl);
     }
 
     pub fn try_recv(&self) -> Option<TrayEvent> {
@@ -308,13 +335,24 @@ struct HelperWindowState {
     main_hwnd: HWND,
     egui_ctx: egui::Context,
     shared: Arc<Mutex<TraySharedSnapshot>>,
+    capture_ctrl: Arc<Mutex<Option<Arc<CaptureController>>>>,
     exit_requested: Arc<AtomicBool>,
     evt_tx: Sender<TrayEvent>,
     nid: NOTIFYICONDATAW,
     nid_added: bool,
+    base_hicon: HICON,
+    countdown_hicon: HICON,
     wake_msg_id: u32,
     taskbar_created_msg_id: u32,
     menu_open: bool,
+}
+
+fn set_nid_tooltip(nid: &mut NOTIFYICONDATAW, text: &str) {
+    nid.szTip.fill(0);
+    let tip_cap = nid.szTip.len() - 1;
+    for (dst, ch) in nid.szTip.iter_mut().take(tip_cap).zip(text.encode_utf16()) {
+        *dst = ch;
+    }
 }
 
 /// Converts a 32x32 straight-RGBA pixel buffer into a Win32 32-bit BGRA `HICON`.
@@ -543,6 +581,12 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &mut HelperWindowStat
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
+    let ctrl_opt = state
+        .capture_ctrl
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    let active_countdown = ctrl_opt.as_ref().map_or(0, |c| c.active_countdown_secs());
     let visible_on_screen = unsafe { is_main_window_visible_on_screen(state.main_hwnd) };
 
     let hmenu = unsafe { CreatePopupMenu() };
@@ -556,6 +600,8 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &mut HelperWindowStat
     } else {
         encode_utf16_null("ウィンドウを表示")
     };
+    let cancel_countdown_label = (active_countdown > 0)
+        .then(|| encode_utf16_null(&format!("切り取り待機を中止 (残り {active_countdown}秒)")));
     let ocr_now_label = encode_utf16_null("切り取り");
     let ocr_delay_label = encode_utf16_null(&format!("{}秒後切り取り", snap.ocr_delay_secs));
     let aot_label = encode_utf16_null("最前面固定");
@@ -565,6 +611,15 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &mut HelperWindowStat
     unsafe {
         AppendMenuW(hmenu, MF_STRING, ID_TRAY_TOGGLE_VIS, toggle_label.as_ptr());
         AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
+        if let Some(cancel_label) = &cancel_countdown_label {
+            AppendMenuW(
+                hmenu,
+                MF_STRING,
+                ID_TRAY_CANCEL_COUNTDOWN,
+                cancel_label.as_ptr(),
+            );
+            AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
+        }
         AppendMenuW(hmenu, MF_STRING, ID_TRAY_OCR_NOW, ocr_now_label.as_ptr());
         AppendMenuW(
             hmenu,
@@ -612,28 +667,21 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &mut HelperWindowStat
         ID_TRAY_TOGGLE_VIS => unsafe {
             toggle_main_window_visibility(state);
         },
-        ID_TRAY_OCR_NOW => {
-            unsafe {
-                safe_wake_main_window(state.main_hwnd);
+        ID_TRAY_CANCEL_COUNTDOWN => {
+            if let Some(ctrl) = &ctrl_opt {
+                ctrl.cancel_countdown();
             }
-            let _ = state.evt_tx.send(TrayEvent::TriggerOcrCapture {
-                delay_secs: 0,
-                source: OcrTriggerSource::TrayMenu,
-            });
-            unsafe {
-                request_repaint_if_main_visible(state.main_hwnd, &state.egui_ctx);
+        }
+        ID_TRAY_OCR_NOW => {
+            // CRITICAL: Do NOT wake `main_hwnd` before capture so hidden-tray capture neither
+            // obscures the target screen nor spins `winit` if the user cancels.
+            if let Some(ctrl) = &ctrl_opt {
+                ctrl.trigger_capture(0, OcrTriggerSource::TrayMenu);
             }
         }
         ID_TRAY_OCR_DELAY => {
-            unsafe {
-                safe_wake_main_window(state.main_hwnd);
-            }
-            let _ = state.evt_tx.send(TrayEvent::TriggerOcrCapture {
-                delay_secs: snap.ocr_delay_secs,
-                source: OcrTriggerSource::TrayMenu,
-            });
-            unsafe {
-                request_repaint_if_main_visible(state.main_hwnd, &state.egui_ctx);
+            if let Some(ctrl) = &ctrl_opt {
+                ctrl.trigger_capture(snap.ocr_delay_secs, OcrTriggerSource::TrayMenu);
             }
         }
         ID_TRAY_ALWAYS_ON_TOP => {
@@ -728,18 +776,59 @@ unsafe extern "system" fn helper_wnd_proc(
                     toggle_main_window_visibility(state);
                 },
                 HOTKEY_ID_OCR_CAPTURE => {
-                    unsafe {
-                        safe_wake_main_window(state.main_hwnd);
-                    }
-                    let _ = state.evt_tx.send(TrayEvent::TriggerOcrCapture {
-                        delay_secs: 0,
-                        source: OcrTriggerSource::GlobalHotkey,
-                    });
-                    unsafe {
-                        request_repaint_if_main_visible(state.main_hwnd, &state.egui_ctx);
+                    // Capture desktop BEFORE waking a hidden window!
+                    let ctrl_opt = state
+                        .capture_ctrl
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone();
+                    if let Some(ctrl) = ctrl_opt {
+                        ctrl.trigger_capture(0, OcrTriggerSource::GlobalHotkey);
                     }
                 }
                 _ => {}
+            }
+            0
+        }
+        WM_UPDATE_TRAY_COUNTDOWN => {
+            let remaining_secs = (wparam as u32).min(99);
+            if remaining_secs > 0 {
+                let rgba = generate_countdown_icon_rgba(32, remaining_secs);
+                let new_hicon = unsafe { create_hicon_from_rgba(32, &rgba) };
+                if !new_hicon.is_null() {
+                    let prev_countdown = state.countdown_hicon;
+                    state.countdown_hicon = new_hicon;
+                    state.nid.hIcon = new_hicon;
+                    set_nid_tooltip(
+                        &mut state.nid,
+                        &format!("{TRAY_TOOLTIP} — {remaining_secs}秒後に切り取り (Escで中止)"),
+                    );
+                    if state.nid_added {
+                        unsafe {
+                            Shell_NotifyIconW(NIM_MODIFY, &state.nid);
+                        }
+                    }
+                    if !prev_countdown.is_null() {
+                        unsafe {
+                            DestroyIcon(prev_countdown);
+                        }
+                    }
+                }
+            } else {
+                let prev_countdown = state.countdown_hicon;
+                state.countdown_hicon = null_mut();
+                state.nid.hIcon = state.base_hicon;
+                set_nid_tooltip(&mut state.nid, TRAY_TOOLTIP);
+                if state.nid_added {
+                    unsafe {
+                        Shell_NotifyIconW(NIM_MODIFY, &state.nid);
+                    }
+                }
+                if !prev_countdown.is_null() {
+                    unsafe {
+                        DestroyIcon(prev_countdown);
+                    }
+                }
             }
             0
         }
@@ -783,10 +872,12 @@ unsafe extern "system" fn helper_wnd_proc(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_win32_tray_thread(
     main_hwnd_raw: isize,
     egui_ctx: egui::Context,
     shared: Arc<Mutex<TraySharedSnapshot>>,
+    capture_ctrl: Arc<Mutex<Option<Arc<CaptureController>>>>,
     exit_requested: Arc<AtomicBool>,
     helper_hwnd_out: Arc<AtomicIsize>,
     evt_tx: Sender<TrayEvent>,
@@ -850,15 +941,7 @@ fn run_win32_tray_thread(
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY_CALLBACK;
         nid.hIcon = hicon;
-        let tip_cap = nid.szTip.len() - 1;
-        for (dst, ch) in nid
-            .szTip
-            .iter_mut()
-            .take(tip_cap)
-            .zip(TRAY_TOOLTIP.encode_utf16())
-        {
-            *dst = ch;
-        }
+        set_nid_tooltip(&mut nid, TRAY_TOOLTIP);
 
         let nid_added = Shell_NotifyIconW(NIM_ADD, &nid) != 0;
 
@@ -866,10 +949,13 @@ fn run_win32_tray_thread(
             main_hwnd: hwnd_from_raw(main_hwnd_raw),
             egui_ctx,
             shared,
+            capture_ctrl,
             exit_requested,
             evt_tx,
             nid,
             nid_added,
+            base_hicon: hicon,
+            countdown_hicon: null_mut(),
             wake_msg_id,
             taskbar_created_msg_id,
             menu_open: false,
@@ -899,8 +985,13 @@ fn run_win32_tray_thread(
             Shell_NotifyIconW(NIM_DELETE, &state.nid);
             state.nid_added = false;
         }
-        if !hicon.is_null() {
-            DestroyIcon(hicon);
+        if !state.countdown_hicon.is_null() {
+            DestroyIcon(state.countdown_hicon);
+            state.countdown_hicon = null_mut();
+        }
+        if !state.base_hicon.is_null() {
+            DestroyIcon(state.base_hicon);
+            state.base_hicon = null_mut();
         }
     }
 }

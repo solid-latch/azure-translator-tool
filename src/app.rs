@@ -23,10 +23,15 @@ use crate::config::{
     OCR_DELAY_SECS_MAX, OCR_DELAY_SECS_MIN, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, SplitOrientation,
 };
 use crate::credentials::CredentialStore;
+use crate::history::{
+    DictionarySummaryGroup, HistoryEntry, HistoryEntryId, HistoryEntryKind, HistoryLog,
+    format_entry_primary_text,
+};
 use crate::icons::{
-    InputPaneIcon, ToolbarIcon, copy_all_badge_button, copy_icon_button,
-    example_toggle_badge_button, input_pane_icon_button, ratio_reset_badge_button,
-    retranslate_sentence_badge_button, toolbar_icon_button,
+    InputPaneIcon, ToolbarIcon, clear_output_icon_button, copy_all_badge_button,
+    copy_bulk_badge_button, copy_icon_button, example_toggle_badge_button, input_pane_icon_button,
+    ratio_reset_badge_button, retranslate_sentence_badge_button, toggle_pill_button,
+    toolbar_icon_button,
 };
 use crate::ocr::{
     OcrModelAvailability, OcrWorkerCommand, OcrWorkerEvent, inspect_ocr_models,
@@ -72,7 +77,10 @@ pub fn reading_palette(dark_mode: bool) -> (Color32, Color32, Color32) {
 enum CopyTargetId {
     AllTranslations,
     SentenceCard(usize),
+    OcrOnlyCard,
     DictionaryCandidate(usize),
+    HistoryEntry(HistoryEntryId),
+    HistorySentenceCard(HistoryEntryId, usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -865,7 +873,51 @@ enum ResultView {
         cards: Vec<SentenceCard>,
         fallback_from_dictionary: bool,
     },
+    OcrOnly {
+        extracted_text: String,
+        source_label: String,
+    },
     Dictionary(Box<DictionaryViewState>),
+}
+
+fn dictionary_view_to_summary_kind(dict_state: &DictionaryViewState) -> HistoryEntryKind {
+    let headword = if !dict_state.lookup.display_source.trim().is_empty() {
+        dict_state.lookup.display_source.trim().to_string()
+    } else if !dict_state.lookup.normalized_source.trim().is_empty() {
+        dict_state.lookup.normalized_source.trim().to_string()
+    } else {
+        dict_state.raw_input.trim().to_string()
+    };
+
+    let mut groups: Vec<DictionarySummaryGroup> = Vec::new();
+    for item in &dict_state.lookup.translations {
+        let pos = item.pos_tag.trim();
+        let term = if item.prefix_word.trim().is_empty() {
+            item.display_target.trim().to_string()
+        } else {
+            format!("{} {}", item.prefix_word.trim(), item.display_target.trim())
+        };
+        if term.is_empty() {
+            continue;
+        }
+        if let Some(existing) = groups.iter_mut().find(|g| g.pos_label == pos) {
+            if existing.terms.len() < 4 && !existing.terms.contains(&term) {
+                existing.terms.push(term);
+            }
+        } else if groups.len() < 4 {
+            groups.push(DictionarySummaryGroup {
+                pos_label: pos.to_string(),
+                terms: vec![term],
+            });
+        }
+    }
+
+    HistoryEntryKind::DictionarySummary {
+        source_lang_badge: dict_state.from_lang.to_ascii_uppercase(),
+        target_lang: dict_state.to_lang.to_ascii_uppercase(),
+        headword,
+        groups,
+    }
 }
 
 enum DeferredUiAction {
@@ -898,7 +950,10 @@ pub struct TranslatorApp {
     suppress_ime_enter_until_release: bool,
 
     result_view: ResultView,
-    latched_context_words: HashMap<usize, String>,
+    history_log: HistoryLog,
+    hide_source_text: bool,
+    scroll_history_to_bottom: bool,
+    latched_context_words: HashMap<(Option<HistoryEntryId>, usize), String>,
     copy_feedback: Option<(CopyTargetId, Instant)>,
 
     worker_tx: Sender<WorkerCommand>,
@@ -974,8 +1029,10 @@ impl TranslatorApp {
 
         let has_saved_api_key = cred_store.get_api_key().ok().flatten().is_some();
 
-        let endpoint_draft = config.azure_endpoint.clone();
-        let region_draft = config.azure_region.clone();
+        let sanitized_config = config.sanitized();
+        let initial_direction = sanitized_config.language_direction;
+        let endpoint_draft = sanitized_config.azure_endpoint.clone();
+        let region_draft = sanitized_config.azure_region.clone();
         let initial_used = quota_store
             .as_ref()
             .map(|q| q.usage().used_chars)
@@ -983,6 +1040,11 @@ impl TranslatorApp {
 
         let (status_message, status_is_error) = if let Some(warn) = startup_warning {
             (warn, true)
+        } else if sanitized_config.ocr_only_mode {
+            (
+                "OCRのみモード（ローカル抽出・API消費なし）".to_string(),
+                false,
+            )
         } else if has_saved_api_key {
             (
                 "準備完了（Azure Translator v3.0 / Windows資格情報マネージャー連携済み）"
@@ -991,14 +1053,10 @@ impl TranslatorApp {
             )
         } else {
             (
-                "APIキーが未設定です。右上の「⚙ 設定」からAzure Translatorのキーを登録してください。"
-                    .to_string(),
+                "APIキー未設定（設定から登録、または「OCRのみ」で利用可能）".to_string(),
                 false,
             )
         };
-
-        let sanitized_config = config.sanitized();
-        let initial_direction = sanitized_config.language_direction;
 
         let mut app = Self {
             config: sanitized_config,
@@ -1015,6 +1073,9 @@ impl TranslatorApp {
             ime_preedit_active: false,
             suppress_ime_enter_until_release: false,
             result_view: ResultView::Empty,
+            history_log: HistoryLog::new(),
+            hide_source_text: false,
+            scroll_history_to_bottom: false,
             latched_context_words: HashMap::new(),
             copy_feedback: None,
             worker_tx,
@@ -1022,7 +1083,7 @@ impl TranslatorApp {
             next_request_id: 1,
             active_query_id: None,
             active_conn_test_id: None,
-            show_settings_modal: !has_saved_api_key,
+            show_settings_modal: false,
             endpoint_draft,
             region_draft,
             api_key_draft: String::new(),
@@ -1066,6 +1127,60 @@ impl TranslatorApp {
     fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
         self.status_message = msg.into();
         self.status_is_error = is_error;
+    }
+
+    pub(crate) fn settings_gear_needs_attention(&self) -> bool {
+        !self.has_saved_api_key && !self.config.ocr_only_mode
+    }
+
+    pub(crate) fn set_history_retain_mode(&mut self, retain: bool) {
+        if self.config.history_retain_mode == retain {
+            return;
+        }
+        self.config.history_retain_mode = retain;
+        if retain && self.history_log.is_empty() {
+            match &self.result_view {
+                ResultView::Translation {
+                    source_lang_badge,
+                    target_lang,
+                    cards,
+                    fallback_from_dictionary,
+                } if !cards.is_empty() => {
+                    self.history_log.push(HistoryEntryKind::Translation {
+                        source_lang_badge: source_lang_badge.clone(),
+                        target_lang: target_lang.clone(),
+                        cards: cards.clone(),
+                        fallback_from_dictionary: *fallback_from_dictionary,
+                    });
+                }
+                ResultView::OcrOnly {
+                    extracted_text,
+                    source_label,
+                } if !extracted_text.trim().is_empty() => {
+                    self.history_log.push(HistoryEntryKind::OcrOnly {
+                        extracted_text: extracted_text.clone(),
+                        source_label: source_label.clone(),
+                    });
+                }
+                ResultView::Dictionary(dict_state) => {
+                    self.history_log
+                        .push(dictionary_view_to_summary_kind(dict_state));
+                }
+                ResultView::Empty
+                | ResultView::Translation { .. }
+                | ResultView::OcrOnly { .. } => {}
+            }
+        }
+        self.save_config();
+    }
+
+    pub(crate) fn clear_all_outputs(&mut self) {
+        self.history_log.clear();
+        self.result_view = ResultView::Empty;
+        self.latched_context_words.clear();
+        self.copy_feedback = None;
+        self.scroll_history_to_bottom = false;
+        self.set_status("出力履歴をクリアしました。", false);
     }
 
     fn active_copy_target(&self) -> Option<CopyTargetId> {
@@ -1403,23 +1518,75 @@ impl TranslatorApp {
                 if text.trim().is_empty() {
                     self.set_status("画像内に英語テキストが検出されませんでした。", false);
                 } else {
-                    // Option 3-A: Replace existing input text with the newly recognized OCR text.
-                    self.input_text = text;
-                    if self.config.ocr_auto_translate {
-                        self.start_query(ctx, false);
+                    // Replace existing input text with the newly recognized OCR text for visual verification/editing.
+                    self.input_text = text.clone();
+                    if self.config.ocr_auto_copy {
+                        ctx.copy_text(text.clone());
+                    }
+
+                    let char_count = normalize_input_lines(&self.input_text).chars().count();
+                    let char_count_fmt = format_chars_with_commas(char_count as u64);
+                    let prefix = if source_label.is_empty() {
+                        String::new()
                     } else {
-                        // Option 5-B default: Stop at input population (0 F0 chars billed) and focus editor.
+                        format!("[{source_label}] ")
+                    };
+
+                    if self.config.ocr_only_mode {
+                        self.latched_context_words.clear();
+                        self.copy_feedback = None;
+                        self.result_view = ResultView::OcrOnly {
+                            extracted_text: text.clone(),
+                            source_label: source_label.to_string(),
+                        };
+                        if self.config.history_retain_mode {
+                            self.history_log.push(HistoryEntryKind::OcrOnly {
+                                extracted_text: text,
+                                source_label: source_label.to_string(),
+                            });
+                            self.scroll_history_to_bottom = true;
+                        }
                         ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
-                        let char_count = normalize_input_lines(&self.input_text).chars().count();
-                        let prefix = if source_label.is_empty() {
-                            String::new()
+                        let copy_suffix = if self.config.ocr_auto_copy {
+                            "・クリップボードへコピー済"
                         } else {
-                            format!("[{source_label}] ")
+                            ""
+                        };
+                        self.set_status(
+                            format!("{prefix}OCR抽出完了 ({char_count_fmt} 文字{copy_suffix})"),
+                            false,
+                        );
+                    } else if self.config.ocr_auto_translate {
+                        let has_key = self.has_saved_api_key
+                            || self.cred_store.get_api_key().ok().flatten().is_some();
+                        if has_key {
+                            self.has_saved_api_key = true;
+                            self.start_query(ctx, false);
+                        } else {
+                            ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
+                            let copy_suffix = if self.config.ocr_auto_copy {
+                                "・コピー済"
+                            } else {
+                                ""
+                            };
+                            self.set_status(
+                                format!(
+                                    "OCR抽出完了（APIキー未設定のため自動翻訳をスキップしました）{copy_suffix}"
+                                ),
+                                false,
+                            );
+                        }
+                    } else {
+                        // Stop at input population (0 F0 chars billed) and focus editor.
+                        ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
+                        let copy_suffix = if self.config.ocr_auto_copy {
+                            "・クリップボードへコピー済"
+                        } else {
+                            ""
                         };
                         self.set_status(
                             format!(
-                                "{prefix}英語OCR完了 ({} 文字を入力欄に反映しました — Enter または ▶ で翻訳)",
-                                format_chars_with_commas(char_count as u64)
+                                "{prefix}英語OCR完了 ({char_count_fmt} 文字を入力欄に反映しました{copy_suffix} — Enter または ▶ で翻訳)"
                             ),
                             false,
                         );
@@ -1613,6 +1780,13 @@ impl TranslatorApp {
         override_direction: Option<LanguageDirection>,
         override_mode: Option<QueryMode>,
     ) {
+        if self.config.ocr_only_mode {
+            self.set_status(
+                "OCRのみモード有効中です。翻訳・辞書引きを実行するには「OCRのみ」をオフにしてください。",
+                false,
+            );
+            return;
+        }
         if self.active_query_id.is_some() {
             return;
         }
@@ -1831,6 +2005,15 @@ impl TranslatorApp {
                     let card_count = cards.len();
                     self.latched_context_words.clear();
                     self.copy_feedback = None;
+                    if self.config.history_retain_mode && !cards.is_empty() {
+                        self.history_log.push(HistoryEntryKind::Translation {
+                            source_lang_badge: source_lang_badge.clone(),
+                            target_lang: target_lang.clone(),
+                            cards: cards.clone(),
+                            fallback_from_dictionary,
+                        });
+                        self.scroll_history_to_bottom = true;
+                    }
                     self.result_view = ResultView::Translation {
                         source_lang_badge: source_lang_badge.clone(),
                         target_lang: target_lang.clone(),
@@ -1870,7 +2053,7 @@ impl TranslatorApp {
                     let count = lookup.translations.len();
                     self.latched_context_words.clear();
                     self.copy_feedback = None;
-                    self.result_view = ResultView::Dictionary(Box::new(DictionaryViewState {
+                    let dict_state = Box::new(DictionaryViewState {
                         raw_input,
                         from_lang: from_lang.clone(),
                         to_lang: to_lang.clone(),
@@ -1878,7 +2061,13 @@ impl TranslatorApp {
                         expanded_targets: HashSet::new(),
                         examples_cache: HashMap::new(),
                         loading_examples_for: HashSet::new(),
-                    }));
+                    });
+                    if self.config.history_retain_mode {
+                        self.history_log
+                            .push(dictionary_view_to_summary_kind(&dict_state));
+                        self.scroll_history_to_bottom = true;
+                    }
+                    self.result_view = ResultView::Dictionary(dict_state);
                     if count == 0 {
                         self.set_status(
                             format!("辞書に登録がありません（{from_lang} → {to_lang}）。"),
@@ -2175,15 +2364,18 @@ impl TranslatorApp {
 
                 // Right Cluster (visual left-to-right order: [ThemeToggle] [AlwaysOnTopPin] [SettingsGear])
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let gear_needs_attention = self.settings_gear_needs_attention();
                     let gear_tooltip = if self.has_saved_api_key {
                         "設定 (外観・常駐・ホットキー・OCR・Azure APIキー・月次クォータ)"
+                    } else if self.config.ocr_only_mode {
+                        "設定 (外観・常駐・ホットキー・OCR・Azure APIキー・月次クォータ) — OCRのみモード中"
                     } else {
                         "設定 (外観・常駐・ホットキー・OCR・Azure APIキー・月次クォータ) — APIキー未設定"
                     };
                     if toolbar_icon_button(
                         ui,
                         ToolbarIcon::SettingsGear {
-                            needs_attention: !self.has_saved_api_key,
+                            needs_attention: gear_needs_attention,
                         },
                         dark,
                         self.show_settings_modal,
@@ -2352,8 +2544,11 @@ impl TranslatorApp {
                         self.save_config();
                     }
 
-                    let play_enabled = !in_flight && !normalized_input.is_empty();
-                    let play_tooltip = if in_flight {
+                    let play_enabled =
+                        !self.config.ocr_only_mode && !in_flight && !normalized_input.is_empty();
+                    let play_tooltip = if self.config.ocr_only_mode {
+                        "OCRのみモード有効中（翻訳を実行するには「OCRのみ」をオフにしてください）"
+                    } else if in_flight {
                         "API通信中..."
                     } else {
                         "翻訳 / 辞書引き実行 (Ctrl+Enter)"
@@ -2370,6 +2565,26 @@ impl TranslatorApp {
                     {
                         self.start_query(ctx, false);
                     }
+
+                    if toggle_pill_button(
+                        ui,
+                        "OCRのみ",
+                        crate::icons::ICON_BTN_SIZE.y,
+                        dark,
+                        self.config.ocr_only_mode,
+                        true,
+                        "翻訳オフ（OCR抽出テキストのみを出力・履歴へ記録します。APIキー不要・文字数消費なし）",
+                    )
+                    .clicked()
+                    {
+                        self.config.ocr_only_mode = !self.config.ocr_only_mode;
+                        self.save_config();
+                        if self.config.ocr_only_mode {
+                            self.set_status("OCRのみモードを有効にしました（翻訳オフ）", false);
+                        } else {
+                            self.set_status("OCRのみモードを解除しました", false);
+                        }
+                    }
                 });
             });
         });
@@ -2381,7 +2596,9 @@ impl TranslatorApp {
 
         // Filter raw frame events before TextEdit::multiline runs so Windows IME confirmation Enter
         // (VK_PROCESSKEY -> Key::Enter) neither inserts an unwanted '\n' nor fires an accidental query.
-        let enter_to_submit = self.config.enter_to_submit;
+        // While `ocr_only_mode` is active, disable bare-Enter stripping so Enter inserts a normal newline
+        // and ignore all submit triggers.
+        let enter_to_submit = self.config.enter_to_submit && !self.config.ocr_only_mode;
         let trigger = ctx.input_mut(|i| {
             filter_input_ime_and_enter_events(
                 &mut i.events,
@@ -2392,11 +2609,13 @@ impl TranslatorApp {
             )
         });
 
-        match trigger {
-            SubmitTrigger::CtrlEnter | SubmitTrigger::BareEnter => {
-                self.start_query(ctx, false);
+        if !self.config.ocr_only_mode {
+            match trigger {
+                SubmitTrigger::CtrlEnter | SubmitTrigger::BareEnter => {
+                    self.start_query(ctx, false);
+                }
+                SubmitTrigger::None => {}
             }
-            SubmitTrigger::None => {}
         }
 
         let avail = ui.available_size();
@@ -2421,325 +2640,626 @@ impl TranslatorApp {
         let mut deferred_action: Option<DeferredUiAction> = None;
         let mut copy_status: Option<String> = None;
         let mut new_copy_feedback: Option<CopyTargetId> = None;
+        let mut toggle_retain_target: Option<bool> = None;
+        let mut clear_all_clicked = false;
+
         let (hl_bg, hl_fg) = self.highlight_palette();
         let dark = self.config.dark_mode;
         let (_, primary_reading_fg, secondary_reading_fg) = reading_palette(dark);
         let active_copy_target = self.active_copy_target();
         let all_copied = active_copy_target == Some(CopyTargetId::AllTranslations);
 
-        match &self.result_view {
-            ResultView::Empty => {
-                ui.vertical_centered(|ui| {
-                    ui.add_space((ui.available_height() * 0.30).max(24.0));
-                    ui.label(
-                        RichText::new("翻訳結果または二言語辞書がここに表示されます")
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                    ui.add_space(6.0);
-                    ui.small("結果テキストはマウスドラッグによる部分範囲選択（Ctrl+C）や右クリックからの単語コピー・辞書引きに対応しています。");
-                });
-            }
+        ui.scope(|ui| {
+            ui.style_mut().spacing.item_spacing = egui::vec2(4.0, 4.0);
+            ui.horizontal(|ui| {
+                let retain_active = self.config.history_retain_mode;
+                let retain_label = if retain_active && !self.history_log.is_empty() {
+                    format!("履歴保持 ({})", self.history_log.len())
+                } else {
+                    "履歴保持".to_string()
+                };
+                if toggle_pill_button(
+                    ui,
+                    &retain_label,
+                    26.0,
+                    dark,
+                    retain_active,
+                    true,
+                    "出力を上書きせず、古い順（上から下）に履歴として積み重ねます",
+                )
+                .clicked()
+                {
+                    toggle_retain_target = Some(!retain_active);
+                }
 
-            ResultView::Translation {
-                source_lang_badge,
-                target_lang,
-                cards,
-                fallback_from_dictionary,
-            } => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("対訳結果").size(13.0).strong());
-                    ui.label(
-                        RichText::new(format!(
-                            "[{} → {} / {}文]",
-                            source_lang_badge.to_ascii_uppercase(),
-                            target_lang.to_ascii_uppercase(),
-                            cards.len()
-                        ))
-                        .size(12.0)
-                        .monospace()
-                        .color(ui.visuals().weak_text_color()),
-                    );
-                    if *fallback_from_dictionary {
-                        ui.label(
-                            RichText::new("(辞書該当なし→対訳)")
-                                .size(11.0)
-                                .color(ui.visuals().weak_text_color()),
-                        );
+                if toggle_pill_button(
+                    ui,
+                    "原文非表示",
+                    26.0,
+                    dark,
+                    self.hide_source_text,
+                    true,
+                    "翻訳結果の原文を隠して訳文のみを読みやすく表示します",
+                )
+                .clicked()
+                {
+                    self.hide_source_text = !self.hide_source_text;
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let can_clear = !self.history_log.is_empty()
+                        || !matches!(self.result_view, ResultView::Empty);
+                    if clear_output_icon_button(ui, dark, can_clear, "出力と履歴を一括クリア")
+                        .clicked()
+                    {
+                        clear_all_clicked = true;
                     }
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if copy_all_badge_button(ui, dark, all_copied, !cards.is_empty()).clicked()
+                    if self.config.history_retain_mode {
+                        let can_copy_all = !self.history_log.is_empty();
+                        if copy_bulk_badge_button(
+                            ui,
+                            dark,
+                            all_copied,
+                            can_copy_all,
+                            "履歴内の全出力テキストを時系列でまとめてコピー",
+                        )
+                        .clicked()
                         {
-                            let joined = cards
-                                .iter()
-                                .map(|c| c.translated_text.as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n");
+                            let joined = self.history_log.format_all_for_copy(false);
                             ctx.copy_text(joined);
                             new_copy_feedback = Some(CopyTargetId::AllTranslations);
                             copy_status = Some(format!(
-                                "全訳文（{}文）をクリップボードにコピーしました。",
-                                cards.len()
+                                "履歴 {} 件をクリップボードにコピーしました。",
+                                self.history_log.len()
                             ));
                         }
-                    });
+                    } else {
+                        match &self.result_view {
+                            ResultView::Translation { cards, .. } => {
+                                if copy_all_badge_button(ui, dark, all_copied, !cards.is_empty())
+                                    .clicked()
+                                {
+                                    let joined = cards
+                                        .iter()
+                                        .map(|c| c.translated_text.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    ctx.copy_text(joined);
+                                    new_copy_feedback = Some(CopyTargetId::AllTranslations);
+                                    copy_status = Some(format!(
+                                        "全訳文（{}文）をクリップボードにコピーしました。",
+                                        cards.len()
+                                    ));
+                                }
+                            }
+                            ResultView::OcrOnly { extracted_text, .. } => {
+                                let can_copy = !extracted_text.trim().is_empty();
+                                if copy_bulk_badge_button(
+                                    ui,
+                                    dark,
+                                    all_copied,
+                                    can_copy,
+                                    "OCR抽出テキストをまとめてコピー",
+                                )
+                                .clicked()
+                                {
+                                    ctx.copy_text(extracted_text.clone());
+                                    new_copy_feedback = Some(CopyTargetId::AllTranslations);
+                                    copy_status = Some(
+                                        "OCR抽出テキストをクリップボードにコピーしました。"
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                            ResultView::Dictionary(dict_state) => {
+                                if copy_bulk_badge_button(
+                                    ui,
+                                    dark,
+                                    all_copied,
+                                    true,
+                                    "辞書引き結果の要約をコピー",
+                                )
+                                .clicked()
+                                {
+                                    let summary_entry = HistoryEntry {
+                                        id: 0,
+                                        kind: dictionary_view_to_summary_kind(dict_state),
+                                    };
+                                    ctx.copy_text(format_entry_primary_text(&summary_entry));
+                                    new_copy_feedback = Some(CopyTargetId::AllTranslations);
+                                    copy_status = Some(format!(
+                                        "「{}」の辞書要約をクリップボードにコピーしました。",
+                                        dict_state.lookup.display_source
+                                    ));
+                                }
+                            }
+                            ResultView::Empty => {
+                                let _ = copy_bulk_badge_button(
+                                    ui,
+                                    dark,
+                                    false,
+                                    false,
+                                    "コピー可能な出力がありません",
+                                );
+                            }
+                        }
+                    }
                 });
+            });
+        });
 
-                ui.separator();
+        ui.separator();
 
-                let pointer_pos =
-                    ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+        if clear_all_clicked {
+            self.clear_all_outputs();
+            return;
+        }
 
+        if let Some(next_retain) = toggle_retain_target {
+            self.set_history_retain_mode(next_retain);
+        }
+
+        let pointer_pos =
+            ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+
+        if self.config.history_retain_mode {
+            if self.history_log.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.28).max(24.0));
+                    ui.label(
+                        RichText::new(
+                            "履歴保持モード有効：翻訳またはOCR切り取りを行うと、ここに時系列で結果が積み重なります。",
+                        )
+                        .color(ui.visuals().weak_text_color()),
+                    );
+                    ui.add_space(6.0);
+                    ui.small("古い結果が上、新しい結果が下に自動追加されます。「原文非表示」で訳文のみの読書表示に切り替えられます。");
+                });
+            } else {
+                let hide_source_text = self.hide_source_text;
+                let font_size = self.config.font_size;
                 ScrollArea::vertical()
-                    .id_salt("translation_cards_scroll")
+                    .id_salt("chronological_history_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for card in cards {
-                            let card_copied =
-                                active_copy_target == Some(CopyTargetId::SentenceCard(card.index));
-                            let _ = render_sentence_card(
+                        for entry in self.history_log.entries() {
+                            ui.push_id(("history_entry", entry.id), |ui| match &entry.kind {
+                                HistoryEntryKind::Translation {
+                                    source_lang_badge,
+                                    target_lang,
+                                    cards,
+                                    fallback_from_dictionary,
+                                } => {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "対訳 [{} → {} / {}文]",
+                                                source_lang_badge.to_ascii_uppercase(),
+                                                target_lang.to_ascii_uppercase(),
+                                                cards.len()
+                                            ))
+                                            .size(11.5)
+                                            .monospace()
+                                            .color(ui.visuals().weak_text_color()),
+                                        );
+                                        if *fallback_from_dictionary {
+                                            ui.label(
+                                                RichText::new("(辞書該当なし→対訳)")
+                                                    .size(11.0)
+                                                    .color(ui.visuals().weak_text_color()),
+                                            );
+                                        }
+                                    });
+                                    ui.add_space(2.0);
+
+                                    for card in cards {
+                                        let card_copied = active_copy_target
+                                            == Some(CopyTargetId::HistorySentenceCard(
+                                                entry.id, card.index,
+                                            ));
+                                        let _ = render_sentence_card(
+                                            ui,
+                                            ctx,
+                                            card,
+                                            Some(entry.id),
+                                            hide_source_text,
+                                            dark,
+                                            card_copied,
+                                            font_size,
+                                            pointer_pos,
+                                            &mut self.latched_context_words,
+                                            &mut new_copy_feedback,
+                                            &mut deferred_action,
+                                            &mut copy_status,
+                                        );
+                                    }
+                                }
+
+                                HistoryEntryKind::OcrOnly {
+                                    extracted_text,
+                                    source_label,
+                                } => {
+                                    let entry_copied = active_copy_target
+                                        == Some(CopyTargetId::HistoryEntry(entry.id));
+                                    let _ = render_ocr_only_card(
+                                        ui,
+                                        ctx,
+                                        extracted_text,
+                                        source_label,
+                                        Some(entry.id),
+                                        dark,
+                                        entry_copied,
+                                        font_size,
+                                        &mut new_copy_feedback,
+                                        &mut deferred_action,
+                                        &mut copy_status,
+                                    );
+                                }
+
+                                HistoryEntryKind::DictionarySummary {
+                                    source_lang_badge,
+                                    target_lang,
+                                    headword,
+                                    groups,
+                                } => {
+                                    let entry_copied = active_copy_target
+                                        == Some(CopyTargetId::HistoryEntry(entry.id));
+                                    let _ = render_dictionary_summary_card(
+                                        ui,
+                                        ctx,
+                                        entry,
+                                        source_lang_badge,
+                                        target_lang,
+                                        headword,
+                                        groups,
+                                        dark,
+                                        entry_copied,
+                                        font_size,
+                                        &mut new_copy_feedback,
+                                        &mut copy_status,
+                                    );
+                                }
+                            });
+                        }
+
+                        let (_, bottom_anchor) =
+                            ui.allocate_exact_size(egui::vec2(1.0, 0.0), Sense::hover());
+                        if self.scroll_history_to_bottom {
+                            bottom_anchor.scroll_to_me(Some(Align::BOTTOM));
+                            self.scroll_history_to_bottom = false;
+                        }
+                    });
+            }
+        } else {
+            match &self.result_view {
+                ResultView::Empty => {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space((ui.available_height() * 0.28).max(24.0));
+                        let empty_title = if self.config.ocr_only_mode {
+                            "OCR抽出テキストがここに表示されます"
+                        } else {
+                            "翻訳結果または二言語辞書がここに表示されます"
+                        };
+                        ui.label(RichText::new(empty_title).color(ui.visuals().weak_text_color()));
+                        ui.add_space(6.0);
+                        ui.small("結果テキストはマウスドラッグによる部分範囲選択（Ctrl+C）や右クリックからの単語コピー・辞書引きに対応しています。");
+                    });
+                }
+
+                ResultView::Translation {
+                    source_lang_badge,
+                    target_lang,
+                    cards,
+                    fallback_from_dictionary,
+                } => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("対訳結果").size(13.0).strong());
+                        ui.label(
+                            RichText::new(format!(
+                                "[{} → {} / {}文]",
+                                source_lang_badge.to_ascii_uppercase(),
+                                target_lang.to_ascii_uppercase(),
+                                cards.len()
+                            ))
+                            .size(12.0)
+                            .monospace()
+                            .color(ui.visuals().weak_text_color()),
+                        );
+                        if *fallback_from_dictionary {
+                            ui.label(
+                                RichText::new("(辞書該当なし→対訳)")
+                                    .size(11.0)
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        }
+                    });
+                    ui.add_space(4.0);
+
+                    let hide_source_text = self.hide_source_text;
+                    let font_size = self.config.font_size;
+                    ScrollArea::vertical()
+                        .id_salt("translation_cards_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for card in cards {
+                                let card_copied = active_copy_target
+                                    == Some(CopyTargetId::SentenceCard(card.index));
+                                let _ = render_sentence_card(
+                                    ui,
+                                    ctx,
+                                    card,
+                                    None,
+                                    hide_source_text,
+                                    dark,
+                                    card_copied,
+                                    font_size,
+                                    pointer_pos,
+                                    &mut self.latched_context_words,
+                                    &mut new_copy_feedback,
+                                    &mut deferred_action,
+                                    &mut copy_status,
+                                );
+                            }
+                        });
+                }
+
+                ResultView::OcrOnly {
+                    extracted_text,
+                    source_label,
+                } => {
+                    let card_copied = active_copy_target == Some(CopyTargetId::OcrOnlyCard);
+                    let font_size = self.config.font_size;
+                    ScrollArea::vertical()
+                        .id_salt("ocr_only_result_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let _ = render_ocr_only_card(
                                 ui,
                                 ctx,
-                                card,
+                                extracted_text,
+                                source_label,
+                                None,
                                 dark,
                                 card_copied,
-                                self.config.font_size,
-                                pointer_pos,
-                                &mut self.latched_context_words,
+                                font_size,
                                 &mut new_copy_feedback,
                                 &mut deferred_action,
                                 &mut copy_status,
                             );
-                        }
-                    });
-            }
+                        });
+                }
 
-            ResultView::Dictionary(dict_state) => {
-                ui.horizontal(|ui| {
-                    ui.heading(
-                        RichText::new(&dict_state.lookup.display_source)
-                            .strong()
-                            .color(primary_reading_fg),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "[{} → {}]",
-                            dict_state.from_lang.to_ascii_uppercase(),
-                            dict_state.to_lang.to_ascii_uppercase()
-                        ))
-                        .size(12.0)
-                        .monospace()
-                        .color(ui.visuals().weak_text_color()),
-                    );
+                ResultView::Dictionary(dict_state) => {
+                    ui.horizontal(|ui| {
+                        ui.heading(
+                            RichText::new(&dict_state.lookup.display_source)
+                                .strong()
+                                .color(primary_reading_fg),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "[{} → {}]",
+                                dict_state.from_lang.to_ascii_uppercase(),
+                                dict_state.to_lang.to_ascii_uppercase()
+                            ))
+                            .size(12.0)
+                            .monospace()
+                            .color(ui.visuals().weak_text_color()),
+                        );
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if retranslate_sentence_badge_button(
-                            ui,
-                            dark,
-                            self.active_query_id.is_none(),
-                        )
-                        .clicked()
-                        {
-                            deferred_action = Some(DeferredUiAction::RetranslateSentence(
-                                dict_state.raw_input.clone(),
-                            ));
-                        }
-                    });
-                });
-
-                ui.separator();
-
-                if dict_state.lookup.translations.is_empty() {
-                    ui.add_space(16.0);
-                    ui.label(RichText::new("辞書に登録がありません").strong());
-                    ui.small("右上の「文章訳」ボタンで通常の対訳翻訳を実行できます。");
-                } else {
-                    ScrollArea::vertical()
-                        .id_salt("dictionary_candidates_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            for (cand_idx, item) in
-                                dict_state.lookup.translations.iter().enumerate()
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if retranslate_sentence_badge_button(
+                                ui,
+                                dark,
+                                self.active_query_id.is_none() && !self.config.ocr_only_mode,
+                            )
+                            .clicked()
                             {
-                                ui.push_id(("dict_candidate", cand_idx), |ui| {
-                                    let cand_copied = active_copy_target
-                                        == Some(CopyTargetId::DictionaryCandidate(cand_idx));
-                                    let is_expanded = dict_state
-                                        .expanded_targets
-                                        .contains(&item.normalized_target);
-                                    let is_loading = dict_state
-                                        .loading_examples_for
-                                        .contains(&item.normalized_target);
-
-                                    let card_stroke = Stroke::new(
-                                        1.0_f32,
-                                        ui.visuals().widgets.noninteractive.bg_stroke.color,
-                                    );
-                                    let card_fill = if dark {
-                                        Color32::from_rgb(24, 28, 36)
-                                    } else {
-                                        Color32::from_rgb(248, 250, 252)
-                                    };
-
-                                    egui::Frame::new()
-                                        .fill(card_fill)
-                                        .stroke(card_stroke)
-                                        .corner_radius(6.0)
-                                        .inner_margin(10.0)
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                if !item.pos_tag.is_empty() {
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "[{}]",
-                                                            item.pos_tag
-                                                        ))
-                                                        .size(12.0)
-                                                        .monospace()
-                                                        .color(ui.visuals().weak_text_color()),
-                                                    );
-                                                }
-                                                let full_target = if item.prefix_word.is_empty() {
-                                                    item.display_target.clone()
-                                                } else {
-                                                    format!(
-                                                        "{} {}",
-                                                        item.prefix_word, item.display_target
-                                                    )
-                                                };
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(&full_target)
-                                                            .strong()
-                                                            .size(self.config.font_size + 1.5),
-                                                    )
-                                                    .selectable(true),
-                                                );
-                                                ui.small(format!(
-                                                    "(確信度 {:.2})",
-                                                    item.confidence
-                                                ));
-
-                                                // Right cluster (visual left-to-right: [CopyIcon] [例文 ∨/∧])
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        ui.style_mut().spacing.item_spacing.x = 4.0;
-                                                        if example_toggle_badge_button(
-                                                            ui,
-                                                            dark,
-                                                            is_expanded,
-                                                            is_loading,
-                                                            item.has_examples(),
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            deferred_action = Some(
-                                                                DeferredUiAction::ToggleExample {
-                                                                    normalized_source: dict_state
-                                                                        .lookup
-                                                                        .normalized_source
-                                                                        .clone(),
-                                                                    normalized_target: item
-                                                                        .normalized_target
-                                                                        .clone(),
-                                                                    from_lang: dict_state
-                                                                        .from_lang
-                                                                        .clone(),
-                                                                    to_lang: dict_state
-                                                                        .to_lang
-                                                                        .clone(),
-                                                                },
-                                                            );
-                                                        }
-
-                                                        let copy_tip = if cand_copied {
-                                                            "コピーしました"
-                                                        } else {
-                                                            "この訳語をコピー"
-                                                        };
-                                                        if copy_icon_button(
-                                                            ui,
-                                                            dark,
-                                                            cand_copied,
-                                                            copy_tip,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            ctx.copy_text(
-                                                                item.display_target.clone(),
-                                                            );
-                                                            new_copy_feedback = Some(
-                                                                CopyTargetId::DictionaryCandidate(
-                                                                    cand_idx,
-                                                                ),
-                                                            );
-                                                            copy_status = Some(format!(
-                                                                "「{}」をコピーしました。",
-                                                                item.display_target
-                                                            ));
-                                                        }
-                                                    },
-                                                );
-                                            });
-
-                                            if !item.back_translations.is_empty() {
-                                                ui.add_space(4.0);
-                                                ui.horizontal_wrapped(|ui| {
-                                                    ui.small("逆翻訳:");
-                                                    for bt in &item.back_translations {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                " {} ",
-                                                                bt.display_text
-                                                            ))
-                                                            .monospace()
-                                                            .color(primary_reading_fg)
-                                                            .background_color(
-                                                                ui.visuals().faint_bg_color,
-                                                            ),
-                                                        );
-                                                    }
-                                                });
-                                            }
-
-                                            if is_expanded {
-                                                ui.add_space(6.0);
-                                                paint_subtle_card_divider(ui, dark);
-                                                if is_loading {
-                                                    ui.add_space(6.0);
-                                                    ui.small("例文を取得中...");
-                                                } else if let Some(examples) = dict_state
-                                                    .examples_cache
-                                                    .get(&item.normalized_target)
-                                                {
-                                                    if examples.is_empty() {
-                                                        ui.add_space(6.0);
-                                                        ui.small(
-                                                            "該当する例文がありませんでした。",
-                                                        );
-                                                    } else {
-                                                        ui.add_space(8.0);
-                                                        let _ = render_dictionary_examples_list(
-                                                            ui,
-                                                            cand_idx,
-                                                            examples,
-                                                            dark,
-                                                            self.config.font_size - 0.5,
-                                                            primary_reading_fg,
-                                                            secondary_reading_fg,
-                                                            hl_bg,
-                                                            hl_fg,
-                                                        );
-                                                    }
-                                                }
-                                            }
-                                        });
-                                    ui.add_space(8.0);
-                                });
+                                deferred_action = Some(DeferredUiAction::RetranslateSentence(
+                                    dict_state.raw_input.clone(),
+                                ));
                             }
                         });
+                    });
+
+                    ui.add_space(4.0);
+
+                    if dict_state.lookup.translations.is_empty() {
+                        ui.add_space(16.0);
+                        ui.label(RichText::new("辞書に登録がありません").strong());
+                        ui.small("右上の「文章訳」ボタンで通常の対訳翻訳を実行できます。");
+                    } else {
+                        ScrollArea::vertical()
+                            .id_salt("dictionary_candidates_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for (cand_idx, item) in
+                                    dict_state.lookup.translations.iter().enumerate()
+                                {
+                                    ui.push_id(("dict_candidate", cand_idx), |ui| {
+                                        let cand_copied = active_copy_target
+                                            == Some(CopyTargetId::DictionaryCandidate(cand_idx));
+                                        let is_expanded = dict_state
+                                            .expanded_targets
+                                            .contains(&item.normalized_target);
+                                        let is_loading = dict_state
+                                            .loading_examples_for
+                                            .contains(&item.normalized_target);
+
+                                        let card_stroke = Stroke::new(
+                                            1.0_f32,
+                                            ui.visuals().widgets.noninteractive.bg_stroke.color,
+                                        );
+                                        let card_fill = if dark {
+                                            Color32::from_rgb(24, 28, 36)
+                                        } else {
+                                            Color32::from_rgb(248, 250, 252)
+                                        };
+
+                                        egui::Frame::new()
+                                            .fill(card_fill)
+                                            .stroke(card_stroke)
+                                            .corner_radius(6.0)
+                                            .inner_margin(10.0)
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    if !item.pos_tag.is_empty() {
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "[{}]",
+                                                                item.pos_tag
+                                                            ))
+                                                            .size(12.0)
+                                                            .monospace()
+                                                            .color(ui.visuals().weak_text_color()),
+                                                        );
+                                                    }
+                                                    let full_target = if item.prefix_word.is_empty()
+                                                    {
+                                                        item.display_target.clone()
+                                                    } else {
+                                                        format!(
+                                                            "{} {}",
+                                                            item.prefix_word, item.display_target
+                                                        )
+                                                    };
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&full_target)
+                                                                .strong()
+                                                                .size(self.config.font_size + 1.5),
+                                                        )
+                                                        .selectable(true),
+                                                    );
+                                                    ui.small(format!(
+                                                        "(確信度 {:.2})",
+                                                        item.confidence
+                                                    ));
+
+                                                    // Right cluster (visual left-to-right: [CopyIcon] [例文 ∨/∧])
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            ui.style_mut().spacing.item_spacing.x =
+                                                                4.0;
+                                                            if example_toggle_badge_button(
+                                                                ui,
+                                                                dark,
+                                                                is_expanded,
+                                                                is_loading,
+                                                                item.has_examples(),
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                deferred_action = Some(
+                                                                    DeferredUiAction::ToggleExample {
+                                                                        normalized_source:
+                                                                            dict_state
+                                                                                .lookup
+                                                                                .normalized_source
+                                                                                .clone(),
+                                                                        normalized_target: item
+                                                                            .normalized_target
+                                                                            .clone(),
+                                                                        from_lang: dict_state
+                                                                            .from_lang
+                                                                            .clone(),
+                                                                        to_lang: dict_state
+                                                                            .to_lang
+                                                                            .clone(),
+                                                                    },
+                                                                );
+                                                            }
+
+                                                            let copy_tip = if cand_copied {
+                                                                "コピーしました"
+                                                            } else {
+                                                                "この訳語をコピー"
+                                                            };
+                                                            if copy_icon_button(
+                                                                ui,
+                                                                dark,
+                                                                cand_copied,
+                                                                copy_tip,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                ctx.copy_text(
+                                                                    item.display_target.clone(),
+                                                                );
+                                                                new_copy_feedback = Some(
+                                                                    CopyTargetId::DictionaryCandidate(
+                                                                        cand_idx,
+                                                                    ),
+                                                                );
+                                                                copy_status = Some(format!(
+                                                                    "「{}」をコピーしました。",
+                                                                    item.display_target
+                                                                ));
+                                                            }
+                                                        },
+                                                    );
+                                                });
+
+                                                if !item.back_translations.is_empty() {
+                                                    ui.add_space(4.0);
+                                                    ui.horizontal_wrapped(|ui| {
+                                                        ui.small("逆翻訳:");
+                                                        for bt in &item.back_translations {
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    " {} ",
+                                                                    bt.display_text
+                                                                ))
+                                                                .monospace()
+                                                                .color(primary_reading_fg)
+                                                                .background_color(
+                                                                    ui.visuals().faint_bg_color,
+                                                                ),
+                                                            );
+                                                        }
+                                                    });
+                                                }
+
+                                                if is_expanded {
+                                                    ui.add_space(6.0);
+                                                    paint_subtle_card_divider(ui, dark);
+                                                    if is_loading {
+                                                        ui.add_space(6.0);
+                                                        ui.small("例文を取得中...");
+                                                    } else if let Some(examples) = dict_state
+                                                        .examples_cache
+                                                        .get(&item.normalized_target)
+                                                    {
+                                                        if examples.is_empty() {
+                                                            ui.add_space(6.0);
+                                                            ui.small(
+                                                                "該当する例文がありませんでした。",
+                                                            );
+                                                        } else {
+                                                            ui.add_space(8.0);
+                                                            let _ = render_dictionary_examples_list(
+                                                                ui,
+                                                                cand_idx,
+                                                                examples,
+                                                                dark,
+                                                                self.config.font_size - 0.5,
+                                                                primary_reading_fg,
+                                                                secondary_reading_fg,
+                                                                hl_bg,
+                                                                hl_fg,
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        ui.add_space(8.0);
+                                    });
+                                }
+                            });
+                    }
                 }
             }
         }
@@ -3243,6 +3763,22 @@ impl TranslatorApp {
                                                 .color(secondary_reading_fg),
                                             );
                                         });
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "抽出時自動コピー",
+                                            secondary_reading_fg,
+                                        );
+                                        if ui
+                                            .checkbox(
+                                                &mut self.config.ocr_auto_copy,
+                                                "OCR抽出テキストを自動でクリップボードにコピーする",
+                                            )
+                                            .changed()
+                                        {
+                                            self.save_config();
+                                        }
                                         ui.end_row();
 
                                         render_settings_grid_label(
@@ -4103,16 +4639,24 @@ fn render_sentence_card(
     ui: &mut Ui,
     ctx: &egui::Context,
     card: &SentenceCard,
+    scope_entry_id: Option<HistoryEntryId>,
+    hide_source_text: bool,
     dark: bool,
     card_copied: bool,
     font_size: f32,
     pointer_pos: Option<Pos2>,
-    latched_context_words: &mut HashMap<usize, String>,
+    latched_context_words: &mut HashMap<(Option<HistoryEntryId>, usize), String>,
     new_copy_feedback: &mut Option<CopyTargetId>,
     deferred_action: &mut Option<DeferredUiAction>,
     copy_status: &mut Option<String>,
 ) -> egui::Response {
-    ui.push_id(("sentence_card", card.index), |ui| {
+    let card_key = (scope_entry_id, card.index);
+    let card_id_salt = match scope_entry_id {
+        Some(entry_id) => ("history_sentence_card", entry_id, card.index),
+        None => ("sentence_card", 0_u64, card.index),
+    };
+
+    ui.push_id(card_id_salt, |ui| {
         let card_stroke = Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
         let card_fill = if dark {
             Color32::from_rgb(24, 28, 36)
@@ -4148,8 +4692,12 @@ fn render_sentence_card(
                                 let btn_resp = copy_icon_button(ui, dark, card_copied, tip);
                                 if btn_resp.clicked() {
                                     ctx.copy_text(card.translated_text.clone());
-                                    *new_copy_feedback =
-                                        Some(CopyTargetId::SentenceCard(card.index));
+                                    *new_copy_feedback = Some(match scope_entry_id {
+                                        Some(entry_id) => {
+                                            CopyTargetId::HistorySentenceCard(entry_id, card.index)
+                                        }
+                                        None => CopyTargetId::SentenceCard(card.index),
+                                    });
                                     *copy_status = Some(format!(
                                         "#{} の訳文をコピーしました。",
                                         card.index + 1
@@ -4175,7 +4723,7 @@ fn render_sentence_card(
                         for header_part in [Some(idx_resp), header_gap_resp].into_iter().flatten() {
                             let header_hit = header_part.interact(Sense::click());
                             if header_hit.secondary_clicked() {
-                                latched_context_words.remove(&card.index);
+                                latched_context_words.remove(&card_key);
                             }
                             header_hit.context_menu(|ui| {
                                 render_card_context_menu(
@@ -4196,14 +4744,16 @@ fn render_sentence_card(
                 ui.add_space(2.0);
 
                 let (_, primary_reading_fg, secondary_reading_fg) = reading_palette(dark);
-                let (src_resp, src_galley) = render_selectable_sentence_label(
-                    ui,
-                    &card.source_text,
-                    secondary_reading_fg,
-                    font_size,
-                );
-
-                ui.add_space(4.0);
+                let mut src_resp_and_galley = None;
+                if !hide_source_text {
+                    src_resp_and_galley = Some(render_selectable_sentence_label(
+                        ui,
+                        &card.source_text,
+                        secondary_reading_fg,
+                        font_size,
+                    ));
+                    ui.add_space(4.0);
+                }
 
                 let (trans_resp, trans_galley) = render_selectable_sentence_label(
                     ui,
@@ -4212,18 +4762,20 @@ fn render_sentence_card(
                     font_size + 0.5,
                 );
 
-                if src_resp.secondary_clicked() {
+                if let Some((ref src_resp, ref src_galley)) = src_resp_and_galley
+                    && src_resp.secondary_clicked()
+                {
                     if let Some(word) = char_index_at_pointer(
                         &card.source_text,
-                        &src_galley,
+                        src_galley,
                         src_resp.rect,
                         pointer_pos,
                     )
                     .and_then(|ch_idx| extract_word_at_char(&card.source_text, ch_idx))
                     {
-                        latched_context_words.insert(card.index, word);
+                        latched_context_words.insert(card_key, word);
                     } else {
-                        latched_context_words.remove(&card.index);
+                        latched_context_words.remove(&card_key);
                     }
                 } else if trans_resp.secondary_clicked() {
                     if let Some(word) = char_index_at_pointer(
@@ -4234,24 +4786,26 @@ fn render_sentence_card(
                     )
                     .and_then(|ch_idx| extract_word_at_char(&card.translated_text, ch_idx))
                     {
-                        latched_context_words.insert(card.index, word);
+                        latched_context_words.insert(card_key, word);
                     } else {
-                        latched_context_words.remove(&card.index);
+                        latched_context_words.remove(&card_key);
                     }
                 }
 
-                let latched_word = latched_context_words.get(&card.index).cloned();
+                let latched_word = latched_context_words.get(&card_key).cloned();
 
-                src_resp.context_menu(|ui| {
-                    render_card_context_menu(
-                        ui,
-                        ctx,
-                        card,
-                        latched_word.as_deref(),
-                        deferred_action,
-                        copy_status,
-                    );
-                });
+                if let Some((src_resp, _)) = src_resp_and_galley {
+                    src_resp.context_menu(|ui| {
+                        render_card_context_menu(
+                            ui,
+                            ctx,
+                            card,
+                            latched_word.as_deref(),
+                            deferred_action,
+                            copy_status,
+                        );
+                    });
+                }
                 trans_resp.context_menu(|ui| {
                     render_card_context_menu(
                         ui,
@@ -4262,6 +4816,220 @@ fn render_sentence_card(
                         copy_status,
                     );
                 });
+
+                copy_resp
+            });
+
+        ui.add_space(8.0);
+        inner.inner
+    })
+    .inner
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_ocr_only_card(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    extracted_text: &str,
+    source_label: &str,
+    scope_entry_id: Option<HistoryEntryId>,
+    dark: bool,
+    card_copied: bool,
+    font_size: f32,
+    new_copy_feedback: &mut Option<CopyTargetId>,
+    deferred_action: &mut Option<DeferredUiAction>,
+    copy_status: &mut Option<String>,
+) -> egui::Response {
+    let id_salt = ("ocr_only_card", scope_entry_id.unwrap_or(0));
+    ui.push_id(id_salt, |ui| {
+        let card_stroke = Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
+        let card_fill = if dark {
+            Color32::from_rgb(24, 28, 36)
+        } else {
+            Color32::from_rgb(248, 250, 252)
+        };
+        let (_, primary_reading_fg, secondary_reading_fg) = reading_palette(dark);
+
+        let inner = egui::Frame::new()
+            .fill(card_fill)
+            .stroke(card_stroke)
+            .corner_radius(6.0)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let copy_resp = ui
+                    .horizontal(|ui| {
+                        ui.label(
+                            RichText::new("OCR抽出")
+                                .size(11.5)
+                                .strong()
+                                .color(secondary_reading_fg),
+                        );
+                        if !source_label.is_empty() {
+                            ui.label(
+                                RichText::new(format!("[{source_label}]"))
+                                    .size(11.0)
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let tip = if card_copied {
+                                "コピーしました"
+                            } else {
+                                "このOCR抽出テキストをコピー"
+                            };
+                            let btn_resp = copy_icon_button(ui, dark, card_copied, tip);
+                            if btn_resp.clicked() {
+                                ctx.copy_text(extracted_text.to_string());
+                                *new_copy_feedback = Some(match scope_entry_id {
+                                    Some(entry_id) => CopyTargetId::HistoryEntry(entry_id),
+                                    None => CopyTargetId::OcrOnlyCard,
+                                });
+                                *copy_status =
+                                    Some("OCR抽出テキストをコピーしました。".to_string());
+                            }
+                            btn_resp
+                        })
+                        .inner
+                    })
+                    .inner;
+
+                ui.add_space(4.0);
+                let (text_resp, _) = render_selectable_sentence_label(
+                    ui,
+                    extracted_text,
+                    primary_reading_fg,
+                    font_size + 0.5,
+                );
+                text_resp.context_menu(|ui| {
+                    if ui.button("抽出テキストをコピー").clicked() {
+                        ctx.copy_text(extracted_text.to_string());
+                        *copy_status = Some("OCR抽出テキストをコピーしました。".to_string());
+                        ui.close_menu();
+                    }
+                    if ui.button("このテキストを入力欄へセット").clicked() {
+                        *deferred_action =
+                            Some(DeferredUiAction::SetInputText(extracted_text.to_string()));
+                        ui.close_menu();
+                    }
+                });
+
+                copy_resp
+            });
+
+        ui.add_space(8.0);
+        inner.inner
+    })
+    .inner
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_dictionary_summary_card(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    entry: &HistoryEntry,
+    source_lang_badge: &str,
+    target_lang: &str,
+    headword: &str,
+    groups: &[DictionarySummaryGroup],
+    dark: bool,
+    card_copied: bool,
+    font_size: f32,
+    new_copy_feedback: &mut Option<CopyTargetId>,
+    copy_status: &mut Option<String>,
+) -> egui::Response {
+    ui.push_id(("dict_summary_card", entry.id), |ui| {
+        let card_stroke = Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
+        let card_fill = if dark {
+            Color32::from_rgb(24, 28, 36)
+        } else {
+            Color32::from_rgb(248, 250, 252)
+        };
+        let (_, primary_reading_fg, secondary_reading_fg) = reading_palette(dark);
+
+        let inner = egui::Frame::new()
+            .fill(card_fill)
+            .stroke(card_stroke)
+            .corner_radius(6.0)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let copy_resp = ui
+                    .horizontal(|ui| {
+                        ui.label(
+                            RichText::new("辞書")
+                                .size(11.5)
+                                .strong()
+                                .color(secondary_reading_fg),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "[{} → {}]",
+                                source_lang_badge.to_ascii_uppercase(),
+                                target_lang.to_ascii_uppercase()
+                            ))
+                            .size(11.0)
+                            .monospace()
+                            .color(ui.visuals().weak_text_color()),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(headword)
+                                    .strong()
+                                    .size(font_size + 1.0)
+                                    .color(primary_reading_fg),
+                            )
+                            .selectable(true),
+                        );
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let tip = if card_copied {
+                                "コピーしました"
+                            } else {
+                                "この辞書要約をコピー"
+                            };
+                            let btn_resp = copy_icon_button(ui, dark, card_copied, tip);
+                            if btn_resp.clicked() {
+                                ctx.copy_text(format_entry_primary_text(entry));
+                                *new_copy_feedback = Some(CopyTargetId::HistoryEntry(entry.id));
+                                *copy_status =
+                                    Some(format!("「{headword}」の辞書要約をコピーしました。"));
+                            }
+                            btn_resp
+                        })
+                        .inner
+                    })
+                    .inner;
+
+                ui.add_space(4.0);
+                if groups.is_empty() {
+                    ui.small("辞書に登録がありません");
+                } else {
+                    for (g_idx, group) in groups.iter().enumerate() {
+                        ui.horizontal_wrapped(|ui| {
+                            if !group.pos_label.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("[{}]", group.pos_label))
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(ui.visuals().weak_text_color()),
+                                );
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(group.terms.join(", "))
+                                        .size(font_size)
+                                        .color(primary_reading_fg),
+                                )
+                                .selectable(true),
+                            );
+                        });
+                        if g_idx + 1 < groups.len() {
+                            ui.add_space(2.0);
+                        }
+                    }
+                }
 
                 copy_resp
             });
@@ -4609,6 +5377,8 @@ mod tests {
                         ui,
                         ctx,
                         card,
+                        None,
+                        false,
                         true,
                         false,
                         15.0,
@@ -5043,6 +5813,9 @@ mod tests {
                 ime_preedit_active: false,
                 suppress_ime_enter_until_release: false,
                 result_view: ResultView::Empty,
+                history_log: HistoryLog::new(),
+                hide_source_text: false,
+                scroll_history_to_bottom: false,
                 latched_context_words: HashMap::new(),
                 copy_feedback: None,
                 worker_tx: cmd_tx,
@@ -5329,6 +6102,9 @@ mod tests {
             ime_preedit_active: false,
             suppress_ime_enter_until_release: false,
             result_view: ResultView::Empty,
+            history_log: HistoryLog::new(),
+            hide_source_text: false,
+            scroll_history_to_bottom: false,
             latched_context_words: HashMap::new(),
             copy_feedback: None,
             worker_tx,
@@ -5417,5 +6193,462 @@ mod tests {
                 other.is_ok()
             ),
         }
+    }
+
+    #[test]
+    fn startup_without_api_key_does_not_force_settings_modal_and_ocr_only_clears_gear_attention() {
+        let ctx = egui::Context::default();
+
+        // 1. No saved API key + default config (`ocr_only_mode == false`):
+        // Settings modal stays closed (`false`), status guides user, and gear shows attention badge.
+        let empty_store_1: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::new());
+        let mut app_default = TranslatorApp::new(
+            &ctx,
+            AppConfig::default(),
+            None,
+            None,
+            empty_store_1,
+            None,
+            None,
+        );
+        assert!(!app_default.has_saved_api_key);
+        assert!(!app_default.show_settings_modal);
+        assert_eq!(
+            app_default.status_message,
+            "APIキー未設定（設定から登録、または「OCRのみ」で利用可能）"
+        );
+        assert!(app_default.settings_gear_needs_attention());
+
+        // Enabling `ocr_only_mode` dynamically suppresses the Settings gear warning badge.
+        app_default.config.ocr_only_mode = true;
+        assert!(!app_default.settings_gear_needs_attention());
+
+        // 2. No saved API key + `ocr_only_mode == true` at startup:
+        let empty_store_2: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::new());
+        let app_ocr_only = TranslatorApp::new(
+            &ctx,
+            AppConfig {
+                ocr_only_mode: true,
+                ..AppConfig::default()
+            },
+            None,
+            None,
+            empty_store_2,
+            None,
+            None,
+        );
+        assert!(!app_ocr_only.show_settings_modal);
+        assert!(!app_ocr_only.settings_gear_needs_attention());
+        assert_eq!(
+            app_ocr_only.status_message,
+            "OCRのみモード（ローカル抽出・API消費なし）"
+        );
+
+        // 3. No saved API key + `ocr_only_mode == false` + `ocr_auto_translate == true` + `ocr_auto_copy == true`:
+        // OCR completion must NOT force `show_settings_modal = true`, still copies text, and skips auto-translate cleanly.
+        app_default.config.ocr_only_mode = false;
+        app_default.config.ocr_auto_translate = true;
+        app_default.config.ocr_auto_copy = true;
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            app_default.apply_ocr_inference_result(
+                ctx,
+                "ホットキー",
+                Ok("No-key extracted sentence.".to_string()),
+            );
+        });
+        assert!(!app_default.show_settings_modal);
+        assert_eq!(app_default.input_text, "No-key extracted sentence.");
+        assert!(
+            out.platform_output
+                .commands
+                .contains(&egui::OutputCommand::CopyText(
+                    "No-key extracted sentence.".to_string()
+                ))
+        );
+        assert_eq!(
+            app_default.status_message,
+            "OCR抽出完了（APIキー未設定のため自動翻訳をスキップしました）・コピー済"
+        );
+    }
+
+    #[test]
+    fn ocr_auto_copy_and_ocr_only_mode_populate_clipboard_and_history_without_azure_calls() {
+        let ctx = egui::Context::default();
+        let (worker_tx, worker_cmd_rx) = mpsc::channel();
+        let (_worker_evt_tx, worker_rx) = mpsc::channel();
+        let (_capture_tx, capture_rx) = mpsc::channel();
+        let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
+        let (ocr_evt_tx, ocr_rx) = mpsc::channel();
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+        let cfg = AppConfig {
+            ocr_auto_copy: true,
+            ocr_only_mode: true,
+            ocr_auto_translate: true,
+            history_retain_mode: true,
+            ..AppConfig::default()
+        };
+
+        let mut app = TranslatorApp {
+            endpoint_draft: cfg.azure_endpoint.clone(),
+            region_draft: cfg.azure_region.clone(),
+            config: cfg,
+            config_store: None,
+            quota_store: None,
+            fallback_quota: QuotaUsage::default(),
+            cred_store,
+            loaded_system_fonts: HashMap::new(),
+            applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+            applied_theme_key: None,
+            direction: LanguageDirection::AutoJaEn,
+            query_mode: QueryMode::Auto,
+            input_text: String::new(),
+            ime_preedit_active: false,
+            suppress_ime_enter_until_release: false,
+            result_view: ResultView::Empty,
+            history_log: HistoryLog::new(),
+            hide_source_text: false,
+            scroll_history_to_bottom: false,
+            latched_context_words: HashMap::new(),
+            copy_feedback: None,
+            worker_tx,
+            worker_rx,
+            next_request_id: 1,
+            active_query_id: None,
+            active_conn_test_id: None,
+            show_settings_modal: false,
+            api_key_draft: String::new(),
+            show_api_key: false,
+            has_saved_api_key: true,
+            manual_quota_draft: "0".to_string(),
+            confirm_quota_reset: false,
+            status_message: String::new(),
+            status_is_error: false,
+            pending_programmatic_resize_frames: 0,
+            tray_handle: None,
+            window_hidden: Arc::new(AtomicBool::new(false)),
+            exit_requested: false,
+            recording_hotkey: None,
+            hotkey_record_hint: None,
+            toggle_hotkey_status: HotkeyRegStatus::Disabled,
+            ocr_hotkey_status: HotkeyRegStatus::Disabled,
+            capture_ctrl: None,
+            capture_rx,
+            ocr_tx,
+            ocr_evt_tx,
+            ocr_rx,
+            ocr_in_flight: false,
+            ocr_model_status: OcrModelAvailability::Missing {
+                target_dir: PathBuf::from("models"),
+            },
+            model_download_progress: None,
+            ctrl_v_down_latched: false,
+        };
+
+        let out1 = ctx.run(egui::RawInput::default(), |ctx| {
+            app.apply_ocr_inference_result(
+                ctx,
+                "トレイメニュー",
+                Ok("First OCR paragraph.".to_string()),
+            );
+        });
+        assert_eq!(app.input_text, "First OCR paragraph.");
+        assert!(
+            out1.platform_output
+                .commands
+                .contains(&egui::OutputCommand::CopyText(
+                    "First OCR paragraph.".to_string()
+                ))
+        );
+        assert!(!app.show_settings_modal);
+        assert!(worker_cmd_rx.try_recv().is_err());
+        assert_eq!(app.history_log.len(), 1);
+        assert!(app.scroll_history_to_bottom);
+        assert!(matches!(
+            &app.result_view,
+            ResultView::OcrOnly { extracted_text, source_label }
+                if extracted_text == "First OCR paragraph." && source_label == "トレイメニュー"
+        ));
+
+        let out2 = ctx.run(egui::RawInput::default(), |ctx| {
+            app.apply_ocr_inference_result(
+                ctx,
+                "ホットキー",
+                Ok("Second OCR paragraph.".to_string()),
+            );
+        });
+        assert_eq!(app.input_text, "Second OCR paragraph.");
+        assert!(
+            out2.platform_output
+                .commands
+                .contains(&egui::OutputCommand::CopyText(
+                    "Second OCR paragraph.".to_string()
+                ))
+        );
+        assert!(worker_cmd_rx.try_recv().is_err());
+        assert_eq!(app.history_log.len(), 2);
+        assert_eq!(
+            app.history_log.format_all_for_copy(false),
+            "First OCR paragraph.\n\nSecond OCR paragraph."
+        );
+
+        // Direct query invocation is also suppressed while `ocr_only_mode == true`.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.start_query(ctx, false);
+        });
+        assert!(worker_cmd_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn history_retain_mode_renders_multiple_entries_with_hide_source_and_zero_id_collisions() {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+        let mut app = TranslatorApp::new(
+            &ctx,
+            AppConfig {
+                split_orientation: SplitOrientation::TopBottom,
+                ..AppConfig::default()
+            },
+            None,
+            None,
+            cred_store,
+            None,
+            None,
+        );
+
+        // Seed active One-Shot Translation into empty `history_log` on `false -> true` retain toggle.
+        app.result_view = ResultView::Translation {
+            source_lang_badge: "EN".to_string(),
+            target_lang: "JA".to_string(),
+            cards: vec![SentenceCard {
+                index: 0,
+                source_text: "First source sentence.".to_string(),
+                translated_text: "1番目の訳文。".to_string(),
+            }],
+            fallback_from_dictionary: false,
+        };
+        app.set_history_retain_mode(true);
+        assert!(app.config.history_retain_mode);
+        assert_eq!(app.history_log.len(), 1);
+        let id1 = app.history_log.entries()[0].id;
+
+        // Append a second Translation entry (also having `card.index == 0`), an OcrOnly entry, and a DictionarySummary entry.
+        let id2 = app.history_log.push(HistoryEntryKind::Translation {
+            source_lang_badge: "EN".to_string(),
+            target_lang: "JA".to_string(),
+            cards: vec![SentenceCard {
+                index: 0,
+                source_text: "Second source sentence.".to_string(),
+                translated_text: "2番目の訳文。".to_string(),
+            }],
+            fallback_from_dictionary: false,
+        });
+        let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Raw OCR line stays visible.".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id4 = app.history_log.push(HistoryEntryKind::DictionarySummary {
+            source_lang_badge: "EN".to_string(),
+            target_lang: "JA".to_string(),
+            headword: "override".to_string(),
+            groups: vec![DictionarySummaryGroup {
+                pos_label: "NOUN".to_string(),
+                terms: vec!["上書き".to_string()],
+            }],
+        });
+        assert_eq!([id1, id2, id3, id4], [1, 2, 3, 4]);
+        app.scroll_history_to_bottom = true;
+
+        // Verify compact minimum viewport width (420.0 x 360.0 in TopBottom orientation) renders full App cleanly.
+        let mut frame = eframe::Frame::_new_kittest();
+        let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+        for hide_src in [false, true] {
+            app.hide_source_text = hide_src;
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(min_viewport),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw, |ctx| {
+                    eframe::App::update(&mut app, ctx, &mut frame);
+                });
+            }
+        }
+        assert!(!app.scroll_history_to_bottom);
+
+        // Render all 4 entries directly to measure heights across `hide_source_text = false` vs `true`
+        // and verify primary clicks hit Entry #2's copy button (`card.index == 0`) with zero ID collision against Entry #1 (`card.index == 0`).
+        let test_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 720.0));
+        let mut latched = HashMap::new();
+
+        let mut run_entries_pass = |hide_source: bool, events: Vec<egui::Event>| {
+            let mut trans1_h = 0.0_f32;
+            let mut trans2_copy_rect = Rect::NOTHING;
+            let mut ocr_h = 0.0_f32;
+            let mut dict_h = 0.0_f32;
+            let mut copy_feedback = None;
+            let mut deferred = None;
+            let mut status = None;
+
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(test_rect),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let ptr = ctx
+                            .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+                        for entry in app.history_log.entries() {
+                            let row_resp = ui.push_id(("history_entry", entry.id), |ui| {
+                                match &entry.kind {
+                                    HistoryEntryKind::Translation { cards, .. } => {
+                                        let r = render_sentence_card(
+                                            ui,
+                                            ctx,
+                                            &cards[0],
+                                            Some(entry.id),
+                                            hide_source,
+                                            true,
+                                            false,
+                                            15.0,
+                                            ptr,
+                                            &mut latched,
+                                            &mut copy_feedback,
+                                            &mut deferred,
+                                            &mut status,
+                                        );
+                                        if entry.id == id2 {
+                                            trans2_copy_rect = r.rect;
+                                        }
+                                    }
+                                    HistoryEntryKind::OcrOnly {
+                                        extracted_text,
+                                        source_label,
+                                    } => {
+                                        let _ = render_ocr_only_card(
+                                            ui,
+                                            ctx,
+                                            extracted_text,
+                                            source_label,
+                                            Some(entry.id),
+                                            true,
+                                            false,
+                                            15.0,
+                                            &mut copy_feedback,
+                                            &mut deferred,
+                                            &mut status,
+                                        );
+                                    }
+                                    HistoryEntryKind::DictionarySummary {
+                                        source_lang_badge,
+                                        target_lang,
+                                        headword,
+                                        groups,
+                                    } => {
+                                        let _ = render_dictionary_summary_card(
+                                            ui,
+                                            ctx,
+                                            entry,
+                                            source_lang_badge,
+                                            target_lang,
+                                            headword,
+                                            groups,
+                                            true,
+                                            false,
+                                            15.0,
+                                            &mut copy_feedback,
+                                            &mut status,
+                                        );
+                                    }
+                                }
+                            });
+                            if entry.id == id1 {
+                                trans1_h = row_resp.response.rect.height();
+                            } else if entry.id == id3 {
+                                ocr_h = row_resp.response.rect.height();
+                            } else if entry.id == id4 {
+                                dict_h = row_resp.response.rect.height();
+                            }
+                        }
+                    });
+                },
+            );
+            (
+                trans1_h,
+                trans2_copy_rect,
+                ocr_h,
+                dict_h,
+                copy_feedback,
+                out,
+            )
+        };
+
+        let (t1_full_h, _, ocr_full_h, dict_full_h, _, _) =
+            run_entries_pass(false, Vec::new());
+        let (t1_hidden_h, _, ocr_hidden_h, dict_hidden_h, _, _) =
+            run_entries_pass(true, Vec::new());
+
+        assert!(
+            t1_hidden_h < t1_full_h - 8.0,
+            "Translation card should shrink when hide_source_text=true ({t1_hidden_h} vs {t1_full_h})"
+        );
+        assert!(
+            (ocr_hidden_h - ocr_full_h).abs() < 0.5,
+            "OcrOnly card must remain visible when hide_source_text=true"
+        );
+        assert!(
+            (dict_hidden_h - dict_full_h).abs() < 0.5,
+            "DictionarySummary card must remain visible when hide_source_text=true"
+        );
+
+        // Re-establish `hide_source = false` widget rects in egui memory, then click Entry #2's
+        // SentenceCard(index=0) copy button -> must copy Entry #2 (NOT Entry #1).
+        let (_, copy2_rect, _, _, _, _) = run_entries_pass(false, Vec::new());
+        let target = copy2_rect.center();
+        let _ = run_entries_pass(
+            false,
+            vec![
+                egui::Event::PointerMoved(target),
+                egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let (_, _, _, _, feedback, release_out) = run_entries_pass(
+            false,
+            vec![
+                egui::Event::PointerMoved(target),
+                egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(feedback, Some(CopyTargetId::HistorySentenceCard(id2, 0)));
+        assert!(
+            release_out
+                .platform_output
+                .commands
+                .contains(&egui::OutputCommand::CopyText("2番目の訳文。".to_string()))
+        );
+
+        // Clear-All empties `history_log` and resets `result_view` to `Empty`.
+        app.clear_all_outputs();
+        assert!(app.history_log.is_empty());
+        assert!(matches!(app.result_view, ResultView::Empty));
+        assert_eq!(app.status_message, "出力履歴をクリアしました。");
     }
 }

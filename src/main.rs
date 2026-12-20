@@ -6,6 +6,7 @@ mod azure;
 mod capture;
 mod config;
 mod credentials;
+mod history;
 mod icons;
 mod ocr;
 mod quota;

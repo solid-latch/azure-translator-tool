@@ -792,6 +792,154 @@ pub fn example_toggle_badge_button(
     attach_tooltip(resp, tooltip)
 }
 
+pub fn toggle_pill_button(
+    ui: &mut Ui,
+    label: &str,
+    height: f32,
+    dark_mode: bool,
+    active: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> Response {
+    let font_id = FontId::proportional(12.0);
+    let text_width = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_string(), font_id.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
+    let width = (text_width + 14.0).ceil().max(48.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), sense);
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = resolve_button_palette(ui, dark_mode, active, enabled, enabled && resp.hovered());
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            font_id,
+            pal.fg,
+        );
+    }
+
+    attach_tooltip(resp, tooltip)
+}
+
+pub fn copy_bulk_badge_button(
+    ui: &mut Ui,
+    dark_mode: bool,
+    copied: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(COPY_ALL_BADGE_SIZE, sense);
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = if copied && enabled {
+            resolve_emerald_copied_palette(dark_mode)
+        } else {
+            resolve_button_palette(ui, dark_mode, false, enabled, enabled && resp.hovered())
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        let ic = Pos2::new(rect.min.x + 13.0, rect.center().y);
+        draw_copy_or_check_glyph(painter, ic, copied && enabled, pal.fg);
+
+        painter.text(
+            Pos2::new(rect.min.x + 39.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            "全文",
+            FontId::proportional(12.0),
+            pal.fg,
+        );
+    }
+
+    let effective_tip = if copied && enabled {
+        "コピーしました"
+    } else {
+        tooltip
+    };
+    attach_tooltip(resp, effective_tip)
+}
+
+pub fn clear_output_icon_button(
+    ui: &mut Ui,
+    dark_mode: bool,
+    enabled: bool,
+    tooltip: &str,
+) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(COPY_ICON_BTN_SIZE, sense);
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = resolve_button_palette(ui, dark_mode, false, enabled, enabled && resp.hovered());
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        let c = rect.center();
+        let s = Stroke::new(1.4_f32, pal.fg);
+        painter.line_segment([Pos2::new(c.x - 5.2, c.y - 3.7), Pos2::new(c.x + 5.2, c.y - 3.7)], s);
+        painter.line_segment([Pos2::new(c.x - 1.9, c.y - 5.3), Pos2::new(c.x + 1.9, c.y - 5.3)], s);
+        painter.add(Shape::Path(PathShape::line(
+            vec![
+                Pos2::new(c.x - 4.0, c.y - 3.7),
+                Pos2::new(c.x - 3.2, c.y + 5.3),
+                Pos2::new(c.x + 3.2, c.y + 5.3),
+                Pos2::new(c.x + 4.0, c.y - 3.7),
+            ],
+            s,
+        )));
+        let rib = Stroke::new(1.15_f32, pal.fg);
+        painter.line_segment([Pos2::new(c.x - 1.2, c.y - 1.5), Pos2::new(c.x - 1.2, c.y + 3.3)], rib);
+        painter.line_segment([Pos2::new(c.x + 1.2, c.y - 1.5), Pos2::new(c.x + 1.2, c.y + 3.3)], rib);
+    }
+
+    attach_tooltip(resp, tooltip)
+}
+
 fn draw_copy_or_check_glyph(painter: &Painter, ic: Pos2, copied: bool, fg: Color32) {
     if copied {
         let check_pts = vec![

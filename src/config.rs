@@ -150,6 +150,9 @@ pub struct AppConfig {
     pub close_to_tray: bool,
     pub ocr_delay_secs: u32,
     pub ocr_auto_translate: bool,
+    pub ocr_auto_copy: bool,
+    pub ocr_only_mode: bool,
+    pub history_retain_mode: bool,
     pub toggle_window_hotkey: HotkeyBinding,
     pub ocr_capture_hotkey: HotkeyBinding,
 }
@@ -176,6 +179,9 @@ impl Default for AppConfig {
             close_to_tray: true,
             ocr_delay_secs: DEFAULT_OCR_DELAY_SECS,
             ocr_auto_translate: false,
+            ocr_auto_copy: false,
+            ocr_only_mode: false,
+            history_retain_mode: false,
             toggle_window_hotkey: HotkeyBinding::default(),
             ocr_capture_hotkey: HotkeyBinding::default(),
         }
@@ -587,5 +593,52 @@ mod tests {
             .to_path_buf();
         let resolved = resolve_portable_app_dir().unwrap();
         assert_eq!(resolved, expected);
+    }
+
+    #[test]
+    fn phase1_history_and_ocr_ux_flags_default_false_and_round_trip() {
+        let def = AppConfig::default();
+        assert!(!def.ocr_auto_copy);
+        assert!(!def.ocr_only_mode);
+        assert!(!def.history_retain_mode);
+
+        let tmp = TempTestDir::new("phase1_flags");
+        let store = ConfigStore::with_dir(tmp.0.clone()).unwrap();
+
+        // Legacy JSON missing all Phase 1 fields must deserialize cleanly to false.
+        fs::write(
+            store.config_path(),
+            r#"{"azure_region": "japaneast", "dark_mode": true}"#,
+        )
+        .unwrap();
+        let legacy = store.load().unwrap();
+        assert!(!legacy.ocr_auto_copy);
+        assert!(!legacy.ocr_only_mode);
+        assert!(!legacy.history_retain_mode);
+
+        // Round-trip save/load with mixed and enabled boolean states.
+        let mut updated = legacy.clone();
+        updated.ocr_auto_copy = true;
+        updated.ocr_only_mode = true;
+        updated.history_retain_mode = false;
+        store.save(&updated).unwrap();
+
+        let reloaded1 = store.load().unwrap();
+        assert!(reloaded1.ocr_auto_copy);
+        assert!(reloaded1.ocr_only_mode);
+        assert!(!reloaded1.history_retain_mode);
+
+        updated.ocr_only_mode = false;
+        updated.history_retain_mode = true;
+        store.save(&updated).unwrap();
+
+        let raw_json = fs::read_to_string(store.config_path()).unwrap();
+        assert!(!raw_json.to_ascii_lowercase().contains("api_key"));
+        assert!(!raw_json.to_ascii_lowercase().contains("subscription"));
+
+        let reloaded2 = store.load().unwrap();
+        assert!(reloaded2.ocr_auto_copy);
+        assert!(!reloaded2.ocr_only_mode);
+        assert!(reloaded2.history_retain_mode);
     }
 }

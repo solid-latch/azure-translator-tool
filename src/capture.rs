@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -38,7 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::ocr::inspect_ocr_models;
+use crate::ocr::is_ocr_model_ready;
 use crate::tray::{OcrTriggerSource, WM_UPDATE_TRAY_COUNTDOWN};
 
 const OVERLAY_WINDOW_CLASS_NAME: &str = "AzureTranslatorToolCaptureOverlay_v1";
@@ -86,6 +86,7 @@ pub struct CaptureController {
     countdown_cancel: AtomicBool,
     countdown_remaining: AtomicU32,
     app_dir_override: Option<PathBuf>,
+    active_ocr_model_id: Arc<Mutex<String>>,
     egui_ctx: egui::Context,
     evt_tx: Sender<CaptureOutcomeEvent>,
 }
@@ -98,6 +99,7 @@ impl CaptureController {
         window_hidden: Arc<AtomicBool>,
         exit_requested: Arc<AtomicBool>,
         app_dir_override: Option<PathBuf>,
+        active_ocr_model_id: Arc<Mutex<String>>,
         egui_ctx: egui::Context,
         evt_tx: Sender<CaptureOutcomeEvent>,
     ) -> Arc<Self> {
@@ -110,9 +112,29 @@ impl CaptureController {
             countdown_cancel: AtomicBool::new(false),
             countdown_remaining: AtomicU32::new(0),
             app_dir_override,
+            active_ocr_model_id,
             egui_ctx,
             evt_tx,
         })
+    }
+
+    pub fn window_hidden_arc(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.window_hidden)
+    }
+
+    pub fn set_active_ocr_model_id(&self, model_id: String) {
+        let mut guard = self
+            .active_ocr_model_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = model_id;
+    }
+
+    pub fn active_ocr_model_id(&self) -> String {
+        self.active_ocr_model_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub fn active_countdown_secs(&self) -> u32 {
@@ -127,9 +149,10 @@ impl CaptureController {
     pub fn trigger_capture(self: &Arc<Self>, delay_secs: u32, source: OcrTriggerSource) {
         let main_hwnd = hwnd_from_raw(self.main_hwnd_raw);
 
-        // Fast-fail pre-flight check: if `.onnx` models are missing, do NOT hide window or start overlay.
-        let model_status = inspect_ocr_models(self.app_dir_override.as_deref());
-        if !model_status.is_ready() {
+        // Fast-fail pre-flight check: if the active OCR model profile is missing/not ready,
+        // do NOT hide the window or start the overlay.
+        let active_model_id = self.active_ocr_model_id();
+        if !is_ocr_model_ready(self.app_dir_override.as_deref(), &active_model_id) {
             unsafe {
                 safe_wake_main_hwnd(main_hwnd);
             }

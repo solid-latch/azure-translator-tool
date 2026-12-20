@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::ocr::{DEFAULT_OCR_MODEL_ID, is_safe_model_id};
 use crate::routing::LanguageDirection;
 
 pub const DEFAULT_AZURE_ENDPOINT: &str = "https://api.cognitive.microsofttranslator.com";
@@ -155,6 +156,8 @@ pub struct AppConfig {
     pub history_retain_mode: bool,
     pub toggle_window_hotkey: HotkeyBinding,
     pub ocr_capture_hotkey: HotkeyBinding,
+    pub active_ocr_model_id: String,
+    pub ocr_manifest_url: String,
 }
 
 impl Default for AppConfig {
@@ -184,6 +187,8 @@ impl Default for AppConfig {
             history_retain_mode: false,
             toggle_window_hotkey: HotkeyBinding::default(),
             ocr_capture_hotkey: HotkeyBinding::default(),
+            active_ocr_model_id: DEFAULT_OCR_MODEL_ID.to_string(),
+            ocr_manifest_url: String::new(),
         }
     }
 }
@@ -235,6 +240,15 @@ impl AppConfig {
         {
             self.ocr_capture_hotkey.enabled = false;
         }
+
+        let trimmed_model_id = self.active_ocr_model_id.trim();
+        if trimmed_model_id.is_empty() || !is_safe_model_id(trimmed_model_id) {
+            self.active_ocr_model_id = DEFAULT_OCR_MODEL_ID.to_string();
+        } else {
+            self.active_ocr_model_id = trimmed_model_id.to_string();
+        }
+
+        self.ocr_manifest_url = self.ocr_manifest_url.trim().to_string();
     }
 
     pub fn active_split_ratio(&self) -> f32 {
@@ -640,5 +654,65 @@ mod tests {
         assert!(reloaded2.ocr_auto_copy);
         assert!(!reloaded2.ocr_only_mode);
         assert!(reloaded2.history_retain_mode);
+    }
+
+    #[test]
+    fn phase3_ocr_model_id_and_manifest_url_defaults_and_sanitization() {
+        let def = AppConfig::default();
+        assert_eq!(def.active_ocr_model_id, "en-ocrs");
+        assert_eq!(def.ocr_manifest_url, "");
+
+        let tmp = TempTestDir::new("phase3_ocr");
+        let store = ConfigStore::with_dir(tmp.0.clone()).unwrap();
+
+        // 1. Legacy JSON missing Phase 3 fields migrates cleanly to `"en-ocrs"` and `""`.
+        fs::write(
+            store.config_path(),
+            r#"{"azure_region": "japaneast", "ocr_only_mode": true}"#,
+        )
+        .unwrap();
+        let legacy = store.load().unwrap();
+        assert_eq!(legacy.active_ocr_model_id, "en-ocrs");
+        assert_eq!(legacy.ocr_manifest_url, "");
+        assert!(legacy.ocr_only_mode);
+
+        // 2. Empty/whitespace or path-traversal `active_ocr_model_id` resets to `"en-ocrs"`,
+        // and `ocr_manifest_url` trims surrounding whitespace.
+        let sanitized_empty = AppConfig {
+            active_ocr_model_id: "   ".to_string(),
+            ocr_manifest_url: "  https://example.com/models_manifest.json  ".to_string(),
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(sanitized_empty.active_ocr_model_id, "en-ocrs");
+        assert_eq!(
+            sanitized_empty.ocr_manifest_url,
+            "https://example.com/models_manifest.json"
+        );
+
+        let sanitized_traversal = AppConfig {
+            active_ocr_model_id: "../evil".to_string(),
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(sanitized_traversal.active_ocr_model_id, "en-ocrs");
+
+        // 3. Valid custom model ID round-trips cleanly with zero API key fields on disk.
+        let custom = AppConfig {
+            active_ocr_model_id: "  ja-manga-ocr  ".to_string(),
+            ocr_manifest_url: " https://example.com/ocr/models_manifest.json ".to_string(),
+            ..AppConfig::default()
+        };
+        store.save(&custom).unwrap();
+        let raw_json = fs::read_to_string(store.config_path()).unwrap();
+        assert!(!raw_json.to_ascii_lowercase().contains("api_key"));
+        assert!(!raw_json.to_ascii_lowercase().contains("subscription"));
+
+        let reloaded = store.load().unwrap();
+        assert_eq!(reloaded.active_ocr_model_id, "ja-manga-ocr");
+        assert_eq!(
+            reloaded.ocr_manifest_url,
+            "https://example.com/ocr/models_manifest.json"
+        );
     }
 }

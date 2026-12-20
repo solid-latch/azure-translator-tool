@@ -1,58 +1,46 @@
-use std::fs::{self, File};
-use std::io::Write;
+pub mod downloader;
+pub mod engine_ocrs;
+pub mod manifest;
+pub mod sha256;
+pub mod storage;
+
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use eframe::egui;
-use ocrs::{ImageSource, OcrEngine, OcrEngineParams, TextItem};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-pub const DETECTION_MODEL_FILENAME: &str = "text-detection.onnx";
-pub const RECOGNITION_MODEL_FILENAME: &str = "text-recognition.onnx";
+pub use crate::ocr::downloader::spawn_ocr_model_download;
+use crate::ocr::engine_ocrs::OcrsBackend;
+pub use crate::ocr::manifest::{
+    DEFAULT_OCR_MODEL_ID, LineJoinMode, ModelsManifest, OcrEngineType, OcrModelCatalogEntry,
+    fetch_and_cache_remote_manifest, is_newer_version, is_safe_model_id, load_effective_manifest,
+};
+pub use crate::ocr::storage::{
+    InstalledModelConfig, InstalledOcrModel, delete_installed_model_dir, is_ocr_model_ready,
+    list_ready_installed_models, load_ready_model_config_from_model_dir, resolve_models_dir,
+};
 
-pub const DETECTION_MODEL_URL: &str =
-    "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx";
-pub const RECOGNITION_MODEL_URL: &str =
-    "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx";
-
-pub const MIN_DETECTION_MODEL_BYTES: u64 = 1_000_000;
-pub const MIN_RECOGNITION_MODEL_BYTES: u64 = 5_000_000;
-
+#[cfg(test)]
 const TIGHT_CROP_BORDER_PAD_PX: u32 = 16;
 
+pub trait OcrEngineBackend: Send {
+    fn model_id(&self) -> &str;
+    fn recognize_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> Result<String, String>;
+}
+
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OcrModelAvailability {
     Ready { dir: PathBuf, total_bytes: u64 },
     Missing { target_dir: PathBuf },
-}
-
-impl OcrModelAvailability {
-    pub fn is_ready(&self) -> bool {
-        matches!(self, Self::Ready { .. })
-    }
-
-    pub fn active_or_target_dir(&self) -> &Path {
-        match self {
-            Self::Ready { dir, .. } => dir.as_path(),
-            Self::Missing { target_dir } => target_dir.as_path(),
-        }
-    }
-
-    pub fn model_paths(&self) -> Option<(PathBuf, PathBuf)> {
-        match self {
-            Self::Ready { dir, .. } => Some((
-                dir.join(DETECTION_MODEL_FILENAME),
-                dir.join(RECOGNITION_MODEL_FILENAME),
-            )),
-            Self::Missing { .. } => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,38 +52,21 @@ pub struct OcrLineBox {
     pub max_y: f32,
 }
 
-fn check_valid_models_in_dir(models_dir: &Path) -> Option<u64> {
-    let det_meta = fs::metadata(models_dir.join(DETECTION_MODEL_FILENAME)).ok()?;
-    let rec_meta = fs::metadata(models_dir.join(RECOGNITION_MODEL_FILENAME)).ok()?;
-    if !det_meta.is_file() || !rec_meta.is_file() {
-        return None;
-    }
-    let det_len = det_meta.len();
-    let rec_len = rec_meta.len();
-    if det_len >= MIN_DETECTION_MODEL_BYTES && rec_len >= MIN_RECOGNITION_MODEL_BYTES {
-        Some(det_len + rec_len)
-    } else {
-        None
-    }
-}
-
-/// Resolves the portable `<exe_dir>\models\` directory (or `<app_dir_override>\models\` in isolated tests).
-pub fn resolve_models_dir(app_dir_override: Option<&Path>) -> Result<PathBuf, String> {
-    if let Some(base) = app_dir_override {
-        Ok(base.join("models"))
-    } else {
-        Ok(crate::config::resolve_portable_app_dir()?.join("models"))
-    }
-}
-
-/// Pure, unit-testable model resolution checking `<app_dir>\models\` (`<exe_dir>\models\` at runtime).
+/// Pure, unit-testable model resolution checking `<app_dir>\models\` (running legacy auto-migration first).
+#[cfg(test)]
 pub fn inspect_ocr_models(app_dir_override: Option<&Path>) -> OcrModelAvailability {
     let models_dir =
         resolve_models_dir(app_dir_override).unwrap_or_else(|_| PathBuf::from("models"));
-    if let Some(total_bytes) = check_valid_models_in_dir(&models_dir) {
+    crate::ocr::storage::migrate_legacy_flat_ocrs_models(&models_dir);
+
+    if let Some(ready) = crate::ocr::storage::inspect_ready_installed_model_in_dir(
+        &models_dir,
+        DEFAULT_OCR_MODEL_ID,
+        None,
+    ) {
         OcrModelAvailability::Ready {
             dir: models_dir,
-            total_bytes,
+            total_bytes: ready.total_bytes,
         }
     } else {
         OcrModelAvailability::Missing {
@@ -104,8 +75,8 @@ pub fn inspect_ocr_models(app_dir_override: Option<&Path>) -> OcrModelAvailabili
     }
 }
 
-pub fn open_models_directory(status: &OcrModelAvailability) -> Result<PathBuf, String> {
-    let dir = status.active_or_target_dir().to_path_buf();
+pub fn open_models_root_directory(models_dir: &Path) -> Result<PathBuf, String> {
+    let dir = models_dir.to_path_buf();
     fs::create_dir_all(&dir).map_err(|e| {
         format!(
             "モデル配置フォルダ {} の作成に失敗しました: {e}",
@@ -138,12 +109,13 @@ pub fn open_models_directory(status: &OcrModelAvailability) -> Result<PathBuf, S
     Ok(dir)
 }
 
-/// Pads tight crops by 16 px using median perimeter RGB color (compositing any non-opaque alpha onto white)
+/// Pads tight crops by `border_pad_px` using median perimeter RGB color (compositing non-opaque alpha onto white)
 /// and upscales tiny crops (`padded_h < 64 || padded_w < 160`) by 2x via bilinear/triangle filtering.
-pub fn preprocess_crop_for_ocr(
+pub fn preprocess_crop_for_ocr_with_pad(
     width: u32,
     height: u32,
     rgba: &[u8],
+    border_pad_px: u32,
 ) -> Result<(u32, u32, Vec<u8>), String> {
     let expected_len = (width as usize)
         .checked_mul(height as usize)
@@ -206,7 +178,7 @@ pub fn preprocess_crop_for_ocr(
     let mid = rs.len() / 2;
     let bg = [rs[mid], gs[mid], bs[mid], 255u8];
 
-    let pad = TIGHT_CROP_BORDER_PAD_PX;
+    let pad = border_pad_px.min(128);
     let padded_w = width + pad * 2;
     let padded_h = height + pad * 2;
     let pw = padded_w as usize;
@@ -245,8 +217,21 @@ pub fn preprocess_crop_for_ocr(
     }
 }
 
+#[cfg(test)]
+pub fn preprocess_crop_for_ocr(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(u32, u32, Vec<u8>), String> {
+    preprocess_crop_for_ocr_with_pad(width, height, rgba, TIGHT_CROP_BORDER_PAD_PX)
+}
+
 fn has_list_marker_prefix(s: &str) -> bool {
-    if s.starts_with("- ") || s.starts_with("* ") || s.starts_with("• ") {
+    if s.starts_with("- ")
+        || s.starts_with("* ")
+        || s.starts_with("• ")
+        || s.starts_with("・")
+    {
         return true;
     }
     let rest = s.strip_prefix('(').unwrap_or(s);
@@ -267,8 +252,35 @@ fn ends_with_word_hyphen(s: &str) -> bool {
         && bytes[bytes.len() - 2].is_ascii_alphanumeric()
 }
 
-/// Option `5-A`: Reconstructs detected OCR text lines into natural English sentences and paragraphs.
-pub fn format_ocr_lines_into_paragraphs(lines: &[OcrLineBox]) -> String {
+fn is_cjk_kana_or_fullwidth(c: char) -> bool {
+    matches!(
+        c,
+        '\u{1100}'..='\u{11FF}'
+            | '\u{3000}'..='\u{303F}'
+            | '\u{3040}'..='\u{309F}'
+            | '\u{30A0}'..='\u{30FF}'
+            | '\u{3130}'..='\u{318F}'
+            | '\u{31F0}'..='\u{31FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF01}'..='\u{FF60}'
+            | '\u{20000}'..='\u{2FA1F}'
+    )
+}
+
+fn ends_with_terminal_punctuation(s: &str, mode: LineJoinMode) -> bool {
+    match mode {
+        LineJoinMode::Space => s.ends_with(['.', '!', '?', ':']),
+        LineJoinMode::CjkNoSpace | LineJoinMode::AutoCjk => {
+            s.ends_with(['.', '!', '?', ':', '。', '！', '？', '：'])
+        }
+    }
+}
+
+/// Reconstructs detected OCR text lines into natural sentences and paragraphs according to `LineJoinMode`.
+pub fn format_ocr_lines_with_mode(lines: &[OcrLineBox], mode: LineJoinMode) -> String {
     let mut normalized: Vec<OcrLineBox> = lines
         .iter()
         .filter_map(|line| {
@@ -291,7 +303,6 @@ pub fn format_ocr_lines_into_paragraphs(lines: &[OcrLineBox]) -> String {
         return String::new();
     }
 
-    // Strict total pre-sort by top Y then left X, followed by row-band grouping (>45% vertical overlap -> left-to-right).
     normalized.sort_by(|a, b| {
         a.min_y
             .total_cmp(&b.min_y)
@@ -351,7 +362,7 @@ pub fn format_ocr_lines_into_paragraphs(lines: &[OcrLineBox]) -> String {
         let paragraph_gap = v_gap > median_h * 0.65;
         let short_prev_terminal_break = v_gap > median_h * 0.35
             && prev.max_x < block_max_x - median_h * 3.0
-            && prev.text.ends_with(['.', '!', '?', ':']);
+            && ends_with_terminal_punctuation(&prev.text, mode);
 
         if paragraph_gap || short_prev_terminal_break {
             out.push_str("\n\n");
@@ -359,165 +370,168 @@ pub fn format_ocr_lines_into_paragraphs(lines: &[OcrLineBox]) -> String {
         } else if starts_with_list_marker {
             out.push('\n');
             out.push_str(&curr.text);
-        } else if ends_with_word_hyphen(&out)
-            && curr
-                .text
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-        {
-            out.push_str(&curr.text);
         } else {
-            out.push(' ');
-            out.push_str(&curr.text);
+            match mode {
+                LineJoinMode::Space => {
+                    if ends_with_word_hyphen(&out)
+                        && curr
+                            .text
+                            .as_bytes()
+                            .first()
+                            .is_some_and(u8::is_ascii_alphanumeric)
+                    {
+                        out.push_str(&curr.text);
+                    } else {
+                        out.push(' ');
+                        out.push_str(&curr.text);
+                    }
+                }
+                LineJoinMode::CjkNoSpace => {
+                    out.push_str(&curr.text);
+                }
+                LineJoinMode::AutoCjk => {
+                    let prev_cjk = out.chars().last().is_some_and(is_cjk_kana_or_fullwidth);
+                    let curr_cjk = curr
+                        .text
+                        .chars()
+                        .next()
+                        .is_some_and(is_cjk_kana_or_fullwidth);
+                    let hyphen_join = ends_with_word_hyphen(&out)
+                        && curr
+                            .text
+                            .as_bytes()
+                            .first()
+                            .is_some_and(u8::is_ascii_alphanumeric);
+
+                    if (prev_cjk && curr_cjk) || hyphen_join {
+                        out.push_str(&curr.text);
+                    } else {
+                        out.push(' ');
+                        out.push_str(&curr.text);
+                    }
+                }
+            }
         }
     }
 
     out
 }
 
+/// Option `5-A`: Reconstructs detected OCR text lines into natural English sentences and paragraphs.
+#[cfg(test)]
+pub fn format_ocr_lines_into_paragraphs(lines: &[OcrLineBox]) -> String {
+    format_ocr_lines_with_mode(lines, LineJoinMode::Space)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct EngineCacheKey {
-    det_path: PathBuf,
-    det_len: u64,
-    det_modified: Option<SystemTime>,
-    rec_path: PathBuf,
-    rec_len: u64,
-    rec_modified: Option<SystemTime>,
+struct SessionCacheKey {
+    model_id: String,
+    config_version: String,
+    files: Vec<(PathBuf, u64, Option<SystemTime>)>,
 }
 
-struct CachedOcrEngine {
-    key: EngineCacheKey,
-    engine: OcrEngine,
+struct CachedBackendSession {
+    key: SessionCacheKey,
+    backend: Box<dyn OcrEngineBackend>,
 }
 
-impl CachedOcrEngine {
-    fn load_or_reuse(
-        slot: &mut Option<Self>,
-        det_path: &Path,
-        rec_path: &Path,
-    ) -> Result<(), String> {
-        let det_meta = fs::metadata(det_path)
-            .map_err(|e| format!("検出モデル {} が読み込めません: {e}", det_path.display()))?;
-        let rec_meta = fs::metadata(rec_path)
-            .map_err(|e| format!("認識モデル {} が読み込めません: {e}", rec_path.display()))?;
+fn build_session_cache_key(
+    model_dir: &Path,
+    cfg: &InstalledModelConfig,
+) -> Result<SessionCacheKey, String> {
+    let mut files = Vec::with_capacity(cfg.installed_files.len());
+    for rec in &cfg.installed_files {
+        let fpath = model_dir.join(&rec.filename);
+        let meta = fs::metadata(&fpath)
+            .map_err(|e| format!("モデルファイル {} が読み込めません: {e}", fpath.display()))?;
+        files.push((fpath, meta.len(), meta.modified().ok()));
+    }
+    Ok(SessionCacheKey {
+        model_id: cfg.id.clone(),
+        config_version: cfg.version.clone(),
+        files,
+    })
+}
 
-        let desired_key = EngineCacheKey {
-            det_path: det_path.to_path_buf(),
-            det_len: det_meta.len(),
-            det_modified: det_meta.modified().ok(),
-            rec_path: rec_path.to_path_buf(),
-            rec_len: rec_meta.len(),
-            rec_modified: rec_meta.modified().ok(),
-        };
-
-        if slot
-            .as_ref()
-            .is_some_and(|cached| cached.key == desired_key)
-        {
-            return Ok(());
-        }
-
-        let det_model = rten::Model::load_file(det_path).map_err(|e| {
-            format!(
-                "検出モデル ({}) のONNX初期化に失敗しました: {e}",
-                det_path.display()
-            )
-        })?;
-        let rec_model = rten::Model::load_file(rec_path).map_err(|e| {
-            format!(
-                "認識モデル ({}) のONNX初期化に失敗しました: {e}",
-                rec_path.display()
-            )
-        })?;
-
-        let engine = OcrEngine::new(OcrEngineParams {
-            detection_model: Some(det_model),
-            recognition_model: Some(rec_model),
-            ..Default::default()
-        })
-        .map_err(|e| format!("OCRエンジンの初期化に失敗しました: {e}"))?;
-
-        *slot = Some(Self {
-            key: desired_key,
-            engine,
-        });
-        Ok(())
+fn create_backend_for_config(
+    model_dir: &Path,
+    cfg: &InstalledModelConfig,
+) -> Result<Box<dyn OcrEngineBackend>, String> {
+    match cfg.engine_type {
+        OcrEngineType::Ocrs => Ok(Box::new(OcrsBackend::load(model_dir, cfg)?)),
+        OcrEngineType::PaddleCtc | OcrEngineType::MangaOcr | OcrEngineType::Unsupported => Err(
+            format!("モデル {} のOCRエンジン形式はこのバージョンでは非対応です。", cfg.id),
+        ),
     }
 }
 
-fn run_ocr_on_rgba(
-    cached: &mut Option<CachedOcrEngine>,
-    det_path: &Path,
-    rec_path: &Path,
+fn run_single_resident_ocr(
+    cached_session: &mut Option<CachedBackendSession>,
+    model_id: &str,
+    model_dir: &Path,
     width: u32,
     height: u32,
     rgba: &[u8],
 ) -> Result<String, String> {
-    CachedOcrEngine::load_or_reuse(cached, det_path, rec_path)?;
-    let engine = &cached
+    let cfg = load_ready_model_config_from_model_dir(model_dir, model_id)?;
+    let desired_key = build_session_cache_key(model_dir, &cfg)?;
+
+    let reuse_cached = cached_session
         .as_ref()
-        .ok_or_else(|| "OCRエンジンが未初期化です。".to_string())?
-        .engine;
+        .is_some_and(|s| s.key == desired_key);
 
-    let (prep_w, prep_h, prep_rgba) = preprocess_crop_for_ocr(width, height, rgba)?;
-    let img_src = ImageSource::from_bytes(&prep_rgba, (prep_w, prep_h))
-        .map_err(|e| format!("OCR入力画像の変換に失敗しました: {e}"))?;
-    let ocr_input = engine
-        .prepare_input(img_src)
-        .map_err(|e| format!("OCR入力テンソルの生成に失敗しました: {e}"))?;
-
-    let word_rects = engine
-        .detect_words(&ocr_input)
-        .map_err(|e| format!("テキスト領域検出に失敗しました: {e}"))?;
-    if word_rects.is_empty() {
-        return Ok(String::new());
-    }
-
-    let line_rects = engine.find_text_lines(&ocr_input, &word_rects);
-    let recognized = engine
-        .recognize_text(&ocr_input, &line_rects)
-        .map_err(|e| format!("英語テキスト認識に失敗しました: {e}"))?;
-
-    let mut boxes = Vec::with_capacity(recognized.len());
-    for line in recognized.into_iter().flatten() {
-        let text = line.to_string();
-        if text.trim().is_empty() {
-            continue;
-        }
-        let rect = line.bounding_rect();
-        boxes.push(OcrLineBox {
-            text,
-            min_x: rect.left() as f32,
-            max_x: rect.right() as f32,
-            min_y: rect.top() as f32,
-            max_y: rect.bottom() as f32,
+    if !reuse_cached {
+        // CRITICAL: Drop any previously cached backend BEFORE loading the next ONNX model into RAM
+        // so `"onnx-ocr-worker"` never holds two model sessions simultaneously.
+        *cached_session = None;
+        let backend = create_backend_for_config(model_dir, &cfg)?;
+        *cached_session = Some(CachedBackendSession {
+            key: desired_key,
+            backend,
         });
     }
 
-    Ok(format_ocr_lines_into_paragraphs(&boxes))
+    let session = cached_session
+        .as_ref()
+        .ok_or_else(|| "OCRエンジンセッションが未初期化です。".to_string())?;
+    session.backend.recognize_rgba(width, height, rgba)
 }
 
 pub enum OcrWorkerCommand {
     RunInference {
-        det_path: PathBuf,
-        rec_path: PathBuf,
+        model_id: String,
+        model_dir: PathBuf,
         width: u32,
         height: u32,
         rgba: Vec<u8>,
-        source_label: String,
+        source_label: &'static str,
         ctx: egui::Context,
+    },
+    InvalidateModel {
+        model_id: Option<String>,
     },
 }
 
 #[derive(Debug)]
 pub enum OcrWorkerEvent {
     ModelDownloadProgress {
-        step_label: String,
+        model_id: String,
+        file_index: usize,
+        file_count: usize,
+        filename: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
     },
-    ModelDownloadFinished(Result<OcrModelAvailability, String>),
+    ModelDownloadCanceled {
+        model_id: String,
+    },
+    ModelDownloadFinished {
+        model_id: String,
+        result: Result<(), String>,
+    },
+    ManifestUpdateFinished(Result<ModelsManifest, String>),
     InferenceFinished {
-        source_label: String,
+        source_label: &'static str,
         result: Result<String, String>,
     },
 }
@@ -536,23 +550,23 @@ pub fn spawn_ocr_worker(
     let _ = thread::Builder::new()
         .name("onnx-ocr-worker".to_string())
         .spawn(move || {
-            let mut cached_engine: Option<CachedOcrEngine> = None;
+            let mut cached_session: Option<CachedBackendSession> = None;
 
             while let Ok(cmd) = cmd_rx.recv() {
                 match cmd {
                     OcrWorkerCommand::RunInference {
-                        det_path,
-                        rec_path,
+                        model_id,
+                        model_dir,
                         width,
                         height,
                         rgba,
                         source_label,
                         ctx,
                     } => {
-                        let result = run_ocr_on_rgba(
-                            &mut cached_engine,
-                            &det_path,
-                            &rec_path,
+                        let result = run_single_resident_ocr(
+                            &mut cached_session,
+                            &model_id,
+                            &model_dir,
                             width,
                             height,
                             &rgba,
@@ -565,6 +579,19 @@ pub fn spawn_ocr_worker(
                             ctx.request_repaint();
                         }
                     }
+                    OcrWorkerCommand::InvalidateModel { model_id } => match model_id {
+                        None => {
+                            cached_session = None;
+                        }
+                        Some(target_id) => {
+                            if cached_session
+                                .as_ref()
+                                .is_some_and(|s| s.backend.model_id() == target_id)
+                            {
+                                cached_session = None;
+                            }
+                        }
+                    },
                 }
             }
         });
@@ -572,150 +599,33 @@ pub fn spawn_ocr_worker(
     (cmd_tx, evt_tx, evt_rx)
 }
 
-fn download_and_validate_single_onnx(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    target_dir: &Path,
-    filename: &str,
-    min_bytes: u64,
-) -> Result<(), String> {
-    let resp = client
-        .get(url)
-        .send()
-        .map_err(|e| format!("{filename} のダウンロード通信に失敗しました: {e}"))?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(format!(
-            "{filename} のダウンロードに失敗しました (HTTP {status})"
-        ));
-    }
-
-    let bytes = resp
-        .bytes()
-        .map_err(|e| format!("{filename} のレスポンス受信中にエラーが発生しました: {e}"))?
-        .to_vec();
-    if (bytes.len() as u64) < min_bytes {
-        return Err(format!(
-            "{filename} のファイルサイズが小さすぎます ({} bytes)",
-            bytes.len()
-        ));
-    }
-
-    let part_path = target_dir.join(format!("{filename}.part"));
-    let final_path = target_dir.join(filename);
-
-    {
-        let mut file = File::create(&part_path).map_err(|e| {
-            format!(
-                "一時ファイル {} の作成に失敗しました: {e}",
-                part_path.display()
-            )
-        })?;
-        file.write_all(&bytes).map_err(|e| {
-            let _ = fs::remove_file(&part_path);
-            format!(
-                "一時ファイル {} への書き込みに失敗しました: {e}",
-                part_path.display()
-            )
-        })?;
-        file.flush().map_err(|e| {
-            let _ = fs::remove_file(&part_path);
-            format!(
-                "一時ファイル {} のフラッシュに失敗しました: {e}",
-                part_path.display()
-            )
-        })?;
-        let _ = file.sync_all();
-    }
-
-    // Validate ONNX graph integrity via pure-Rust `rten::Model::load` before replacing target file.
-    if let Err(err) = rten::Model::load(bytes) {
-        let _ = fs::remove_file(&part_path);
-        return Err(format!(
-            "{filename} のONNXモデル検証に失敗しました (破損または不正なデータ): {err}"
-        ));
-    }
-
-    fs::rename(&part_path, &final_path).map_err(|e| {
-        let _ = fs::remove_file(&part_path);
-        format!(
-            "{} へのアトミック配置に失敗しました: {e}",
-            final_path.display()
-        )
-    })
-}
-
-pub fn spawn_ocr_model_download(
-    app_dir_override: Option<PathBuf>,
-    evt_tx: Sender<OcrWorkerEvent>,
-    ctx: egui::Context,
+pub fn spawn_remote_manifest_check(
+    manifest_url: String,
+    models_dir: PathBuf,
     window_hidden: Arc<AtomicBool>,
+    ctx: egui::Context,
+    evt_tx: Sender<OcrWorkerEvent>,
 ) {
     let _ = thread::Builder::new()
-        .name("onnx-model-downloader".to_string())
+        .name("ocr-manifest-updater".to_string())
         .spawn(move || {
-            let notify_repaint = || {
-                if !window_hidden.load(Ordering::SeqCst) {
-                    ctx.request_repaint();
-                }
-            };
-
-            let outcome = (|| -> Result<OcrModelAvailability, String> {
-                let target_models_dir = resolve_models_dir(app_dir_override.as_deref())?;
-                fs::create_dir_all(&target_models_dir).map_err(|e| {
-                    format!(
-                        "モデル保存先 {} の作成に失敗しました: {e}",
-                        target_models_dir.display()
-                    )
-                })?;
-
-                let client = reqwest::blocking::Client::builder()
-                    .connect_timeout(Duration::from_secs(15))
-                    .timeout(Duration::from_secs(180))
-                    .build()
-                    .map_err(|e| format!("HTTPクライアントの初期化に失敗しました: {e}"))?;
-
-                let _ = evt_tx.send(OcrWorkerEvent::ModelDownloadProgress {
-                    step_label: "1/2: text-detection.onnx (~2.5MB) を取得・検証中...".to_string(),
-                });
-                notify_repaint();
-
-                download_and_validate_single_onnx(
-                    &client,
-                    DETECTION_MODEL_URL,
-                    &target_models_dir,
-                    DETECTION_MODEL_FILENAME,
-                    MIN_DETECTION_MODEL_BYTES,
-                )?;
-
-                let _ = evt_tx.send(OcrWorkerEvent::ModelDownloadProgress {
-                    step_label: "2/2: text-recognition.onnx (~9.7MB) を取得・検証中...".to_string(),
-                });
-                notify_repaint();
-
-                download_and_validate_single_onnx(
-                    &client,
-                    RECOGNITION_MODEL_URL,
-                    &target_models_dir,
-                    RECOGNITION_MODEL_FILENAME,
-                    MIN_RECOGNITION_MODEL_BYTES,
-                )?;
-
-                let status = inspect_ocr_models(app_dir_override.as_deref());
-                if !status.is_ready() {
-                    return Err("ダウンロード完了後のモデル確認に失敗しました。".to_string());
-                }
-                Ok(status)
-            })();
-
-            let _ = evt_tx.send(OcrWorkerEvent::ModelDownloadFinished(outcome));
-            notify_repaint();
+            let res = fetch_and_cache_remote_manifest(&manifest_url, &models_dir);
+            let _ = evt_tx.send(OcrWorkerEvent::ManifestUpdateFinished(res));
+            if !window_hidden.load(Ordering::SeqCst) {
+                ctx.request_repaint();
+            }
         });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ocr::manifest::{
+        EN_OCRS_DETECTION_FILENAME as DETECTION_MODEL_FILENAME,
+        EN_OCRS_RECOGNITION_FILENAME as RECOGNITION_MODEL_FILENAME, MIN_DETECTION_MODEL_BYTES,
+        MIN_RECOGNITION_MODEL_BYTES,
+    };
+    use std::fs::File;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static OCR_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -754,7 +664,6 @@ mod tests {
     #[test]
     fn paragraph_line_formatter_joins_wrapped_lines_preserves_hyphens_and_splits_paragraphs() {
         let lines = vec![
-            // Paragraph 1: two wrapped lines with normal leading (v_gap = 4.0, line_h = 18.0) + hyphenated wrap
             OcrLineBox {
                 text: "Configure the --split-".to_string(),
                 min_x: 10.0,
@@ -776,7 +685,6 @@ mod tests {
                 min_y: 54.0,
                 max_y: 72.0,
             },
-            // Paragraph 2 after large vertical gap (v_gap = 18.0 > 18.0 * 0.65)
             OcrLineBox {
                 text: "Supported options:".to_string(),
                 min_x: 10.0,
@@ -784,7 +692,6 @@ mod tests {
                 min_y: 90.0,
                 max_y: 108.0,
             },
-            // Bulleted list items (v_gap = 4.0, starts with "- ")
             OcrLineBox {
                 text: "- Immediate screen capture".to_string(),
                 min_x: 14.0,
@@ -805,6 +712,85 @@ mod tests {
         assert_eq!(
             formatted,
             "Configure the --split-mode flag before running the local worker.\n\nSupported options:\n- Immediate screen capture\n- Delayed tray countdown"
+        );
+    }
+
+    #[test]
+    fn line_formatter_cjk_modes_join_japanese_lines_without_ascii_spaces() {
+        let jp_lines = vec![
+            OcrLineBox {
+                text: "画面内のテキストを".to_string(),
+                min_x: 10.0,
+                max_x: 300.0,
+                min_y: 10.0,
+                max_y: 28.0,
+            },
+            OcrLineBox {
+                text: "自動で認識します。".to_string(),
+                min_x: 10.0,
+                max_x: 190.0,
+                min_y: 32.0,
+                max_y: 50.0,
+            },
+            // Short terminal line above + v_gap = 8.0 (> 18.0 * 0.35) triggers `。` terminal paragraph split
+            OcrLineBox {
+                text: "次の段落も空白なしで".to_string(),
+                min_x: 10.0,
+                max_x: 305.0,
+                min_y: 58.0,
+                max_y: 76.0,
+            },
+            OcrLineBox {
+                text: "自然に連結されます！".to_string(),
+                min_x: 10.0,
+                max_x: 295.0,
+                min_y: 80.0,
+                max_y: 98.0,
+            },
+        ];
+
+        let cjk_joined = format_ocr_lines_with_mode(&jp_lines, LineJoinMode::CjkNoSpace);
+        assert_eq!(
+            cjk_joined,
+            "画面内のテキストを自動で認識します。\n\n次の段落も空白なしで自然に連結されます！"
+        );
+
+        // AutoCjk: omits space between CJK/Kana/fullwidth boundaries while inserting `' '` between English words
+        let mixed_lines = vec![
+            OcrLineBox {
+                text: "日本語の文章は".to_string(),
+                min_x: 10.0,
+                max_x: 300.0,
+                min_y: 10.0,
+                max_y: 28.0,
+            },
+            OcrLineBox {
+                text: "空白なしで結合。".to_string(),
+                min_x: 10.0,
+                max_x: 300.0,
+                min_y: 32.0,
+                max_y: 50.0,
+            },
+            OcrLineBox {
+                text: "English lines still".to_string(),
+                min_x: 10.0,
+                max_x: 300.0,
+                min_y: 70.0,
+                max_y: 88.0,
+            },
+            OcrLineBox {
+                text: "keep spaces cleanly.".to_string(),
+                min_x: 10.0,
+                max_x: 290.0,
+                min_y: 92.0,
+                max_y: 110.0,
+            },
+        ];
+
+        let auto_joined = format_ocr_lines_with_mode(&mixed_lines, LineJoinMode::AutoCjk);
+        assert_eq!(
+            auto_joined,
+            "日本語の文章は空白なしで結合。\n\nEnglish lines still keep spaces cleanly."
         );
     }
 
@@ -839,7 +825,7 @@ mod tests {
             }
         );
 
-        // 3. Both `.onnx` files present and meeting minimum byte thresholds -> Ready
+        // 3. Both `.onnx` files present and meeting minimum byte thresholds -> auto-migrated & Ready
         write_sized_dummy_file(
             &expected_models_dir.join(DETECTION_MODEL_FILENAME),
             MIN_DETECTION_MODEL_BYTES + 100,
@@ -847,9 +833,15 @@ mod tests {
         assert_eq!(
             inspect_ocr_models(Some(&portable_root.0)),
             OcrModelAvailability::Ready {
-                dir: expected_models_dir,
+                dir: expected_models_dir.clone(),
                 total_bytes: MIN_DETECTION_MODEL_BYTES + MIN_RECOGNITION_MODEL_BYTES + 300,
             }
+        );
+        assert!(
+            expected_models_dir
+                .join(DEFAULT_OCR_MODEL_ID)
+                .join("model_config.json")
+                .is_file()
         );
     }
 

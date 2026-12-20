@@ -1,0 +1,810 @@
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::write_json_atomic;
+
+pub const DEFAULT_OCR_MODEL_ID: &str = "en-ocrs";
+pub const MANIFEST_CACHE_FILENAME: &str = "models_manifest_cache.json";
+pub const APP_VERSION_STR: &str = env!("CARGO_PKG_VERSION");
+
+pub const EN_OCRS_DETECTION_FILENAME: &str = "text-detection.onnx";
+pub const EN_OCRS_RECOGNITION_FILENAME: &str = "text-recognition.onnx";
+pub const EN_OCRS_DETECTION_URL: &str =
+    "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx";
+pub const EN_OCRS_RECOGNITION_URL: &str =
+    "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx";
+pub const MIN_DETECTION_MODEL_BYTES: u64 = 1_000_000;
+pub const MIN_RECOGNITION_MODEL_BYTES: u64 = 5_000_000;
+
+const MAX_MANIFEST_RESPONSE_BYTES: u64 = 1_048_576;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SemVer(pub u32, pub u32, pub u32);
+
+impl SemVer {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        let body = trimmed
+            .strip_prefix('v')
+            .or_else(|| trimmed.strip_prefix('V'))
+            .unwrap_or(trimmed);
+        let mut parts = body.split('.');
+        let major_s = parts
+            .next()
+            .ok_or_else(|| format!("不正なバージョン形式です: {raw}"))?;
+        let minor_s = parts
+            .next()
+            .ok_or_else(|| format!("不正なバージョン形式です: {raw}"))?;
+        let patch_s = parts
+            .next()
+            .ok_or_else(|| format!("不正なバージョン形式です: {raw}"))?;
+        if parts.next().is_some()
+            || major_s.is_empty()
+            || minor_s.is_empty()
+            || patch_s.is_empty()
+            || !major_s.bytes().all(|b| b.is_ascii_digit())
+            || !minor_s.bytes().all(|b| b.is_ascii_digit())
+            || !patch_s.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(format!("不正なセマンティックバージョンです: {raw}"));
+        }
+        let major = major_s
+            .parse::<u32>()
+            .map_err(|_| format!("メジャーバージョンが範囲外です: {raw}"))?;
+        let minor = minor_s
+            .parse::<u32>()
+            .map_err(|_| format!("マイナーバージョンが範囲外です: {raw}"))?;
+        let patch = patch_s
+            .parse::<u32>()
+            .map_err(|_| format!("パッチバージョンが範囲外です: {raw}"))?;
+        Ok(Self(major, minor, patch))
+    }
+}
+
+const fn parse_const_app_semver(s: &str) -> SemVer {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut nums = [0u32; 3];
+    let mut part = 0usize;
+    while i < bytes.len() && part < 3 {
+        let b = bytes[i];
+        if b == b'.' {
+            part += 1;
+        } else if b >= b'0' && b <= b'9' {
+            nums[part] = nums[part] * 10 + (b - b'0') as u32;
+        }
+        i += 1;
+    }
+    SemVer(nums[0], nums[1], nums[2])
+}
+
+pub const APP_SEMVER: SemVer = parse_const_app_semver(APP_VERSION_STR);
+
+pub fn is_compatible_with_app(min_app_version: &str) -> bool {
+    SemVer::parse(min_app_version).is_ok_and(|min_v| min_v <= APP_SEMVER)
+}
+
+pub fn is_newer_version(candidate: &str, installed: &str) -> bool {
+    matches!(
+        (SemVer::parse(candidate), SemVer::parse(installed)),
+        (Ok(cand), Ok(inst)) if cand > inst
+    )
+}
+
+/// Validates that `model_id` strictly matches `^[A-Za-z0-9_-]+$` (zero path separators or `..`).
+pub fn is_safe_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Validates that local manifest `filename` is a safe single basename in `[A-Za-z0-9._-]+` without `..`.
+pub fn is_safe_local_filename(filename: &str) -> bool {
+    !filename.is_empty()
+        && filename.len() <= 128
+        && filename != "."
+        && filename != ".."
+        && !filename.starts_with('.')
+        && !filename.contains("..")
+        && filename
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
+/// Normalizes an optional 64-character hex SHA-256 string (empty string -> `None`, valid -> lowercase).
+pub fn normalize_optional_sha256(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(Some(trimmed.to_ascii_lowercase()))
+    } else {
+        Err(format!("不正なSHA-256ハッシュ文字列です: {trimmed}"))
+    }
+}
+
+pub fn is_loopback_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if let Some(rest) = trimmed.strip_prefix("http://127.0.0.1") {
+        rest.starts_with(':') || rest.starts_with('/')
+    } else if let Some(rest) = trimmed.strip_prefix("http://localhost") {
+        rest.starts_with(':') || rest.starts_with('/')
+    } else {
+        false
+    }
+}
+
+pub fn is_allowed_http_source_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        !rest.is_empty()
+    } else {
+        is_loopback_http_url(trimmed)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OcrEngineType {
+    #[default]
+    Ocrs,
+    PaddleCtc,
+    MangaOcr,
+    #[serde(other)]
+    Unsupported,
+}
+
+impl OcrEngineType {
+    pub fn is_supported_in_current_build(self) -> bool {
+        matches!(self, Self::Ocrs)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelOrder {
+    #[default]
+    Grayscale,
+    Rgb,
+    Bgr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LineJoinMode {
+    #[default]
+    Space,
+    CjkNoSpace,
+    AutoCjk,
+}
+
+fn default_mean() -> Vec<f32> {
+    vec![0.5]
+}
+
+fn default_std() -> Vec<f32> {
+    vec![1.0]
+}
+
+fn default_border_pad_px() -> u32 {
+    16
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PreprocessConfig {
+    pub channel_order: ChannelOrder,
+    pub target_height: Option<u32>,
+    pub target_width: Option<u32>,
+    #[serde(default = "default_mean")]
+    pub mean: Vec<f32>,
+    #[serde(default = "default_std")]
+    pub std: Vec<f32>,
+    #[serde(default = "default_border_pad_px")]
+    pub border_pad_px: u32,
+}
+
+impl Default for PreprocessConfig {
+    fn default() -> Self {
+        Self {
+            channel_order: ChannelOrder::Grayscale,
+            target_height: None,
+            target_width: None,
+            mean: default_mean(),
+            std: default_std(),
+            border_pad_px: default_border_pad_px(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct TensorIoConfig {
+    pub det_input_name: Option<String>,
+    pub det_output_name: Option<String>,
+    pub rec_input_name: Option<String>,
+    pub rec_output_name: Option<String>,
+    pub encoder_input_name: Option<String>,
+    pub decoder_input_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DecodeConfig {
+    pub ctc_blank_index: usize,
+    pub bos_token_id: Option<i64>,
+    pub eos_token_id: Option<i64>,
+    pub max_tokens: Option<usize>,
+    pub line_join_mode: LineJoinMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelFileRole {
+    #[default]
+    DetectionOnnx,
+    RecognitionOnnx,
+    EncoderOnnx,
+    DecoderOnnx,
+    AuxOnnx,
+    DictionaryTxt,
+    VocabTxt,
+    TokenizerJson,
+}
+
+impl ModelFileRole {
+    pub fn is_onnx(self) -> bool {
+        matches!(
+            self,
+            Self::DetectionOnnx
+                | Self::RecognitionOnnx
+                | Self::EncoderOnnx
+                | Self::DecoderOnnx
+                | Self::AuxOnnx
+        )
+    }
+
+    pub fn is_text_asset(self) -> bool {
+        matches!(
+            self,
+            Self::DictionaryTxt | Self::VocabTxt | Self::TokenizerJson
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ModelFileSpec {
+    pub role: ModelFileRole,
+    pub filename: String,
+    pub url: String,
+    pub min_bytes: u64,
+    pub approx_bytes: u64,
+    pub sha256: Option<String>,
+}
+
+fn default_version_str() -> String {
+    "1.0.0".to_string()
+}
+
+fn default_min_app_version_str() -> String {
+    "0.1.0".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OcrModelCatalogEntry {
+    pub id: String,
+    pub display_name: String,
+    pub short_label: String,
+    pub description: String,
+    #[serde(default = "default_version_str")]
+    pub version: String,
+    #[serde(default = "default_min_app_version_str")]
+    pub min_app_version: String,
+    pub engine_type: OcrEngineType,
+    pub preprocess: PreprocessConfig,
+    pub tensors: TensorIoConfig,
+    pub decode: DecodeConfig,
+    pub files: Vec<ModelFileSpec>,
+}
+
+impl Default for OcrModelCatalogEntry {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            display_name: String::new(),
+            short_label: String::new(),
+            description: String::new(),
+            version: default_version_str(),
+            min_app_version: default_min_app_version_str(),
+            engine_type: OcrEngineType::Ocrs,
+            preprocess: PreprocessConfig::default(),
+            tensors: TensorIoConfig::default(),
+            decode: DecodeConfig::default(),
+            files: Vec::new(),
+        }
+    }
+}
+
+impl OcrModelCatalogEntry {
+    pub fn is_supported_and_compatible(&self) -> bool {
+        self.engine_type.is_supported_in_current_build()
+            && is_compatible_with_app(&self.min_app_version)
+    }
+
+    pub fn total_approx_bytes(&self) -> u64 {
+        self.files
+            .iter()
+            .map(|f| f.approx_bytes.max(f.min_bytes))
+            .sum()
+    }
+
+    pub fn validate_and_normalize(&mut self) -> Result<(), String> {
+        self.id = self.id.trim().to_string();
+        if !is_safe_model_id(&self.id) {
+            return Err(format!("不正なモデルIDです: {}", self.id));
+        }
+
+        self.version = self.version.trim().to_string();
+        SemVer::parse(&self.version)?;
+
+        self.min_app_version = self.min_app_version.trim().to_string();
+        SemVer::parse(&self.min_app_version)?;
+
+        self.display_name = self.display_name.trim().to_string();
+        if self.display_name.is_empty() {
+            self.display_name = self.id.clone();
+        }
+        self.short_label = self.short_label.trim().to_string();
+        if self.short_label.is_empty() {
+            self.short_label = self.display_name.chars().take(10).collect();
+        }
+
+        if self.files.is_empty() {
+            return Err(format!("モデル {} のファイル定義が空です。", self.id));
+        }
+
+        for i in 0..self.files.len() {
+            let fname = self.files[i].filename.trim().to_string();
+            if !is_safe_local_filename(&fname) {
+                return Err(format!(
+                    "モデル {} に不正なファイル名が含まれています: {}",
+                    self.id, fname
+                ));
+            }
+            if self.files[..i].iter().any(|prev| prev.filename == fname) {
+                return Err(format!(
+                    "モデル {} に重複するファイル名が含まれています: {}",
+                    self.id, fname
+                ));
+            }
+            self.files[i].filename = fname;
+            self.files[i].url = self.files[i].url.trim().to_string();
+            self.files[i].sha256 =
+                normalize_optional_sha256(self.files[i].sha256.as_deref())?;
+        }
+
+        Ok(())
+    }
+}
+
+fn default_schema_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelsManifest {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub models: Vec<OcrModelCatalogEntry>,
+}
+
+impl Default for ModelsManifest {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            models: Vec::new(),
+        }
+    }
+}
+
+pub fn builtin_en_ocrs_entry() -> OcrModelCatalogEntry {
+    OcrModelCatalogEntry {
+        id: DEFAULT_OCR_MODEL_ID.to_string(),
+        display_name: "英語OCR (高耐性・複雑背景)".to_string(),
+        short_label: "英語(高耐性)".to_string(),
+        description: "背景ノイズやゲームUIに強い英語・ラテン文字向け標準モデル".to_string(),
+        version: "1.0.0".to_string(),
+        min_app_version: "0.1.0".to_string(),
+        engine_type: OcrEngineType::Ocrs,
+        preprocess: PreprocessConfig {
+            channel_order: ChannelOrder::Grayscale,
+            target_height: None,
+            target_width: None,
+            mean: vec![0.5],
+            std: vec![1.0],
+            border_pad_px: 16,
+        },
+        tensors: TensorIoConfig::default(),
+        decode: DecodeConfig {
+            line_join_mode: LineJoinMode::Space,
+            ..DecodeConfig::default()
+        },
+        files: vec![
+            ModelFileSpec {
+                role: ModelFileRole::DetectionOnnx,
+                filename: EN_OCRS_DETECTION_FILENAME.to_string(),
+                url: EN_OCRS_DETECTION_URL.to_string(),
+                min_bytes: MIN_DETECTION_MODEL_BYTES,
+                approx_bytes: 2_520_000,
+                sha256: None,
+            },
+            ModelFileSpec {
+                role: ModelFileRole::RecognitionOnnx,
+                filename: EN_OCRS_RECOGNITION_FILENAME.to_string(),
+                url: EN_OCRS_RECOGNITION_URL.to_string(),
+                min_bytes: MIN_RECOGNITION_MODEL_BYTES,
+                approx_bytes: 9_720_000,
+                sha256: None,
+            },
+        ],
+    }
+}
+
+pub fn builtin_models_manifest() -> ModelsManifest {
+    ModelsManifest {
+        schema_version: 1,
+        models: vec![builtin_en_ocrs_entry()],
+    }
+}
+
+/// Merges a cached/fetched remote `ModelsManifest` onto `base`, skipping any invalid/unsafe remote entry.
+pub fn merge_manifests(mut base: ModelsManifest, remote: ModelsManifest) -> ModelsManifest {
+    for mut remote_entry in remote.models {
+        if remote_entry.validate_and_normalize().is_err() {
+            continue;
+        }
+        if !remote_entry
+            .files
+            .iter()
+            .all(|f| is_allowed_http_source_url(&f.url))
+        {
+            continue;
+        }
+
+        if let Some(existing) = base.models.iter_mut().find(|m| m.id == remote_entry.id) {
+            let should_replace = match (
+                SemVer::parse(&remote_entry.version),
+                SemVer::parse(&existing.version),
+            ) {
+                (Ok(rem_v), Ok(cur_v)) => rem_v >= cur_v,
+                _ => false,
+            };
+            if should_replace {
+                *existing = remote_entry;
+            }
+        } else {
+            base.models.push(remote_entry);
+        }
+    }
+    base
+}
+
+/// Loads `builtin_models_manifest()`, merges `<models_dir>\models_manifest_cache.json` if valid,
+/// and appends any locally installed custom/offline model folders not present in the catalog.
+pub fn load_effective_manifest(models_dir: &Path) -> ModelsManifest {
+    crate::ocr::storage::migrate_legacy_flat_ocrs_models(models_dir);
+
+    let mut manifest = builtin_models_manifest();
+
+    let cache_path = models_dir.join(MANIFEST_CACHE_FILENAME);
+    if let Ok(raw) = fs::read_to_string(&cache_path)
+        && let Ok(cached) = serde_json::from_str::<ModelsManifest>(&raw)
+    {
+        manifest = merge_manifests(manifest, cached);
+    }
+
+    for installed_cfg in crate::ocr::storage::scan_valid_installed_configs_on_disk(models_dir) {
+        if !manifest.models.iter().any(|m| m.id == installed_cfg.id) {
+            manifest.models.push(installed_cfg.to_offline_catalog_entry());
+        }
+    }
+
+    manifest
+}
+
+pub fn fetch_and_cache_remote_manifest(
+    manifest_url: &str,
+    models_dir: &Path,
+) -> Result<ModelsManifest, String> {
+    let trimmed_url = manifest_url.trim();
+    if !is_allowed_http_source_url(trimmed_url) {
+        return Err(
+            "カタログURLは https:// (またはローカル検証用 http://127.0.0.1) で始まる必要があります。"
+                .to_string(),
+        );
+    }
+
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20));
+    if is_loopback_http_url(trimmed_url) {
+        builder = builder.no_proxy();
+    }
+    let client = builder
+        .build()
+        .map_err(|e| format!("HTTPクライアントの初期化に失敗しました: {e}"))?;
+
+    let resp = client
+        .get(trimmed_url)
+        .send()
+        .map_err(|e| format!("OCRカタログの取得通信に失敗しました: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("OCRカタログの取得に失敗しました (HTTP {status})"));
+    }
+
+    let mut limited = resp.take(MAX_MANIFEST_RESPONSE_BYTES + 1);
+    let mut bytes = Vec::new();
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("OCRカタログの受信中にエラーが発生しました: {e}"))?;
+    if bytes.len() as u64 > MAX_MANIFEST_RESPONSE_BYTES {
+        return Err("OCRカタログJSONのサイズが上限 (1 MB) を超えています。".to_string());
+    }
+
+    let mut parsed: ModelsManifest = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("OCRカタログJSONの解析に失敗しました: {e}"))?;
+    if parsed.models.is_empty() {
+        return Err("OCRカタログ内にモデル定義が含まれていません。".to_string());
+    }
+
+    for entry in &mut parsed.models {
+        entry.validate_and_normalize()?;
+        for file_spec in &entry.files {
+            if !is_allowed_http_source_url(&file_spec.url) {
+                return Err(format!(
+                    "モデル {} のファイル {} に許可されていないURLスキームが指定されています。",
+                    entry.id, file_spec.filename
+                ));
+            }
+        }
+    }
+
+    let pretty = serde_json::to_string_pretty(&parsed)
+        .map_err(|e| format!("OCRカタログキャッシュのシリアライズに失敗しました: {e}"))?;
+    write_json_atomic(&models_dir.join(MANIFEST_CACHE_FILENAME), pretty.as_bytes())?;
+
+    Ok(load_effective_manifest(models_dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static MANIFEST_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempManifestDir(std::path::PathBuf);
+
+    impl TempManifestDir {
+        fn new(label: &str) -> Self {
+            let id = MANIFEST_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "azure_translator_tool_manifest_test_{}_{}_{}",
+                std::process::id(),
+                label,
+                id
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempManifestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn manifest_semver_comparison_and_remote_cache_merge_rules() {
+        assert_eq!(SemVer::parse(APP_VERSION_STR).unwrap(), APP_SEMVER);
+        assert_eq!(APP_SEMVER, SemVer(0, 1, 0));
+
+        // 1. min_app_version compatibility & update detection
+        assert!(is_compatible_with_app("0.1.0"));
+        assert!(is_compatible_with_app("v0.0.9"));
+        assert!(
+            !is_compatible_with_app("0.2.0"),
+            "min_app_version 0.2.0 must be blocked on 0.1.0 app build"
+        );
+        assert!(is_newer_version("1.1.0", "1.0.0"));
+        assert!(is_newer_version("2.0.0", "1.9.9"));
+        assert!(!is_newer_version("1.0.0", "1.0.0"));
+        assert!(!is_newer_version("0.9.5", "1.0.0"));
+
+        // 2. Path traversal rejection on model_id and local filename
+        assert!(is_safe_model_id("en-ocrs"));
+        assert!(is_safe_model_id("ja_paddle_v4"));
+        assert!(!is_safe_model_id("../evil"));
+        assert!(!is_safe_model_id("a/b"));
+        assert!(!is_safe_model_id("a\\b"));
+        assert!(!is_safe_model_id("C:evil"));
+
+        assert!(is_safe_local_filename("text-detection.onnx"));
+        assert!(is_safe_local_filename("ppocr_keys_v1.txt"));
+        assert!(!is_safe_local_filename("../evil.onnx"));
+        assert!(!is_safe_local_filename("sub/file.onnx"));
+        assert!(!is_safe_local_filename("sub\\file.onnx"));
+        assert!(!is_safe_local_filename(".hidden"));
+
+        // 3. Unsupported engine_type ("paddle_ctc", "manga_ocr", unknown string) safe deserialization
+        // and remote cache merge + traversal rejection
+        let remote_json = r#"{
+            "schema_version": 1,
+            "models": [
+                {
+                    "id": "en-ocrs",
+                    "display_name": "英語OCR (高耐性・複雑背景)",
+                    "short_label": "英語(高耐性)",
+                    "description": "Updated v1.1.0 with SHA-256",
+                    "version": "1.1.0",
+                    "min_app_version": "0.1.0",
+                    "engine_type": "ocrs",
+                    "files": [
+                        {
+                            "role": "detection_onnx",
+                            "filename": "text-detection.onnx",
+                            "url": "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx",
+                            "min_bytes": 1000000,
+                            "approx_bytes": 2520000,
+                            "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+                        },
+                        {
+                            "role": "recognition_onnx",
+                            "filename": "text-recognition.onnx",
+                            "url": "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx",
+                            "min_bytes": 5000000,
+                            "approx_bytes": 9720000,
+                            "sha256": ""
+                        }
+                    ]
+                },
+                {
+                    "id": "ja-paddle-v4",
+                    "display_name": "日本語・英語 (標準印刷)",
+                    "short_label": "日英(標準)",
+                    "version": "1.0.0",
+                    "min_app_version": "0.2.0",
+                    "engine_type": "paddle_ctc",
+                    "decode": { "line_join_mode": "cjk_no_space" },
+                    "files": [
+                        {
+                            "role": "recognition_onnx",
+                            "filename": "rec.onnx",
+                            "url": "https://example.com/rec.onnx",
+                            "min_bytes": 1024,
+                            "approx_bytes": 2048
+                        }
+                    ]
+                },
+                {
+                    "id": "ja-manga-ocr",
+                    "display_name": "日本語マンガ・縦書き",
+                    "short_label": "日本語(縦書)",
+                    "version": "1.0.0",
+                    "min_app_version": "0.2.0",
+                    "engine_type": "manga_ocr",
+                    "files": [
+                        {
+                            "role": "encoder_onnx",
+                            "filename": "encoder.onnx",
+                            "url": "https://example.com/encoder.onnx",
+                            "min_bytes": 1024,
+                            "approx_bytes": 2048
+                        }
+                    ]
+                },
+                {
+                    "id": "future-quantum-ocr",
+                    "display_name": "未知の将来エンジン",
+                    "short_label": "将来OCR",
+                    "version": "1.0.0",
+                    "min_app_version": "0.3.0",
+                    "engine_type": "quantum_v99",
+                    "files": [
+                        {
+                            "role": "aux_onnx",
+                            "filename": "q.onnx",
+                            "url": "https://example.com/q.onnx",
+                            "min_bytes": 1024,
+                            "approx_bytes": 2048
+                        }
+                    ]
+                },
+                {
+                    "id": "../evil",
+                    "display_name": "Traversal Attack",
+                    "version": "1.0.0",
+                    "min_app_version": "0.1.0",
+                    "engine_type": "ocrs",
+                    "files": [
+                        {
+                            "role": "detection_onnx",
+                            "filename": "ok.onnx",
+                            "url": "https://example.com/ok.onnx",
+                            "min_bytes": 10,
+                            "approx_bytes": 10
+                        }
+                    ]
+                },
+                {
+                    "id": "evil-filename",
+                    "display_name": "Filename Traversal Attack",
+                    "version": "1.0.0",
+                    "min_app_version": "0.1.0",
+                    "engine_type": "ocrs",
+                    "files": [
+                        {
+                            "role": "detection_onnx",
+                            "filename": "../evil.onnx",
+                            "url": "https://example.com/ok.onnx",
+                            "min_bytes": 10,
+                            "approx_bytes": 10
+                        }
+                    ]
+                }
+            ]
+        }"#;
+
+        let tmp = TempManifestDir::new("merge");
+        fs::write(tmp.0.join(MANIFEST_CACHE_FILENAME), remote_json).unwrap();
+
+        let effective = load_effective_manifest(&tmp.0);
+        let ids: Vec<&str> = effective.models.iter().map(|m| m.id.as_str()).collect();
+        // Traversal entries ("../evil", "evil-filename") are rejected; 4 valid entries remain.
+        assert_eq!(
+            ids,
+            vec!["en-ocrs", "ja-paddle-v4", "ja-manga-ocr", "future-quantum-ocr"]
+        );
+
+        let en = &effective.models[0];
+        assert!(is_newer_version(&en.version, "1.0.0"));
+        assert_eq!(en.version, "1.1.0");
+        assert!(en.engine_type.is_supported_in_current_build());
+        assert!(en.is_supported_and_compatible());
+        assert_eq!(
+            en.files[0].sha256.as_deref(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        );
+        assert_eq!(en.files[1].sha256, None);
+
+        let paddle = &effective.models[1];
+        assert_eq!(paddle.engine_type, OcrEngineType::PaddleCtc);
+        assert!(!paddle.engine_type.is_supported_in_current_build());
+        assert!(!paddle.is_supported_and_compatible());
+        assert_eq!(paddle.decode.line_join_mode, LineJoinMode::CjkNoSpace);
+
+        let manga = &effective.models[2];
+        assert_eq!(manga.engine_type, OcrEngineType::MangaOcr);
+        assert!(!manga.engine_type.is_supported_in_current_build());
+
+        let unknown = &effective.models[3];
+        assert_eq!(unknown.engine_type, OcrEngineType::Unsupported);
+        assert!(!unknown.engine_type.is_supported_in_current_build());
+    }
+}

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -37,8 +37,10 @@ use crate::icons::{
     toggle_pill_button, toolbar_icon_button,
 };
 use crate::ocr::{
-    OcrModelAvailability, OcrWorkerCommand, OcrWorkerEvent, inspect_ocr_models,
-    open_models_directory, spawn_ocr_model_download, spawn_ocr_worker,
+    InstalledOcrModel, ModelsManifest, OcrModelCatalogEntry, OcrWorkerCommand, OcrWorkerEvent,
+    delete_installed_model_dir, is_newer_version, list_ready_installed_models,
+    load_effective_manifest, open_models_root_directory, resolve_models_dir,
+    spawn_ocr_model_download, spawn_ocr_worker, spawn_remote_manifest_check,
 };
 use crate::quota::{
     MONTHLY_F0_LIMIT_CHARS, QuotaOutcome, QuotaStore, QuotaUsage, cost_dictionary_examples,
@@ -59,6 +61,13 @@ const SETTINGS_LABEL_COL_WIDTH: f32 = 144.0;
 const SETTINGS_GRID_COL_GAP: f32 = 12.0;
 const SETTINGS_GRID_ROW_GAP: f32 = 10.0;
 const SETTINGS_API_TOGGLE_BTN_WIDTH: f32 = 54.0;
+const INPUT_HEADER_OCR_COMBO_WIDTH: f32 = 88.0;
+
+const CJK_FALLBACK_FONT_GROUPS: &[(&str, &[&str])] = &[
+    ("fallback_zh_cn", &["msyh.ttc", "simsun.ttc"]),
+    ("fallback_zh_tw", &["msjh.ttc", "mingliu.ttc"]),
+    ("fallback_ko_kr", &["malgun.ttf"]),
+];
 
 pub fn reading_palette(dark_mode: bool) -> (Color32, Color32, Color32) {
     if dark_mode {
@@ -981,6 +990,67 @@ impl Default for TestResultPaneMetrics {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct TestInputPaneMetrics {
+    input_label_rect: Rect,
+    char_count_rect: Rect,
+    ocr_only_pill_rect: Rect,
+    play_btn_rect: Rect,
+    enter_toggle_rect: Rect,
+    ocr_model_combo_rect: Rect,
+    ocr_viewfinder_rect: Rect,
+    trash_clear_rect: Rect,
+}
+
+#[cfg(test)]
+impl Default for TestInputPaneMetrics {
+    fn default() -> Self {
+        Self {
+            input_label_rect: Rect::NOTHING,
+            char_count_rect: Rect::NOTHING,
+            ocr_only_pill_rect: Rect::NOTHING,
+            play_btn_rect: Rect::NOTHING,
+            enter_toggle_rect: Rect::NOTHING,
+            ocr_model_combo_rect: Rect::NOTHING,
+            ocr_viewfinder_rect: Rect::NOTHING,
+            trash_clear_rect: Rect::NOTHING,
+        }
+    }
+}
+
+struct ActiveOcrDownloadState {
+    model_id: String,
+    display_name: String,
+    file_index: usize,
+    file_count: usize,
+    filename: String,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+impl ActiveOcrDownloadState {
+    fn progress_bar_and_label(&self) -> (f32, String) {
+        let dl_mb = self.downloaded_bytes as f64 / (1024.0 * 1024.0);
+        let idx = self.file_index.max(1);
+        let count = self.file_count.max(1);
+        if let Some(total) = self.total_bytes.filter(|&t| t > 0) {
+            let tot_mb = total as f64 / (1024.0 * 1024.0);
+            let frac = (self.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0);
+            let pct = (frac * 100.0).round() as u32;
+            (
+                frac,
+                format!("{idx}/{count}: {dl_mb:.1} / {tot_mb:.1} MB ({pct}%)"),
+            )
+        } else if self.filename.is_empty() {
+            (0.0, "ダウンロードを準備中...".to_string())
+        } else {
+            (0.0, format!("{idx}/{count}: {dl_mb:.1} MB"))
+        }
+    }
+}
+
 pub struct TranslatorApp {
     config: AppConfig,
     config_store: Option<ConfigStore>,
@@ -989,6 +1059,7 @@ pub struct TranslatorApp {
     cred_store: Arc<dyn CredentialStore>,
 
     loaded_system_fonts: HashMap<String, Arc<FontData>>,
+    loaded_cjk_fallback_fonts: Vec<(String, Arc<FontData>)>,
     applied_font_key: Option<(String, bool)>,
     applied_theme_key: Option<(bool, i32)>,
 
@@ -1043,8 +1114,13 @@ pub struct TranslatorApp {
     ocr_evt_tx: Sender<OcrWorkerEvent>,
     ocr_rx: Receiver<OcrWorkerEvent>,
     ocr_in_flight: bool,
-    ocr_model_status: OcrModelAvailability,
-    model_download_progress: Option<String>,
+    ocr_models_dir: PathBuf,
+    ocr_manifest: ModelsManifest,
+    installed_ocr_models: Vec<InstalledOcrModel>,
+    active_ocr_model_id_shared: Arc<Mutex<String>>,
+    ocr_manifest_url_draft: String,
+    ocr_manifest_fetch_in_flight: bool,
+    active_ocr_download: Option<ActiveOcrDownloadState>,
     ctrl_v_down_latched: bool,
 }
 
@@ -1059,12 +1135,19 @@ impl TranslatorApp {
         tray_handle: Option<TrayHandle>,
     ) -> Self {
         let loaded_system_fonts = load_windows_candidate_fonts();
+        let loaded_cjk_fallback_fonts = load_windows_cjk_fallback_fonts();
         let window_hidden = Arc::new(AtomicBool::new(false));
         let (worker_tx, worker_rx) = spawn_azure_worker(Arc::clone(&window_hidden));
         let (ocr_tx, ocr_evt_tx, ocr_rx) = spawn_ocr_worker(Arc::clone(&window_hidden));
 
+        let sanitized_config = config.sanitized();
         let app_dir_override = config_store.as_ref().map(|s| s.dir().to_path_buf());
-        let ocr_model_status = inspect_ocr_models(app_dir_override.as_deref());
+        let ocr_models_dir = resolve_models_dir(app_dir_override.as_deref())
+            .unwrap_or_else(|_| PathBuf::from("models"));
+        let ocr_manifest = load_effective_manifest(&ocr_models_dir);
+        let installed_ocr_models = list_ready_installed_models(&ocr_models_dir, &ocr_manifest);
+        let active_ocr_model_id_shared =
+            Arc::new(Mutex::new(sanitized_config.active_ocr_model_id.clone()));
 
         let (capture_tx, capture_rx) = mpsc::channel();
         let capture_ctrl = tray_handle.as_ref().map(|tray| {
@@ -1074,6 +1157,7 @@ impl TranslatorApp {
                 Arc::clone(&window_hidden),
                 tray.exit_requested_arc(),
                 app_dir_override.clone(),
+                Arc::clone(&active_ocr_model_id_shared),
                 ctx.clone(),
                 capture_tx,
             );
@@ -1083,10 +1167,10 @@ impl TranslatorApp {
 
         let has_saved_api_key = cred_store.get_api_key().ok().flatten().is_some();
 
-        let sanitized_config = config.sanitized();
         let initial_direction = sanitized_config.language_direction;
         let endpoint_draft = sanitized_config.azure_endpoint.clone();
         let region_draft = sanitized_config.azure_region.clone();
+        let ocr_manifest_url_draft = sanitized_config.ocr_manifest_url.clone();
         let initial_used = quota_store
             .as_ref()
             .map(|q| q.usage().used_chars)
@@ -1119,6 +1203,7 @@ impl TranslatorApp {
             fallback_quota: QuotaUsage::default(),
             cred_store,
             loaded_system_fonts,
+            loaded_cjk_fallback_fonts,
             applied_font_key: None,
             applied_theme_key: None,
             direction: initial_direction,
@@ -1166,11 +1251,17 @@ impl TranslatorApp {
             ocr_evt_tx,
             ocr_rx,
             ocr_in_flight: false,
-            ocr_model_status,
-            model_download_progress: None,
+            ocr_models_dir,
+            ocr_manifest,
+            installed_ocr_models,
+            active_ocr_model_id_shared,
+            ocr_manifest_url_draft,
+            ocr_manifest_fetch_in_flight: false,
+            active_ocr_download: None,
             ctrl_v_down_latched: false,
         };
 
+        app.refresh_ocr_model_status();
         app.refresh_fallback_hotkey_statuses();
         app.sync_tray_state();
         app.sync_fonts_and_visuals(ctx);
@@ -1432,8 +1523,20 @@ impl TranslatorApp {
     }
 
     fn sync_tray_state(&self) {
+        {
+            let mut active_guard = self
+                .active_ocr_model_id_shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *active_guard = self.config.active_ocr_model_id.clone();
+        }
         if let Some(tray) = &self.tray_handle {
-            tray.sync_config(&self.config);
+            let installed_pairs: Vec<(String, String)> = self
+                .installed_ocr_models
+                .iter()
+                .map(|m| (m.config.id.clone(), m.config.display_name.clone()))
+                .collect();
+            tray.sync_state(&self.config, installed_pairs);
         }
     }
 
@@ -1516,6 +1619,10 @@ impl TranslatorApp {
                     };
                     ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
                 }
+                TrayEvent::SelectOcrModel(selected_id) => {
+                    self.reload_installed_ocr_models_from_disk();
+                    let _ = self.select_active_ocr_model(&selected_id);
+                }
                 TrayEvent::HotkeyStatusUpdated {
                     toggle_status,
                     ocr_status,
@@ -1583,34 +1690,184 @@ impl TranslatorApp {
         self.config_store.as_ref().map(|s| s.dir().to_path_buf())
     }
 
-    fn refresh_ocr_model_status(&mut self) {
+    fn reload_installed_ocr_models_from_disk(&mut self) {
         let dir_override = self.app_dir_override();
-        self.ocr_model_status = inspect_ocr_models(dir_override.as_deref());
+        let models_dir = resolve_models_dir(dir_override.as_deref())
+            .unwrap_or_else(|_| PathBuf::from("models"));
+        let manifest = load_effective_manifest(&models_dir);
+        let installed = list_ready_installed_models(&models_dir, &manifest);
+        self.ocr_models_dir = models_dir;
+        self.ocr_manifest = manifest;
+        self.installed_ocr_models = installed;
+    }
+
+    fn refresh_ocr_model_status(&mut self) {
+        self.reload_installed_ocr_models_from_disk();
+
+        let active_is_ready = self
+            .installed_ocr_models
+            .iter()
+            .any(|m| m.config.id == self.config.active_ocr_model_id);
+
+        if !active_is_ready
+            && let Some(first_installed) = self.installed_ocr_models.first()
+        {
+            self.config.active_ocr_model_id = first_installed.config.id.clone();
+            if let Some(store) = &self.config_store {
+                let _ = store.save(&self.config);
+            }
+        }
+
+        self.sync_tray_state();
+    }
+
+    pub(crate) fn active_installed_ocr_model(&self) -> Option<&InstalledOcrModel> {
+        self.installed_ocr_models
+            .iter()
+            .find(|m| m.config.id == self.config.active_ocr_model_id)
+    }
+
+    pub(crate) fn select_active_ocr_model(&mut self, model_id: &str) -> bool {
+        let Some(display_name) = self
+            .installed_ocr_models
+            .iter()
+            .find(|m| m.config.id == model_id)
+            .map(|m| m.config.display_name.clone())
+        else {
+            return false;
+        };
+
+        if self.config.active_ocr_model_id != model_id {
+            let prev_id = self.config.active_ocr_model_id.clone();
+            self.config.active_ocr_model_id = model_id.to_string();
+            let _ = self.ocr_tx.send(OcrWorkerCommand::InvalidateModel {
+                model_id: Some(prev_id),
+            });
+            self.save_config();
+        } else {
+            self.sync_tray_state();
+        }
+
+        self.set_status(format!("OCRモデルを「{display_name}」に切り替えました。"), false);
+        true
     }
 
     fn prompt_missing_ocr_models(&mut self) {
         self.show_settings_modal = true;
         self.set_status(
-            "英語OCRモデル (.onnx) が未配置です。設定画面の「モデルを自動ダウンロード」から取得してください。",
+            "OCRモデルが未導入です。設定画面の「OCRモデル」からダウンロードしてください。",
             true,
         );
     }
 
-    fn start_ocr_model_download(&mut self, ctx: &egui::Context) {
-        if self.model_download_progress.is_some() {
+    fn start_ocr_model_download(&mut self, ctx: &egui::Context, entry: OcrModelCatalogEntry) {
+        if self.active_ocr_download.is_some() {
             return;
         }
-        let dir_override = self.app_dir_override();
-        self.model_download_progress = Some("ダウンロードを準備中...".to_string());
+        if !entry.is_supported_and_compatible() {
+            self.set_status(
+                format!("「{}」は現在のアプリバージョンでは非対応です。", entry.display_name),
+                true,
+            );
+            return;
+        }
+
+        // Release any resident session for this model before updating its files.
+        let _ = self.ocr_tx.send(OcrWorkerCommand::InvalidateModel {
+            model_id: Some(entry.id.clone()),
+        });
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let file_count = entry.files.len().max(1);
+        let display_name = entry.display_name.clone();
+        self.active_ocr_download = Some(ActiveOcrDownloadState {
+            model_id: entry.id.clone(),
+            display_name: display_name.clone(),
+            file_index: 1,
+            file_count,
+            filename: String::new(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            cancel_flag: Arc::clone(&cancel_flag),
+        });
         self.set_status(
-            "英語OCRモデル (.onnx) の自動ダウンロードを開始しました...",
+            format!("OCRモデル「{display_name}」のダウンロードを開始しました..."),
             false,
         );
+
         spawn_ocr_model_download(
-            dir_override,
-            self.ocr_evt_tx.clone(),
-            ctx.clone(),
+            entry,
+            self.ocr_models_dir.clone(),
+            cancel_flag,
             Arc::clone(&self.window_hidden),
+            ctx.clone(),
+            self.ocr_evt_tx.clone(),
+        );
+    }
+
+    fn cancel_active_ocr_model_download(&mut self) {
+        if let Some(dl) = &self.active_ocr_download {
+            dl.cancel_flag.store(true, Ordering::SeqCst);
+            self.set_status(
+                format!("「{}」のダウンロード中止を要求しました...", dl.display_name),
+                false,
+            );
+        }
+    }
+
+    fn delete_ocr_model_by_id(&mut self, model_id: &str) {
+        let display_name = self
+            .ocr_manifest
+            .models
+            .iter()
+            .find(|m| m.id == model_id)
+            .map(|m| m.display_name.clone())
+            .unwrap_or_else(|| model_id.to_string());
+
+        let _ = self.ocr_tx.send(OcrWorkerCommand::InvalidateModel {
+            model_id: Some(model_id.to_string()),
+        });
+
+        match delete_installed_model_dir(&self.ocr_models_dir, model_id) {
+            Ok(()) => {
+                self.refresh_ocr_model_status();
+                self.set_status(
+                    format!("OCRモデル「{display_name}」を削除しました。"),
+                    false,
+                );
+            }
+            Err(err) => {
+                self.refresh_ocr_model_status();
+                self.set_status(err, true);
+            }
+        }
+    }
+
+    fn trigger_ocr_manifest_update_check(&mut self, ctx: &egui::Context) {
+        if self.ocr_manifest_fetch_in_flight {
+            return;
+        }
+        self.config.ocr_manifest_url = self.ocr_manifest_url_draft.trim().to_string();
+        self.save_config();
+        self.ocr_manifest_url_draft = self.config.ocr_manifest_url.clone();
+
+        if self.config.ocr_manifest_url.is_empty() {
+            self.refresh_ocr_model_status();
+            self.set_status(
+                "内蔵OCRカタログと導入済みモデルの状態を更新しました。",
+                false,
+            );
+            return;
+        }
+
+        self.ocr_manifest_fetch_in_flight = true;
+        self.set_status("外部OCRカタログの更新を確認中...", false);
+        spawn_remote_manifest_check(
+            self.config.ocr_manifest_url.clone(),
+            self.ocr_models_dir.clone(),
+            Arc::clone(&self.window_hidden),
+            ctx.clone(),
+            self.ocr_evt_tx.clone(),
         );
     }
 
@@ -1620,26 +1877,29 @@ impl TranslatorApp {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
-        source_label: impl Into<String>,
+        source_label: &'static str,
     ) {
         self.refresh_ocr_model_status();
-        let Some((det_path, rec_path)) = self.ocr_model_status.model_paths() else {
+        let Some((model_id, model_dir, short_label)) = self
+            .active_installed_ocr_model()
+            .map(|m| (m.config.id.clone(), m.model_dir.clone(), m.config.short_label.clone()))
+        else {
             self.prompt_missing_ocr_models();
             return;
         };
-        let source_label = source_label.into();
+
         self.ocr_in_flight = true;
         let progress_msg = if source_label == "クリップボード画像" {
-            "クリップボード画像の英語OCRを実行中...".to_string()
+            format!("クリップボード画像のOCRを実行中 ({short_label})...")
         } else {
-            format!("[{source_label}] 英語OCR認識を実行中 ({width}×{height} px)...")
+            format!("[{source_label}] OCR認識を実行中 ({short_label}, {width}×{height} px)...")
         };
         self.set_status(progress_msg, false);
         if self
             .ocr_tx
             .send(OcrWorkerCommand::RunInference {
-                det_path,
-                rec_path,
+                model_id,
+                model_dir,
                 width,
                 height,
                 rgba,
@@ -1661,13 +1921,13 @@ impl TranslatorApp {
     ) {
         if self.ocr_in_flight {
             self.set_status(
-                "英語OCRの認識処理を実行中です。完了までお待ちください。",
+                "OCRの認識処理を実行中です。完了までお待ちください。",
                 false,
             );
             return;
         }
         self.refresh_ocr_model_status();
-        if !self.ocr_model_status.is_ready() {
+        if self.active_installed_ocr_model().is_none() {
             self.prompt_missing_ocr_models();
             return;
         }
@@ -1735,7 +1995,7 @@ impl TranslatorApp {
         match result {
             Ok(text) => {
                 if text.trim().is_empty() {
-                    self.set_status("画像内に英語テキストが検出されませんでした。", false);
+                    self.set_status("画像内にテキストが検出されませんでした。", false);
                 } else {
                     // Replace existing input text with the newly recognized OCR text for visual verification/editing.
                     self.input_text = text.clone();
@@ -1866,7 +2126,7 @@ impl TranslatorApp {
                         };
                         self.set_status(
                             format!(
-                                "{prefix}英語OCR完了 ({char_count_fmt} 文字を入力欄に反映しました{copy_suffix} — Enter または ▶ で翻訳)"
+                                "{prefix}OCR完了 ({char_count_fmt} 文字を入力欄に反映しました{copy_suffix} — Enter または ▶ で翻訳)"
                             ),
                             false,
                         );
@@ -1882,28 +2142,94 @@ impl TranslatorApp {
     fn poll_ocr_events(&mut self, ctx: &egui::Context) {
         while let Ok(evt) = self.ocr_rx.try_recv() {
             match evt {
-                OcrWorkerEvent::ModelDownloadProgress { step_label } => {
-                    self.model_download_progress = Some(step_label);
+                OcrWorkerEvent::ModelDownloadProgress {
+                    model_id,
+                    file_index,
+                    file_count,
+                    filename,
+                    downloaded_bytes,
+                    total_bytes,
+                } => {
+                    if let Some(dl) = &mut self.active_ocr_download
+                        && dl.model_id == model_id
+                    {
+                        dl.file_index = file_index;
+                        dl.file_count = file_count;
+                        dl.filename = filename;
+                        dl.downloaded_bytes = downloaded_bytes;
+                        dl.total_bytes = total_bytes;
+                    }
                 }
-                OcrWorkerEvent::ModelDownloadFinished(Ok(status)) => {
-                    self.model_download_progress = None;
-                    self.ocr_model_status = status;
-                    self.set_status(
-                        "英語OCRモデル (.onnx) のダウンロードと検証が完了しました。",
-                        false,
-                    );
-                }
-                OcrWorkerEvent::ModelDownloadFinished(Err(err)) => {
-                    self.model_download_progress = None;
+                OcrWorkerEvent::ModelDownloadCanceled { model_id } => {
+                    let label = self
+                        .active_ocr_download
+                        .take()
+                        .filter(|d| d.model_id == model_id)
+                        .map(|d| d.display_name)
+                        .unwrap_or(model_id);
                     self.refresh_ocr_model_status();
-                    self.set_status(err, true);
+                    self.set_status(format!("「{label}」のダウンロードを中止しました。"), false);
+                }
+                OcrWorkerEvent::ModelDownloadFinished { model_id, result } => {
+                    let had_zero_installed = self.installed_ocr_models.is_empty();
+                    let label = self
+                        .active_ocr_download
+                        .take()
+                        .filter(|d| d.model_id == model_id)
+                        .map(|d| d.display_name)
+                        .or_else(|| {
+                            self.ocr_manifest
+                                .models
+                                .iter()
+                                .find(|m| m.id == model_id)
+                                .map(|m| m.display_name.clone())
+                        })
+                        .unwrap_or_else(|| model_id.clone());
+
+                    let _ = self.ocr_tx.send(OcrWorkerCommand::InvalidateModel {
+                        model_id: Some(model_id.clone()),
+                    });
+
+                    match result {
+                        Ok(()) => {
+                            if had_zero_installed {
+                                self.config.active_ocr_model_id = model_id;
+                                self.save_config();
+                            }
+                            self.refresh_ocr_model_status();
+                            self.set_status(
+                                format!("OCRモデル「{label}」のダウンロードと検証が完了しました。"),
+                                false,
+                            );
+                        }
+                        Err(err) => {
+                            self.refresh_ocr_model_status();
+                            self.set_status(err, true);
+                        }
+                    }
+                }
+                OcrWorkerEvent::ManifestUpdateFinished(res) => {
+                    self.ocr_manifest_fetch_in_flight = false;
+                    match res {
+                        Ok(updated_manifest) => {
+                            let count = updated_manifest.models.len();
+                            self.refresh_ocr_model_status();
+                            self.set_status(
+                                format!("OCRモデルカタログを更新しました ({count} 件のモデル定義)。"),
+                                false,
+                            );
+                        }
+                        Err(err) => {
+                            self.set_status(err, true);
+                        }
+                    }
                 }
                 OcrWorkerEvent::InferenceFinished {
                     source_label,
                     result,
                 } => {
                     self.ocr_in_flight = false;
-                    self.apply_ocr_inference_result(ctx, &source_label, result);
+                    self.apply_ocr_inference_result(ctx, source_label, result);
                 }
             }
         }
@@ -1958,7 +2284,7 @@ impl TranslatorApp {
         match read_clipboard_image_rgba() {
             Ok(Some((w, h, rgba))) => {
                 self.refresh_ocr_model_status();
-                if !self.ocr_model_status.is_ready() {
+                if self.active_installed_ocr_model().is_none() {
                     self.prompt_missing_ocr_models();
                 } else {
                     self.dispatch_rgba_to_ocr_worker(ctx, w, h, rgba, "クリップボード画像");
@@ -2523,6 +2849,20 @@ impl TranslatorApp {
                     mono_list.push(font_key_name);
                 }
             }
+
+            // Append optional Windows CJK fallback fonts (Simplified Chinese, Traditional Chinese, Korean)
+            // strictly AFTER `"selected_jp_font"` so primary UI typography metrics never shift.
+            for (fallback_key, fallback_data) in &self.loaded_cjk_fallback_fonts {
+                defs.font_data
+                    .insert(fallback_key.clone(), Arc::clone(fallback_data));
+                if let Some(prop_list) = defs.families.get_mut(&FontFamily::Proportional) {
+                    prop_list.push(fallback_key.clone());
+                }
+                if let Some(mono_list) = defs.families.get_mut(&FontFamily::Monospace) {
+                    mono_list.push(fallback_key.clone());
+                }
+            }
+
             ctx.set_fonts(defs);
             self.applied_font_key = Some(desired_font_key);
         }
@@ -2811,18 +3151,38 @@ impl TranslatorApp {
         let char_count = normalized_input.chars().count();
         let dark = self.config.dark_mode;
         let (editor_fg, _, _) = reading_palette(dark);
+        #[cfg(test)]
+        let mut input_metrics = TestInputPaneMetrics::default();
+        let mut switch_model_target: Option<String> = None;
+        let mut open_model_manager_modal = false;
 
         ui.scope(|ui| {
-            ui.style_mut().spacing.item_spacing = egui::vec2(4.0, 4.0);
+            {
+                let style = ui.style_mut();
+                style.spacing.item_spacing = egui::vec2(4.0, 4.0);
+                style.spacing.button_padding = egui::vec2(6.0, 4.0);
+                style.spacing.interact_size.y = crate::icons::ICON_BTN_SIZE.y;
+                style
+                    .text_styles
+                    .insert(TextStyle::Body, FontId::proportional(12.5));
+                style
+                    .text_styles
+                    .insert(TextStyle::Button, FontId::proportional(12.0));
+            }
             ui.horizontal(|ui| {
-                ui.label(RichText::new("入力").size(13.0).strong());
+                let lbl_resp = ui.label(RichText::new("入力").size(13.0).strong());
+                #[cfg(test)]
+                {
+                    input_metrics.input_label_rect = lbl_resp.rect;
+                }
+                let _ = lbl_resp;
                 ui.add_space(2.0);
                 let count_color = if char_count > 50_000 {
                     Color32::from_rgb(239, 68, 68)
                 } else {
                     ui.visuals().weak_text_color()
                 };
-                ui.label(
+                let cnt_resp = ui.label(
                     RichText::new(format!(
                         "{} 文字",
                         format_chars_with_commas(char_count as u64)
@@ -2830,24 +3190,33 @@ impl TranslatorApp {
                     .size(11.5)
                     .color(count_color),
                 );
+                #[cfg(test)]
+                {
+                    input_metrics.char_count_rect = cnt_resp.rect;
+                }
+                let _ = cnt_resp;
 
-                // Right cluster (visual left-to-right on screen: [PlayExecute] [EnterKeyToggle] [OcrViewfinder] [TrashClear])
+                // Right cluster (visual left-to-right on screen:
+                // [OCRのみ] [PlayExecute] [EnterKeyToggle] [OcrModelCombo] [OcrViewfinder] [TrashClear])
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if input_pane_icon_button(
+                    let trash_resp = input_pane_icon_button(
                         ui,
                         InputPaneIcon::TrashClear,
                         dark,
                         false,
                         !self.input_text.is_empty(),
                         "入力をクリア",
-                    )
-                    .clicked()
+                    );
+                    #[cfg(test)]
                     {
+                        input_metrics.trash_clear_rect = trash_resp.rect;
+                    }
+                    if trash_resp.clicked() {
                         self.input_text.clear();
                     }
 
                     let ocr_tooltip = if self.ocr_in_flight {
-                        "英語OCR認識を実行中...".to_string()
+                        "OCR認識を実行中...".to_string()
                     } else if self.config.ocr_capture_hotkey.enabled
                         && self.config.ocr_capture_hotkey.is_valid_combo()
                     {
@@ -2867,6 +3236,10 @@ impl TranslatorApp {
                         !self.ocr_in_flight,
                         &ocr_tooltip,
                     );
+                    #[cfg(test)]
+                    {
+                        input_metrics.ocr_viewfinder_rect = ocr_resp.rect;
+                    }
                     if ocr_resp.clicked() {
                         self.handle_ocr_capture_request(ctx, 0, OcrTriggerSource::InputPaneButton);
                     }
@@ -2891,21 +3264,74 @@ impl TranslatorApp {
                         }
                     });
 
+                    let active_short_label = self
+                        .active_installed_ocr_model()
+                        .map(|m| m.config.short_label.clone())
+                        .unwrap_or_else(|| "OCR未導入".to_string());
+                    let active_full_tooltip = self
+                        .active_installed_ocr_model()
+                        .map(|m| format!("使用中のOCRモデル: {}", m.config.display_name))
+                        .unwrap_or_else(|| {
+                            "OCRモデル未導入 — クリックして設定からモデルを入手".to_string()
+                        });
+                    let installed_options: Vec<(String, String, bool)> = self
+                        .installed_ocr_models
+                        .iter()
+                        .map(|m| {
+                            (
+                                m.config.id.clone(),
+                                m.config.display_name.clone(),
+                                m.config.id == self.config.active_ocr_model_id,
+                            )
+                        })
+                        .collect();
+
+                    let ocr_combo = egui::ComboBox::from_id_salt("input_header_ocr_model")
+                        .width(INPUT_HEADER_OCR_COMBO_WIDTH)
+                        .truncate()
+                        .selected_text(active_short_label)
+                        .show_ui(ui, |ui| {
+                            ui.set_min_width(210.0);
+                            if installed_options.is_empty() {
+                                if ui.button("モデルを入手 (設定を開く)...").clicked() {
+                                    open_model_manager_modal = true;
+                                }
+                            } else {
+                                for (id, display_name, is_active) in &installed_options {
+                                    if ui.selectable_label(*is_active, display_name).clicked() {
+                                        switch_model_target = Some(id.clone());
+                                    }
+                                }
+                                ui.separator();
+                                if ui.button("モデル追加・管理...").clicked() {
+                                    open_model_manager_modal = true;
+                                }
+                            }
+                        });
+                    #[cfg(test)]
+                    {
+                        input_metrics.ocr_model_combo_rect = ocr_combo.response.rect;
+                    }
+                    ocr_combo.response.on_hover_text(active_full_tooltip);
+
                     let enter_tooltip = if self.config.enter_to_submit {
                         "Enterで実行 (Shift+Enterで改行): ON (クリックでOFF)"
                     } else {
                         "Enterで実行: OFF — Ctrl+Enterのみで実行 (クリックでON)"
                     };
-                    if input_pane_icon_button(
+                    let enter_resp = input_pane_icon_button(
                         ui,
                         InputPaneIcon::EnterKeyToggle,
                         dark,
                         self.config.enter_to_submit,
                         true,
                         enter_tooltip,
-                    )
-                    .clicked()
+                    );
+                    #[cfg(test)]
                     {
+                        input_metrics.enter_toggle_rect = enter_resp.rect;
+                    }
+                    if enter_resp.clicked() {
                         self.config.enter_to_submit = !self.config.enter_to_submit;
                         self.save_config();
                     }
@@ -2932,16 +3358,19 @@ impl TranslatorApp {
                     } else {
                         "翻訳 / 辞書引き実行 (Ctrl+Enter)"
                     };
-                    if input_pane_icon_button(
+                    let play_resp = input_pane_icon_button(
                         ui,
                         InputPaneIcon::PlayExecute { in_flight },
                         dark,
                         play_enabled,
                         play_enabled,
                         play_tooltip,
-                    )
-                    .clicked()
+                    );
+                    #[cfg(test)]
                     {
+                        input_metrics.play_btn_rect = play_resp.rect;
+                    }
+                    if play_resp.clicked() {
                         if ocr_only_replace_armed {
                             self.commit_ocr_only_pending_replacement();
                         } else {
@@ -2949,7 +3378,7 @@ impl TranslatorApp {
                         }
                     }
 
-                    if toggle_pill_button(
+                    let ocr_only_resp = toggle_pill_button(
                         ui,
                         "OCRのみ",
                         crate::icons::ICON_BTN_SIZE.y,
@@ -2957,9 +3386,12 @@ impl TranslatorApp {
                         self.config.ocr_only_mode,
                         true,
                         "翻訳オフ（OCR抽出テキストのみを出力・履歴へ記録します。APIキー不要・文字数消費なし）",
-                    )
-                    .clicked()
+                    );
+                    #[cfg(test)]
                     {
+                        input_metrics.ocr_only_pill_rect = ocr_only_resp.rect;
+                    }
+                    if ocr_only_resp.clicked() {
                         self.config.ocr_only_mode = !self.config.ocr_only_mode;
                         self.save_config();
                         if self.config.ocr_only_mode {
@@ -2971,6 +3403,19 @@ impl TranslatorApp {
                 });
             });
         });
+
+        #[cfg(test)]
+        ctx.data_mut(|d| {
+            d.insert_temp(Id::new("test_input_pane_metrics"), input_metrics);
+        });
+
+        if let Some(target_id) = switch_model_target {
+            let _ = self.select_active_ocr_model(&target_id);
+        }
+        if open_model_manager_modal {
+            self.refresh_ocr_model_status();
+            self.show_settings_modal = true;
+        }
 
         ui.add_space(4.0);
 
@@ -4388,6 +4833,11 @@ impl TranslatorApp {
                             Some("タスクトレイ格納時の動作、グローバルホットキー (初期値OFF)、範囲OCRのディレイ秒数を設定します。"),
                             |ui| {
                                 ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
+                                let card_avail_w = ui.available_width();
+                                let col2_w = (card_avail_w
+                                    - SETTINGS_LABEL_COL_WIDTH
+                                    - SETTINGS_GRID_COL_GAP)
+                                    .max(220.0);
                                 egui::Grid::new("settings_tray_hotkey_ocr_grid")
                                     .num_columns(2)
                                     .spacing([SETTINGS_GRID_COL_GAP, SETTINGS_GRID_ROW_GAP])
@@ -4508,92 +4958,337 @@ impl TranslatorApp {
 
                                         render_settings_grid_label(
                                             ui,
-                                            "英語OCRモデル",
+                                            "OCRカタログ",
+                                            secondary_reading_fg,
+                                        );
+                                        ui.horizontal(|ui| {
+                                            let check_btn_w = 78.0_f32;
+                                            let gap = 6.0_f32;
+                                            ui.style_mut().spacing.item_spacing.x = gap;
+                                            let url_resp = ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut self.ocr_manifest_url_draft,
+                                                )
+                                                .margin(egui::Margin::symmetric(8, 6))
+                                                .hint_text(
+                                                    "外部カタログURL (任意・https://.../models_manifest.json)",
+                                                )
+                                                .desired_width(
+                                                    (col2_w - check_btn_w - gap - 16.0).max(110.0),
+                                                ),
+                                            );
+                                            if url_resp.lost_focus() {
+                                                self.config.ocr_manifest_url =
+                                                    self.ocr_manifest_url_draft.clone();
+                                                self.save_config();
+                                                self.ocr_manifest_url_draft =
+                                                    self.config.ocr_manifest_url.clone();
+                                            }
+                                            let check_label = if self.ocr_manifest_fetch_in_flight {
+                                                "確認中..."
+                                            } else {
+                                                "更新確認"
+                                            };
+                                            let btn_h = url_resp
+                                                .rect
+                                                .expand2(egui::vec2(8.0, 6.0))
+                                                .height()
+                                                .max(26.0);
+                                            let check_resp = ui.add_enabled(
+                                                !self.ocr_manifest_fetch_in_flight,
+                                                egui::Button::new(check_label)
+                                                    .min_size(egui::vec2(check_btn_w, btn_h)),
+                                            );
+                                            if check_resp.clicked() {
+                                                self.trigger_ocr_manifest_update_check(ctx);
+                                            }
+                                        });
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "OCRモデル",
                                             secondary_reading_fg,
                                         );
                                         ui.vertical(|ui| {
+                                            ui.set_max_width(col2_w);
                                             ui.style_mut().spacing.item_spacing.y = 6.0;
-                                            if let Some(progress_text) =
-                                                &self.model_download_progress
-                                            {
-                                                ui.horizontal_wrapped(|ui| {
-                                                    ui.style_mut().spacing.item_spacing.x = 6.0;
-                                                    ui.spinner();
-                                                    ui.label(
-                                                        RichText::new("⟳ ダウンロード中...")
-                                                            .size(12.0)
-                                                            .color(Color32::from_rgb(59, 130, 246))
-                                                            .strong(),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(progress_text)
-                                                            .size(11.5)
-                                                            .color(secondary_reading_fg),
-                                                    );
-                                                });
+
+                                            let catalog_entries = self.ocr_manifest.models.clone();
+                                            let any_download_active =
+                                                self.active_ocr_download.is_some();
+                                            let mut start_dl_entry: Option<OcrModelCatalogEntry> =
+                                                None;
+                                            let mut cancel_dl_clicked = false;
+                                            let mut switch_to_id: Option<String> = None;
+                                            let mut delete_id: Option<String> = None;
+
+                                            let subcard_fill = if dark {
+                                                Color32::from_rgb(20, 25, 34)
                                             } else {
-                                                match &self.ocr_model_status {
-                                                    OcrModelAvailability::Ready {
-                                                        total_bytes,
-                                                        ..
-                                                    } => {
-                                                        let mb =
-                                                            *total_bytes as f64 / (1024.0 * 1024.0);
-                                                        ui.horizontal_wrapped(|ui| {
-                                                            ui.style_mut().spacing.item_spacing.x =
-                                                                6.0;
-                                                            ui.label(
-                                                                RichText::new("● 配置済み")
-                                                                    .size(12.0)
-                                                                    .color(Color32::from_rgb(
-                                                                        34, 197, 94,
-                                                                    ))
-                                                                    .strong(),
-                                                            );
-                                                            ui.label(
-                                                                RichText::new(format!(
-                                                                    "models/ ({mb:.1} MB)"
-                                                                ))
-                                                                .size(11.5)
-                                                                .color(secondary_reading_fg),
-                                                            );
-                                                        });
-                                                    }
-                                                    OcrModelAvailability::Missing { .. } => {
-                                                        ui.label(
-                                                            RichText::new(
-                                                                "▲ 未配置 (初回ダウンロードまたは models/ 配置が必要)",
+                                                Color32::from_rgb(248, 250, 252)
+                                            };
+                                            let subcard_stroke = Stroke::new(
+                                                1.0_f32,
+                                                if dark {
+                                                    Color32::from_rgb(44, 52, 68)
+                                                } else {
+                                                    Color32::from_rgb(215, 223, 234)
+                                                },
+                                            );
+
+                                            for entry in catalog_entries {
+                                                let installed_opt = self
+                                                    .installed_ocr_models
+                                                    .iter()
+                                                    .find(|m| m.config.id == entry.id)
+                                                    .cloned();
+                                                let is_compatible =
+                                                    entry.is_supported_and_compatible();
+                                                let is_active = installed_opt.is_some()
+                                                    && entry.id == self.config.active_ocr_model_id;
+                                                let has_update = installed_opt
+                                                    .as_ref()
+                                                    .is_some_and(|inst| {
+                                                        is_compatible
+                                                            && is_newer_version(
+                                                                &entry.version,
+                                                                &inst.config.version,
                                                             )
-                                                            .size(12.0)
-                                                            .color(Color32::from_rgb(245, 158, 11))
-                                                            .strong(),
-                                                        );
-                                                    }
-                                                }
+                                                    });
+
+                                                let size_bytes = installed_opt
+                                                    .as_ref()
+                                                    .map(|inst| inst.total_bytes)
+                                                    .unwrap_or_else(|| entry.total_approx_bytes());
+                                                let size_mb =
+                                                    size_bytes as f64 / (1024.0 * 1024.0);
+
+                                                let (badge_text, badge_color) = if !is_compatible {
+                                                    (
+                                                        "非対応".to_string(),
+                                                        Color32::from_rgb(148, 163, 184),
+                                                    )
+                                                } else if has_update {
+                                                    (
+                                                        format!("更新あり v{}", entry.version),
+                                                        Color32::from_rgb(59, 130, 246),
+                                                    )
+                                                } else if is_active {
+                                                    (
+                                                        "使用中".to_string(),
+                                                        Color32::from_rgb(34, 197, 94),
+                                                    )
+                                                } else if installed_opt.is_some() {
+                                                    (
+                                                        "導入済".to_string(),
+                                                        Color32::from_rgb(16, 185, 129),
+                                                    )
+                                                } else {
+                                                    (
+                                                        "未導入".to_string(),
+                                                        Color32::from_rgb(245, 158, 11),
+                                                    )
+                                                };
+
+                                                let version_label =
+                                                    if let Some(inst) = &installed_opt {
+                                                        format!("v{}", inst.config.version)
+                                                    } else {
+                                                        format!("v{}", entry.version)
+                                                    };
+
+                                                ui.push_id(("ocr_catalog_row", &entry.id), |ui| {
+                                                    egui::Frame::new()
+                                                        .fill(subcard_fill)
+                                                        .stroke(subcard_stroke)
+                                                        .corner_radius(6.0)
+                                                        .inner_margin(egui::Margin::symmetric(
+                                                            10, 8,
+                                                        ))
+                                                        .show(ui, |ui| {
+                                                            ui.set_width(
+                                                                ui.available_width().max(120.0),
+                                                            );
+                                                            ui.style_mut().spacing.item_spacing.y =
+                                                                4.0;
+
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                ui.style_mut()
+                                                                    .spacing
+                                                                    .item_spacing
+                                                                    .x = 6.0;
+                                                                ui.label(
+                                                                    RichText::new(
+                                                                        &entry.display_name,
+                                                                    )
+                                                                    .size(12.5)
+                                                                    .strong()
+                                                                    .color(primary_reading_fg),
+                                                                );
+                                                                ui.label(
+                                                                    RichText::new(format!(
+                                                                        "{version_label} ({size_mb:.1} MB)"
+                                                                    ))
+                                                                    .size(11.5)
+                                                                    .color(secondary_reading_fg),
+                                                                );
+                                                                ui.label(
+                                                                    RichText::new(format!(
+                                                                        "● {badge_text}"
+                                                                    ))
+                                                                    .size(11.5)
+                                                                    .strong()
+                                                                    .color(badge_color),
+                                                                );
+                                                            });
+
+                                                            if !entry.description.is_empty() {
+                                                                ui.label(
+                                                                    RichText::new(
+                                                                        &entry.description,
+                                                                    )
+                                                                    .size(11.0)
+                                                                    .color(secondary_reading_fg),
+                                                                );
+                                                            }
+
+                                                            let active_dl_info = self
+                                                                .active_ocr_download
+                                                                .as_ref()
+                                                                .filter(|d| {
+                                                                    d.model_id == entry.id
+                                                                })
+                                                                .map(
+                                                                    ActiveOcrDownloadState::progress_bar_and_label,
+                                                                );
+
+                                                            if let Some((frac, prog_label)) =
+                                                                active_dl_info
+                                                            {
+                                                                ui.add(
+                                                                    egui::ProgressBar::new(frac)
+                                                                        .desired_height(12.0)
+                                                                        .corner_radius(4.0),
+                                                                );
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ui.style_mut()
+                                                                        .spacing
+                                                                        .item_spacing
+                                                                        .x = 6.0;
+                                                                    ui.spinner();
+                                                                    ui.label(
+                                                                        RichText::new(prog_label)
+                                                                            .size(11.5)
+                                                                            .monospace()
+                                                                            .color(
+                                                                                secondary_reading_fg,
+                                                                            ),
+                                                                    );
+                                                                    if ui.button("中止").clicked()
+                                                                    {
+                                                                        cancel_dl_clicked = true;
+                                                                    }
+                                                                });
+                                                            } else {
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ui.style_mut()
+                                                                        .spacing
+                                                                        .item_spacing
+                                                                        .x = 6.0;
+
+                                                                    if installed_opt.is_none()
+                                                                        && is_compatible
+                                                                        && !entry.files.is_empty()
+                                                                        && !entry.files[0]
+                                                                            .url
+                                                                            .is_empty()
+                                                                        && ui
+                                                                            .add_enabled(
+                                                                                !any_download_active,
+                                                                                egui::Button::new(
+                                                                                    "ダウンロード",
+                                                                                ),
+                                                                            )
+                                                                            .clicked()
+                                                                    {
+                                                                        start_dl_entry =
+                                                                            Some(entry.clone());
+                                                                    }
+
+                                                                    if has_update
+                                                                        && !entry.files.is_empty()
+                                                                        && !entry.files[0]
+                                                                            .url
+                                                                            .is_empty()
+                                                                        && ui
+                                                                            .add_enabled(
+                                                                                !any_download_active,
+                                                                                egui::Button::new(
+                                                                                    "更新",
+                                                                                ),
+                                                                            )
+                                                                            .clicked()
+                                                                    {
+                                                                        start_dl_entry =
+                                                                            Some(entry.clone());
+                                                                    }
+
+                                                                    if installed_opt.is_some()
+                                                                        && is_compatible
+                                                                        && !is_active
+                                                                        && ui
+                                                                            .button("切替")
+                                                                            .clicked()
+                                                                    {
+                                                                        switch_to_id =
+                                                                            Some(entry.id.clone());
+                                                                    }
+
+                                                                    if installed_opt.is_some() {
+                                                                        let can_delete =
+                                                                            !any_download_active
+                                                                                && !(self
+                                                                                    .ocr_in_flight
+                                                                                    && is_active);
+                                                                        if ui
+                                                                            .add_enabled(
+                                                                                can_delete,
+                                                                                egui::Button::new(
+                                                                                    "削除",
+                                                                                ),
+                                                                            )
+                                                                            .clicked()
+                                                                        {
+                                                                            delete_id = Some(
+                                                                                entry.id.clone(),
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                });
+                                                            }
+                                                        });
+                                                });
+                                            }
+
+                                            if let Some(entry) = start_dl_entry {
+                                                self.start_ocr_model_download(ctx, entry);
+                                            }
+                                            if cancel_dl_clicked {
+                                                self.cancel_active_ocr_model_download();
+                                            }
+                                            if let Some(id) = switch_to_id {
+                                                let _ = self.select_active_ocr_model(&id);
+                                            }
+                                            if let Some(id) = delete_id {
+                                                self.delete_ocr_model_by_id(&id);
                                             }
 
                                             ui.horizontal_wrapped(|ui| {
-                                                ui.style_mut().spacing.item_spacing.x = 8.0;
-                                                let downloading =
-                                                    self.model_download_progress.is_some();
-                                                let dl_label = if self.ocr_model_status.is_ready() {
-                                                    "モデルを再取得"
-                                                } else {
-                                                    "モデルを自動ダウンロード (~12MB)"
-                                                };
-                                                if ui
-                                                    .add_enabled(
-                                                        !downloading,
-                                                        egui::Button::new(dl_label),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.start_ocr_model_download(ctx);
-                                                }
                                                 if ui.button("配置先フォルダを開く").clicked() {
                                                     self.refresh_ocr_model_status();
-                                                    match open_models_directory(
-                                                        &self.ocr_model_status,
+                                                    match open_models_root_directory(
+                                                        &self.ocr_models_dir,
                                                     ) {
                                                         Ok(dir) => {
                                                             self.set_status(
@@ -6563,6 +7258,25 @@ fn load_windows_candidate_fonts() -> HashMap<String, Arc<FontData>> {
     loaded
 }
 
+fn load_windows_cjk_fallback_fonts() -> Vec<(String, Arc<FontData>)> {
+    let fonts_dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+
+    let mut loaded = Vec::with_capacity(CJK_FALLBACK_FONT_GROUPS.len());
+    for (key, candidates) in CJK_FALLBACK_FONT_GROUPS {
+        for filename in *candidates {
+            let full_path = fonts_dir.join(filename);
+            if let Ok(bytes) = fs::read(&full_path) {
+                loaded.push(((*key).to_string(), Arc::new(FontData::from_owned(bytes))));
+                break;
+            }
+        }
+    }
+    loaded
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7077,6 +7791,7 @@ mod tests {
                 fallback_quota: QuotaUsage::default(),
                 cred_store,
                 loaded_system_fonts: HashMap::new(),
+                loaded_cjk_fallback_fonts: Vec::new(),
                 applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
                 applied_theme_key: None,
                 direction: LanguageDirection::AutoJaEn,
@@ -7122,10 +7837,13 @@ mod tests {
                 ocr_evt_tx,
                 ocr_rx,
                 ocr_in_flight: false,
-                ocr_model_status: OcrModelAvailability::Missing {
-                    target_dir: PathBuf::from("models"),
-                },
-                model_download_progress: None,
+                ocr_models_dir: PathBuf::from("models"),
+                ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
+                installed_ocr_models: Vec::new(),
+                active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
+                ocr_manifest_url_draft: String::new(),
+                ocr_manifest_fetch_in_flight: false,
+                active_ocr_download: None,
                 ctrl_v_down_latched: false,
             };
 
@@ -7371,6 +8089,7 @@ mod tests {
             fallback_quota: QuotaUsage::default(),
             cred_store,
             loaded_system_fonts: HashMap::new(),
+            loaded_cjk_fallback_fonts: Vec::new(),
             applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
             applied_theme_key: None,
             direction: LanguageDirection::AutoJaEn,
@@ -7416,10 +8135,13 @@ mod tests {
             ocr_evt_tx,
             ocr_rx,
             ocr_in_flight: false,
-            ocr_model_status: OcrModelAvailability::Missing {
-                target_dir: PathBuf::from("models"),
-            },
-            model_download_progress: None,
+            ocr_models_dir: PathBuf::from("models"),
+            ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
+            installed_ocr_models: Vec::new(),
+            active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
+            ocr_manifest_url_draft: String::new(),
+            ocr_manifest_fetch_in_flight: false,
+            active_ocr_download: None,
             ctrl_v_down_latched: false,
         };
 
@@ -7442,7 +8164,7 @@ mod tests {
             "ocr_auto_translate == false must dispatch zero Azure API requests (0 F0 chars)"
         );
         assert!(!app.status_is_error);
-        assert!(app.status_message.contains("英語OCR完了"));
+        assert!(app.status_message.contains("OCR完了"));
 
         // 2. Empty/whitespace OCR result leaves existing `input_text` untouched and consumes 0 F0 quota.
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -7453,7 +8175,7 @@ mod tests {
         assert!(!app.status_is_error);
         assert_eq!(
             app.status_message,
-            "画像内に英語テキストが検出されませんでした。"
+            "画像内にテキストが検出されませんでした。"
         );
 
         // 3. When `ocr_auto_translate == true`, non-empty OCR text overwrites `input_text` and dispatches query.
@@ -7583,6 +8305,7 @@ mod tests {
             fallback_quota: QuotaUsage::default(),
             cred_store,
             loaded_system_fonts: HashMap::new(),
+            loaded_cjk_fallback_fonts: Vec::new(),
             applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
             applied_theme_key: None,
             direction: LanguageDirection::AutoJaEn,
@@ -7628,10 +8351,13 @@ mod tests {
             ocr_evt_tx,
             ocr_rx,
             ocr_in_flight: false,
-            ocr_model_status: OcrModelAvailability::Missing {
-                target_dir: PathBuf::from("models"),
-            },
-            model_download_progress: None,
+            ocr_models_dir: PathBuf::from("models"),
+            ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
+            installed_ocr_models: Vec::new(),
+            active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
+            ocr_manifest_url_draft: String::new(),
+            ocr_manifest_fetch_in_flight: false,
+            active_ocr_download: None,
             ctrl_v_down_latched: false,
         };
 
@@ -8126,6 +8852,7 @@ mod tests {
             fallback_quota: QuotaUsage::default(),
             cred_store,
             loaded_system_fonts: HashMap::new(),
+            loaded_cjk_fallback_fonts: Vec::new(),
             applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
             applied_theme_key: None,
             direction: LanguageDirection::AutoJaEn,
@@ -8171,10 +8898,13 @@ mod tests {
             ocr_evt_tx,
             ocr_rx,
             ocr_in_flight: false,
-            ocr_model_status: OcrModelAvailability::Missing {
-                target_dir: PathBuf::from("models"),
-            },
-            model_download_progress: None,
+            ocr_models_dir: PathBuf::from("models"),
+            ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
+            installed_ocr_models: Vec::new(),
+            active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
+            ocr_manifest_url_draft: String::new(),
+            ocr_manifest_fetch_in_flight: false,
+            active_ocr_download: None,
             ctrl_v_down_latched: false,
         };
 
@@ -8361,6 +9091,7 @@ mod tests {
             fallback_quota: QuotaUsage::default(),
             cred_store,
             loaded_system_fonts: HashMap::new(),
+            loaded_cjk_fallback_fonts: Vec::new(),
             applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
             applied_theme_key: None,
             direction: LanguageDirection::AutoJaEn,
@@ -8406,10 +9137,13 @@ mod tests {
             ocr_evt_tx,
             ocr_rx,
             ocr_in_flight: false,
-            ocr_model_status: OcrModelAvailability::Missing {
-                target_dir: PathBuf::from("models"),
-            },
-            model_download_progress: None,
+            ocr_models_dir: PathBuf::from("models"),
+            ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
+            installed_ocr_models: Vec::new(),
+            active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
+            ocr_manifest_url_draft: String::new(),
+            ocr_manifest_fetch_in_flight: false,
+            active_ocr_download: None,
             ctrl_v_down_latched: false,
         };
 
@@ -9089,5 +9823,296 @@ mod tests {
             app.history_log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
             vec![id2, id3, id1]
         );
+    }
+
+    #[test]
+    fn input_header_ocr_model_selector_fits_420px_and_switches_installed_models() {
+        use crate::ocr::manifest::{
+            MANIFEST_CACHE_FILENAME, ModelFileRole, ModelFileSpec, OcrEngineType,
+        };
+        use crate::ocr::storage::{
+            InstalledFileRecord, InstalledModelConfig, MODEL_CONFIG_FILENAME,
+        };
+        use std::sync::atomic::AtomicU64;
+
+        static APP_OCR_UI_COUNTER: AtomicU64 = AtomicU64::new(0);
+        let test_id = APP_OCR_UI_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_root = std::env::temp_dir().join(format!(
+            "azure_translator_tool_app_ocr_selector_{}_{}",
+            std::process::id(),
+            test_id
+        ));
+        let _ = fs::remove_dir_all(&temp_root);
+        fs::create_dir_all(&temp_root).unwrap();
+
+        struct CleanupDir(PathBuf);
+        impl Drop for CleanupDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = CleanupDir(temp_root.clone());
+
+        let models_dir = temp_root.join("models");
+        fs::create_dir_all(&models_dir).unwrap();
+
+        // Seed cached remote manifest with a 2nd compatible `ocrs` profile + 1 unsupported `paddle_ctc` profile.
+        let cached_manifest = ModelsManifest {
+            schema_version: 1,
+            models: vec![
+                OcrModelCatalogEntry {
+                    id: "en-fast-ocrs".to_string(),
+                    display_name: "英語OCR (軽量プロファイル)".to_string(),
+                    short_label: "英語(軽量)".to_string(),
+                    description: "テスト用第2プロファイル".to_string(),
+                    version: "1.0.0".to_string(),
+                    min_app_version: "0.1.0".to_string(),
+                    engine_type: OcrEngineType::Ocrs,
+                    files: vec![
+                        ModelFileSpec {
+                            role: ModelFileRole::DetectionOnnx,
+                            filename: "det.onnx".to_string(),
+                            url: "https://example.com/det.onnx".to_string(),
+                            min_bytes: 16,
+                            approx_bytes: 32,
+                            sha256: None,
+                        },
+                        ModelFileSpec {
+                            role: ModelFileRole::RecognitionOnnx,
+                            filename: "rec.onnx".to_string(),
+                            url: "https://example.com/rec.onnx".to_string(),
+                            min_bytes: 16,
+                            approx_bytes: 32,
+                            sha256: None,
+                        },
+                    ],
+                    ..OcrModelCatalogEntry::default()
+                },
+                OcrModelCatalogEntry {
+                    id: "ja-uninstalled-paddle".to_string(),
+                    display_name: "日本語・英語 (未導入・Phase4)".to_string(),
+                    short_label: "日英(標準)".to_string(),
+                    description: "Phase 4 placeholder".to_string(),
+                    version: "1.0.0".to_string(),
+                    min_app_version: "0.2.0".to_string(),
+                    engine_type: OcrEngineType::PaddleCtc,
+                    files: vec![ModelFileSpec {
+                        role: ModelFileRole::RecognitionOnnx,
+                        filename: "rec.onnx".to_string(),
+                        url: "https://example.com/ja_rec.onnx".to_string(),
+                        min_bytes: 16,
+                        approx_bytes: 32,
+                        sha256: None,
+                    }],
+                    ..OcrModelCatalogEntry::default()
+                },
+            ],
+        };
+        fs::write(
+            models_dir.join(MANIFEST_CACHE_FILENAME),
+            serde_json::to_string_pretty(&cached_manifest).unwrap(),
+        )
+        .unwrap();
+
+        // Install both `"en-ocrs"` and `"en-fast-ocrs"` on disk (leaving `"ja-uninstalled-paddle"` uninstalled).
+        let en_dir = models_dir.join("en-ocrs");
+        fs::create_dir_all(&en_dir).unwrap();
+        let det_path_1 = en_dir.join("text-detection.onnx");
+        let rec_path_1 = en_dir.join("text-recognition.onnx");
+        fs::File::create(&det_path_1)
+            .unwrap()
+            .set_len(1_000_064)
+            .unwrap();
+        fs::File::create(&rec_path_1)
+            .unwrap()
+            .set_len(5_000_064)
+            .unwrap();
+        let en_cfg = InstalledModelConfig::from_catalog_entry(
+            &crate::ocr::manifest::builtin_en_ocrs_entry(),
+            vec![
+                InstalledFileRecord {
+                    role: ModelFileRole::DetectionOnnx,
+                    filename: "text-detection.onnx".to_string(),
+                    bytes: 1_000_064,
+                    sha256: None,
+                },
+                InstalledFileRecord {
+                    role: ModelFileRole::RecognitionOnnx,
+                    filename: "text-recognition.onnx".to_string(),
+                    bytes: 5_000_064,
+                    sha256: None,
+                },
+            ],
+        );
+        fs::write(
+            en_dir.join(MODEL_CONFIG_FILENAME),
+            serde_json::to_string_pretty(&en_cfg).unwrap(),
+        )
+        .unwrap();
+
+        let fast_dir = models_dir.join("en-fast-ocrs");
+        fs::create_dir_all(&fast_dir).unwrap();
+        fs::write(fast_dir.join("det.onnx"), [0xAA_u8; 64]).unwrap();
+        fs::write(fast_dir.join("rec.onnx"), [0xBB_u8; 64]).unwrap();
+        let fast_cfg = InstalledModelConfig::from_catalog_entry(
+            &cached_manifest.models[0],
+            vec![
+                InstalledFileRecord {
+                    role: ModelFileRole::DetectionOnnx,
+                    filename: "det.onnx".to_string(),
+                    bytes: 64,
+                    sha256: None,
+                },
+                InstalledFileRecord {
+                    role: ModelFileRole::RecognitionOnnx,
+                    filename: "rec.onnx".to_string(),
+                    bytes: 64,
+                    sha256: None,
+                },
+            ],
+        );
+        fs::write(
+            fast_dir.join(MODEL_CONFIG_FILENAME),
+            serde_json::to_string_pretty(&fast_cfg).unwrap(),
+        )
+        .unwrap();
+
+        let store = ConfigStore::with_dir(temp_root.clone()).unwrap();
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.warn_on_id_clash = true);
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+        let mut app = TranslatorApp::new(
+            &ctx,
+            AppConfig {
+                split_orientation: SplitOrientation::TopBottom,
+                font_size: 22.0, // Test even at maximum 22.0 px user body font size!
+                ..AppConfig::default()
+            },
+            Some(store.clone()),
+            None,
+            cred_store,
+            None,
+            None,
+        );
+
+        // Only the 2 installed compatible models appear in `installed_ocr_models` (dropdown & tray source).
+        let installed_ids: Vec<&str> = app
+            .installed_ocr_models
+            .iter()
+            .map(|m| m.config.id.as_str())
+            .collect();
+        assert_eq!(installed_ids, vec!["en-ocrs", "en-fast-ocrs"]);
+        assert_eq!(app.config.active_ocr_model_id, "en-ocrs");
+
+        let mut frame = eframe::Frame::_new_kittest();
+        let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+        let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(min_viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, &mut frame);
+                },
+            );
+            ctx.data(|d| {
+                d.get_temp::<TestInputPaneMetrics>(Id::new("test_input_pane_metrics"))
+                    .unwrap_or_default()
+            })
+        };
+
+        let _ = run_pass(&mut app, Vec::new());
+        let m = run_pass(&mut app, Vec::new());
+
+        let ordered_rects = [
+            ("input_label", m.input_label_rect),
+            ("char_count", m.char_count_rect),
+            ("ocr_only_pill", m.ocr_only_pill_rect),
+            ("play_btn", m.play_btn_rect),
+            ("enter_toggle", m.enter_toggle_rect),
+            ("ocr_model_combo", m.ocr_model_combo_rect),
+            ("ocr_viewfinder", m.ocr_viewfinder_rect),
+            ("trash_clear", m.trash_clear_rect),
+        ];
+
+        let ref_center_y = m.ocr_viewfinder_rect.center().y;
+        for (name, r) in ordered_rects {
+            assert!(
+                r.width() > 8.0 && r.height() > 10.0,
+                "Expected valid Input-pane header rect for {name}, got {r:?}"
+            );
+            assert!(
+                r.min.x >= 0.0 && r.max.x <= 420.0,
+                "Input-pane header widget {name} ({r:?}) overflowed [0.0, 420.0] viewport"
+            );
+            assert!(
+                (r.center().y - ref_center_y).abs() < 1.5,
+                "Input-pane header widget {name} ({r:?}) wrapped off single row (ref_y={ref_center_y})"
+            );
+        }
+
+        for pair in ordered_rects.windows(2) {
+            let (left_name, left_r) = pair[0];
+            let (right_name, right_r) = pair[1];
+            assert!(
+                left_r.max.x <= right_r.min.x + 0.5,
+                "Input-pane header widgets {left_name} ({left_r:?}) and {right_name} ({right_r:?}) overlapped at 420px width"
+            );
+        }
+
+        // Open the OCR model ComboBox via pointer click and confirm clean rendering without ID clashes.
+        let combo_center = m.ocr_model_combo_rect.center();
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(combo_center),
+                egui::Event::PointerButton {
+                    pos: combo_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(combo_center),
+                egui::Event::PointerButton {
+                    pos: combo_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_pass(&mut app, Vec::new());
+
+        // Switch active installed model -> updates config, persisted config.json, and shared active-model state.
+        assert!(app.select_active_ocr_model("en-fast-ocrs"));
+        assert_eq!(app.config.active_ocr_model_id, "en-fast-ocrs");
+        assert_eq!(
+            *app.active_ocr_model_id_shared.lock().unwrap(),
+            "en-fast-ocrs"
+        );
+        assert_eq!(store.load().unwrap().active_ocr_model_id, "en-fast-ocrs");
+
+        // Attempting to select an uninstalled/unsupported model ID is safely rejected.
+        assert!(!app.select_active_ocr_model("ja-uninstalled-paddle"));
+        assert_eq!(app.config.active_ocr_model_id, "en-fast-ocrs");
+
+        // Verify tray snapshot builder reflects switched model and installed list.
+        let mut snap = crate::tray::TraySharedSnapshot::from_config(&app.config);
+        snap.installed_ocr_models = app
+            .installed_ocr_models
+            .iter()
+            .map(|m| (m.config.id.clone(), m.config.display_name.clone()))
+            .collect();
+        assert_eq!(snap.active_ocr_model_id, "en-fast-ocrs");
+        assert_eq!(snap.installed_ocr_models.len(), 2);
     }
 }

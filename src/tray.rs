@@ -47,7 +47,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, HMENU,
     HWND_NOTOPMOST, HWND_TOPMOST, ICONINFO, InsertMenuItemW, IsIconic, IsWindowVisible, MENUINFO,
     MENUITEMINFOW, MFS_CHECKED, MFS_DISABLED, MFS_ENABLED, MFS_UNCHECKED, MFT_OWNERDRAW,
-    MFT_SEPARATOR, MIIM_DATA, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIM_BACKGROUND, MSG,
+    MFT_SEPARATOR, MIIM_DATA, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_SUBMENU, MIM_BACKGROUND, MSG,
     NONCLIENTMETRICSW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SM_CXMENUCHECK, SPI_GETHIGHCONTRAST, SPI_GETNONCLIENTMETRICS, SW_RESTORE, SW_SHOW,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetMenuInfo,
@@ -84,6 +84,8 @@ const ID_TRAY_ALWAYS_ON_TOP: usize = 1004;
 const ID_TRAY_SETTINGS: usize = 1005;
 const ID_TRAY_EXIT: usize = 1006;
 const ID_TRAY_CANCEL_COUNTDOWN: usize = 1007;
+pub const ID_TRAY_OCR_MODEL_BASE: u32 = 2000;
+const ID_TRAY_OCR_MODEL_MAX_COUNT: usize = 64;
 
 fn encode_utf16_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -125,6 +127,8 @@ pub struct TraySharedSnapshot {
     pub close_to_tray: bool,
     pub toggle_window_hotkey: HotkeyBinding,
     pub ocr_capture_hotkey: HotkeyBinding,
+    pub installed_ocr_models: Vec<(String, String)>,
+    pub active_ocr_model_id: String,
 }
 
 impl TraySharedSnapshot {
@@ -135,6 +139,8 @@ impl TraySharedSnapshot {
             close_to_tray: cfg.close_to_tray,
             toggle_window_hotkey: cfg.toggle_window_hotkey.clone(),
             ocr_capture_hotkey: cfg.ocr_capture_hotkey.clone(),
+            installed_ocr_models: Vec::new(),
+            active_ocr_model_id: cfg.active_ocr_model_id.clone(),
         }
     }
 }
@@ -145,6 +151,7 @@ pub enum TrayEvent {
     HideWindowToTray,
     OpenSettings,
     SetAlwaysOnTop(bool),
+    SelectOcrModel(String),
     HotkeyStatusUpdated {
         toggle_status: HotkeyRegStatus,
         ocr_status: HotkeyRegStatus,
@@ -211,6 +218,7 @@ pub struct TrayHandle {
     main_hwnd_raw: isize,
     shared: Arc<Mutex<TraySharedSnapshot>>,
     capture_ctrl: Arc<Mutex<Option<Arc<CaptureController>>>>,
+    window_hidden_ref: Arc<Mutex<Arc<AtomicBool>>>,
     exit_requested: Arc<AtomicBool>,
     helper_hwnd: Arc<AtomicIsize>,
     evt_rx: Receiver<TrayEvent>,
@@ -226,6 +234,7 @@ impl TrayHandle {
     ) -> Self {
         let shared = Arc::new(Mutex::new(initial_snapshot));
         let capture_ctrl = Arc::new(Mutex::new(None));
+        let window_hidden_ref = Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
         let exit_requested = Arc::new(AtomicBool::new(false));
         let helper_hwnd = Arc::new(AtomicIsize::new(0));
         let (evt_tx, evt_rx) = mpsc::channel();
@@ -233,6 +242,7 @@ impl TrayHandle {
 
         let shared_bg = Arc::clone(&shared);
         let capture_bg = Arc::clone(&capture_ctrl);
+        let hidden_bg = Arc::clone(&window_hidden_ref);
         let exit_bg = Arc::clone(&exit_requested);
         let helper_bg = Arc::clone(&helper_hwnd);
 
@@ -244,6 +254,7 @@ impl TrayHandle {
                     egui_ctx,
                     shared_bg,
                     capture_bg,
+                    hidden_bg,
                     exit_bg,
                     helper_bg,
                     evt_tx,
@@ -258,6 +269,7 @@ impl TrayHandle {
             main_hwnd_raw,
             shared,
             capture_ctrl,
+            window_hidden_ref,
             exit_requested,
             helper_hwnd,
             evt_rx,
@@ -279,6 +291,13 @@ impl TrayHandle {
     }
 
     pub fn attach_capture_controller(&self, ctrl: Arc<CaptureController>) {
+        {
+            let mut hidden_guard = self
+                .window_hidden_ref
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *hidden_guard = ctrl.window_hidden_arc();
+        }
         let mut guard = self
             .capture_ctrl
             .lock()
@@ -298,8 +317,20 @@ impl TrayHandle {
         self.exit_requested.store(true, Ordering::SeqCst);
     }
 
+    #[allow(dead_code)]
     pub fn sync_config(&self, cfg: &AppConfig) {
-        let next = TraySharedSnapshot::from_config(cfg);
+        let existing_models = self
+            .shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .installed_ocr_models
+            .clone();
+        self.sync_state(cfg, existing_models);
+    }
+
+    pub fn sync_state(&self, cfg: &AppConfig, installed_ocr_models: Vec<(String, String)>) {
+        let mut next = TraySharedSnapshot::from_config(cfg);
+        next.installed_ocr_models = installed_ocr_models;
         let hotkeys_changed = {
             let mut guard = self
                 .shared
@@ -355,6 +386,7 @@ struct HelperWindowState {
     egui_ctx: egui::Context,
     shared: Arc<Mutex<TraySharedSnapshot>>,
     capture_ctrl: Arc<Mutex<Option<Arc<CaptureController>>>>,
+    window_hidden_ref: Arc<Mutex<Arc<AtomicBool>>>,
     exit_requested: Arc<AtomicBool>,
     evt_tx: Sender<TrayEvent>,
     nid: RefCell<NOTIFYICONDATAW>,
@@ -365,6 +397,22 @@ struct HelperWindowState {
     taskbar_created_msg_id: u32,
     menu_open: Cell<bool>,
     active_menu: RefCell<Option<ActiveTrayMenu>>,
+}
+
+impl HelperWindowState {
+    fn is_window_hidden(&self) -> bool {
+        self.window_hidden_ref
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .load(Ordering::SeqCst)
+    }
+
+    fn set_window_hidden(&self, hidden: bool) {
+        self.window_hidden_ref
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .store(hidden, Ordering::SeqCst);
+    }
 }
 
 const fn rgb_colorref(r: u8, g: u8, b: u8) -> COLORREF {
@@ -391,6 +439,10 @@ enum TrayMenuItemSpec {
         checked: bool,
     },
     Separator,
+    Submenu {
+        label_utf16: Vec<u16>,
+        children: Vec<TrayMenuItemSpec>,
+    },
 }
 
 impl TrayMenuItemSpec {
@@ -401,6 +453,70 @@ impl TrayMenuItemSpec {
             checked,
         }
     }
+
+    fn submenu(label: &str, children: Vec<TrayMenuItemSpec>) -> Self {
+        Self::Submenu {
+            label_utf16: label.encode_utf16().collect(),
+            children,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum FlatTrayDrawItem {
+    Action {
+        id: usize,
+        label_utf16: Vec<u16>,
+        checked: bool,
+    },
+    Separator,
+    SubmenuParent {
+        label_utf16: Vec<u16>,
+        child_indices: Vec<usize>,
+    },
+}
+
+fn flatten_menu_specs(
+    specs: &[TrayMenuItemSpec],
+    flat_out: &mut Vec<FlatTrayDrawItem>,
+) -> Vec<usize> {
+    let mut level_indices = Vec::with_capacity(specs.len());
+    for spec in specs {
+        match spec {
+            TrayMenuItemSpec::Action {
+                id,
+                label_utf16,
+                checked,
+            } => {
+                let idx = flat_out.len();
+                flat_out.push(FlatTrayDrawItem::Action {
+                    id: *id,
+                    label_utf16: label_utf16.clone(),
+                    checked: *checked,
+                });
+                level_indices.push(idx);
+            }
+            TrayMenuItemSpec::Separator => {
+                let idx = flat_out.len();
+                flat_out.push(FlatTrayDrawItem::Separator);
+                level_indices.push(idx);
+            }
+            TrayMenuItemSpec::Submenu {
+                label_utf16,
+                children,
+            } => {
+                let parent_idx = flat_out.len();
+                flat_out.push(FlatTrayDrawItem::Separator);
+                let child_indices = flatten_menu_specs(children, flat_out);
+                flat_out[parent_idx] = FlatTrayDrawItem::SubmenuParent {
+                    label_utf16: label_utf16.clone(),
+                    child_indices,
+                };
+                level_indices.push(parent_idx);
+            }
+        }
+    }
+    level_indices
 }
 
 #[repr(C)]
@@ -461,7 +577,8 @@ struct ActiveTrayMenu {
     sep_pen: HPEN,
     text_color: COLORREF,
     hover_text_color: COLORREF,
-    items: Vec<TrayMenuItemSpec>,
+    root_indices: Vec<usize>,
+    flat_items: Vec<FlatTrayDrawItem>,
 }
 
 impl ActiveTrayMenu {
@@ -531,6 +648,9 @@ impl ActiveTrayMenu {
         let hover_brush = unsafe { CreateSolidBrush(hover_color) };
         let sep_pen = unsafe { CreatePen(PS_SOLID, 1, sep_color) };
 
+        let mut flat_items = Vec::new();
+        let root_indices = flatten_menu_specs(&items, &mut flat_items);
+
         Self {
             dpi: safe_dpi,
             high_contrast,
@@ -542,7 +662,8 @@ impl ActiveTrayMenu {
             sep_pen,
             text_color,
             hover_text_color,
-            items,
+            root_indices,
+            flat_items,
         }
     }
 
@@ -558,7 +679,11 @@ impl ActiveTrayMenu {
         scale_by_dpi(28, self.dpi)
     }
 
-    unsafe fn populate_hmenu(&self, hmenu: HMENU) {
+    fn submenu_arrow_padding(&self) -> i32 {
+        scale_by_dpi(20, self.dpi)
+    }
+
+    unsafe fn apply_menu_bg_brush(&self, hmenu: HMENU) {
         if !self.bg_brush.is_null() {
             let menu_info = MENUINFO {
                 cbSize: size_of::<MENUINFO>() as u32,
@@ -573,40 +698,73 @@ impl ActiveTrayMenu {
                 SetMenuInfo(hmenu, &menu_info);
             }
         }
+    }
 
-        for (idx, item) in self.items.iter().enumerate() {
+    unsafe fn populate_hmenu_indices(&self, hmenu: HMENU, indices: &[usize]) {
+        unsafe {
+            self.apply_menu_bg_brush(hmenu);
+        }
+
+        for (pos, &flat_idx) in indices.iter().enumerate() {
+            let Some(item) = self.flat_items.get(flat_idx) else {
+                continue;
+            };
             let mut mii: MENUITEMINFOW = unsafe { zeroed() };
             mii.cbSize = size_of::<MENUITEMINFOW>() as u32;
-            // Use 1-based `dwItemData` so `0` can never alias the first menu item.
-            mii.dwItemData = idx + 1;
+            // Use 1-based `dwItemData` across all root + submenu items so `0` never aliases item #1.
+            mii.dwItemData = flat_idx + 1;
 
             match item {
-                TrayMenuItemSpec::Action { id, checked, .. } => {
+                FlatTrayDrawItem::Action { id, checked, .. } => {
                     mii.fMask = MIIM_FTYPE | MIIM_ID | MIIM_STATE | MIIM_DATA;
                     mii.fType = MFT_OWNERDRAW;
                     mii.wID = *id as u32;
                     mii.fState = MFS_ENABLED | if *checked { MFS_CHECKED } else { MFS_UNCHECKED };
                 }
-                TrayMenuItemSpec::Separator => {
+                FlatTrayDrawItem::Separator => {
                     mii.fMask = MIIM_FTYPE | MIIM_STATE | MIIM_DATA;
                     mii.fType = MFT_OWNERDRAW | MFT_SEPARATOR;
                     mii.fState = MFS_DISABLED;
                 }
+                FlatTrayDrawItem::SubmenuParent { child_indices, .. } => {
+                    let child_hmenu = unsafe { CreatePopupMenu() };
+                    if child_hmenu.is_null() {
+                        continue;
+                    }
+                    unsafe {
+                        self.populate_hmenu_indices(child_hmenu, child_indices);
+                    }
+                    mii.fMask = MIIM_FTYPE | MIIM_SUBMENU | MIIM_STATE | MIIM_DATA;
+                    mii.fType = MFT_OWNERDRAW;
+                    mii.fState = MFS_ENABLED;
+                    mii.hSubMenu = child_hmenu;
+                }
             }
 
-            unsafe {
-                InsertMenuItemW(hmenu, idx as u32, 1, &mii);
+            let inserted = unsafe { InsertMenuItemW(hmenu, pos as u32, 1, &mii) };
+            if inserted == 0 && !mii.hSubMenu.is_null() {
+                unsafe {
+                    DestroyMenu(mii.hSubMenu);
+                }
             }
+        }
+    }
+
+    unsafe fn populate_hmenu(&self, hmenu: HMENU) {
+        unsafe {
+            self.populate_hmenu_indices(hmenu, &self.root_indices);
         }
     }
 
     unsafe fn measure_item(&self, item_data: usize, reference_hwnd: HWND) -> Option<(u32, u32)> {
         let idx = item_data.checked_sub(1)?;
-        let item = self.items.get(idx)?;
+        let item = self.flat_items.get(idx)?;
 
         match item {
-            TrayMenuItemSpec::Separator => Some((1, scale_by_dpi(9, self.dpi) as u32)),
-            TrayMenuItemSpec::Action { label_utf16, .. } => {
+            FlatTrayDrawItem::Separator => Some((1, scale_by_dpi(9, self.dpi) as u32)),
+            FlatTrayDrawItem::Action { label_utf16, .. }
+            | FlatTrayDrawItem::SubmenuParent { label_utf16, .. } => {
+                let is_submenu = matches!(item, FlatTrayDrawItem::SubmenuParent { .. });
                 let hdc = unsafe { GetDC(reference_hwnd) };
                 let (text_w, text_h) = if !hdc.is_null() {
                     let old_font = if !self.hfont.is_null() {
@@ -652,8 +810,16 @@ impl ActiveTrayMenu {
 
                 let row_height =
                     (text_h + scale_by_dpi(10, self.dpi)).max(scale_by_dpi(26, self.dpi));
-                let desired_total_width =
-                    self.gutter_width() + self.text_gap() + text_w + self.right_padding();
+                let extra_arrow_pad = if is_submenu {
+                    self.submenu_arrow_padding()
+                } else {
+                    0
+                };
+                let desired_total_width = self.gutter_width()
+                    + self.text_gap()
+                    + text_w
+                    + self.right_padding()
+                    + extra_arrow_pad;
                 // Win32 automatically adds `SM_CXMENUCHECK` to `MEASUREITEMSTRUCT::itemWidth` for `ODT_MENU`.
                 let sys_check_w =
                     unsafe { GetSystemMetricsForDpi(SM_CXMENUCHECK, self.dpi) }.max(0);
@@ -670,7 +836,7 @@ impl ActiveTrayMenu {
         let Some(idx) = dis.itemData.checked_sub(1) else {
             return false;
         };
-        let Some(item) = self.items.get(idx) else {
+        let Some(item) = self.flat_items.get(idx) else {
             return false;
         };
         let hdc: HDC = dis.hDC;
@@ -696,7 +862,7 @@ impl ActiveTrayMenu {
         }
 
         match item {
-            TrayMenuItemSpec::Separator => {
+            FlatTrayDrawItem::Separator => {
                 let sep_left = rc.left + self.gutter_width();
                 let sep_right = (rc.right - scale_by_dpi(4, self.dpi)).max(sep_left + 1);
                 let mut drew_themed = false;
@@ -730,141 +896,172 @@ impl ActiveTrayMenu {
                     }
                 }
             }
-            TrayMenuItemSpec::Action {
+            FlatTrayDrawItem::Action {
                 label_utf16,
                 checked,
                 ..
             } => {
                 let is_hovered = (dis.itemState & (ODS_SELECTED | ODS_HOTLIGHT)) != 0;
-
-                // 2. Paint high-visibility sky-blue hover highlight (`#95CDFB`) when selected/hovered.
-                if is_hovered {
-                    let mut drew_themed_hot = false;
-                    if self.htheme != 0 && !self.high_contrast {
-                        drew_themed_hot = unsafe {
-                            DrawThemeBackground(
-                                self.htheme,
-                                hdc,
-                                MENU_POPUPITEM,
-                                MPI_HOT,
-                                &rc,
-                                null(),
-                            )
-                        } >= 0;
-                    }
-                    if !drew_themed_hot && !self.hover_brush.is_null() {
-                        unsafe {
-                            FillRect(hdc, &rc, self.hover_brush);
-                        }
-                    }
+                unsafe {
+                    self.paint_hover_check_and_label(
+                        hdc,
+                        &rc,
+                        label_utf16,
+                        *checked,
+                        is_hovered,
+                        false,
+                    );
                 }
-
-                // 3. Paint checkmark for active toggle items (e.g., Always on Top).
-                if *checked {
-                    let gutter_w = self.gutter_width();
-                    let row_h = (rc.bottom - rc.top).max(1);
-                    let check_box = scale_by_dpi(22, self.dpi).min(gutter_w).min(row_h);
-                    let chk_left = rc.left + (gutter_w - check_box) / 2;
-                    let chk_top = rc.top + (row_h - check_box) / 2;
-                    let mut rc_check = RECT {
-                        left: chk_left,
-                        top: chk_top,
-                        right: chk_left + check_box,
-                        bottom: chk_top + check_box,
-                    };
-
-                    let mut drew_themed_check = false;
-                    if self.htheme != 0 && !self.high_contrast {
-                        if !is_hovered {
-                            let _ = unsafe {
-                                DrawThemeBackground(
-                                    self.htheme,
-                                    hdc,
-                                    MENU_POPUPCHECKBACKGROUND,
-                                    MCB_NORMAL,
-                                    &rc_check,
-                                    null(),
-                                )
-                            };
-                        }
-                        drew_themed_check = unsafe {
-                            DrawThemeBackground(
-                                self.htheme,
-                                hdc,
-                                MENU_POPUPCHECK,
-                                MC_CHECKMARKNORMAL,
-                                &rc_check,
-                                null(),
-                            )
-                        } >= 0;
-                    }
-
-                    if !drew_themed_check {
-                        let check_glyph: [u16; 1] = [0x2713];
-                        let old_font = if !self.hfont.is_null() {
-                            unsafe { SelectObject(hdc, self.hfont) }
-                        } else {
-                            null_mut()
-                        };
-                        let fg = if is_hovered {
-                            self.hover_text_color
-                        } else {
-                            self.text_color
-                        };
-                        unsafe {
-                            SetBkMode(hdc, TRANSPARENT as i32);
-                            SetTextColor(hdc, fg);
-                            DrawTextW(
-                                hdc,
-                                check_glyph.as_ptr(),
-                                check_glyph.len() as i32,
-                                &mut rc_check,
-                                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
-                            );
-                            if !old_font.is_null() {
-                                SelectObject(hdc, old_font);
-                            }
-                        }
-                    }
-                }
-
-                // 4. Paint crisp menu label text.
-                if !label_utf16.is_empty() {
-                    let old_font = if !self.hfont.is_null() {
-                        unsafe { SelectObject(hdc, self.hfont) }
-                    } else {
-                        null_mut()
-                    };
-                    let fg = if is_hovered {
-                        self.hover_text_color
-                    } else {
-                        self.text_color
-                    };
-                    let mut rc_text = RECT {
-                        left: rc.left + self.gutter_width() + self.text_gap(),
-                        top: rc.top,
-                        right: (rc.right - scale_by_dpi(8, self.dpi)).max(rc.left + 1),
-                        bottom: rc.bottom,
-                    };
-                    unsafe {
-                        SetBkMode(hdc, TRANSPARENT as i32);
-                        SetTextColor(hdc, fg);
-                        DrawTextW(
-                            hdc,
-                            label_utf16.as_ptr(),
-                            label_utf16.len() as i32,
-                            &mut rc_text,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
-                        );
-                        if !old_font.is_null() {
-                            SelectObject(hdc, old_font);
-                        }
-                    }
+            }
+            FlatTrayDrawItem::SubmenuParent { label_utf16, .. } => {
+                let is_hovered = (dis.itemState & (ODS_SELECTED | ODS_HOTLIGHT)) != 0;
+                unsafe {
+                    self.paint_hover_check_and_label(
+                        hdc,
+                        &rc,
+                        label_utf16,
+                        false,
+                        is_hovered,
+                        true,
+                    );
                 }
             }
         }
 
         true
+    }
+
+    unsafe fn paint_hover_check_and_label(
+        &self,
+        hdc: HDC,
+        rc: &RECT,
+        label_utf16: &[u16],
+        checked: bool,
+        is_hovered: bool,
+        reserve_submenu_arrow: bool,
+    ) {
+        // 2. Paint high-visibility sky-blue hover highlight (`#95CDFB`) when selected/hovered.
+        if is_hovered {
+            let mut drew_themed_hot = false;
+            if self.htheme != 0 && !self.high_contrast {
+                drew_themed_hot = unsafe {
+                    DrawThemeBackground(self.htheme, hdc, MENU_POPUPITEM, MPI_HOT, rc, null())
+                } >= 0;
+            }
+            if !drew_themed_hot && !self.hover_brush.is_null() {
+                unsafe {
+                    FillRect(hdc, rc, self.hover_brush);
+                }
+            }
+        }
+
+        // 3. Paint checkmark for active toggle / radio items.
+        if checked {
+            let gutter_w = self.gutter_width();
+            let row_h = (rc.bottom - rc.top).max(1);
+            let check_box = scale_by_dpi(22, self.dpi).min(gutter_w).min(row_h);
+            let chk_left = rc.left + (gutter_w - check_box) / 2;
+            let chk_top = rc.top + (row_h - check_box) / 2;
+            let mut rc_check = RECT {
+                left: chk_left,
+                top: chk_top,
+                right: chk_left + check_box,
+                bottom: chk_top + check_box,
+            };
+
+            let mut drew_themed_check = false;
+            if self.htheme != 0 && !self.high_contrast {
+                if !is_hovered {
+                    let _ = unsafe {
+                        DrawThemeBackground(
+                            self.htheme,
+                            hdc,
+                            MENU_POPUPCHECKBACKGROUND,
+                            MCB_NORMAL,
+                            &rc_check,
+                            null(),
+                        )
+                    };
+                }
+                drew_themed_check = unsafe {
+                    DrawThemeBackground(
+                        self.htheme,
+                        hdc,
+                        MENU_POPUPCHECK,
+                        MC_CHECKMARKNORMAL,
+                        &rc_check,
+                        null(),
+                    )
+                } >= 0;
+            }
+
+            if !drew_themed_check {
+                let check_glyph: [u16; 1] = [0x2713];
+                let old_font = if !self.hfont.is_null() {
+                    unsafe { SelectObject(hdc, self.hfont) }
+                } else {
+                    null_mut()
+                };
+                let fg = if is_hovered {
+                    self.hover_text_color
+                } else {
+                    self.text_color
+                };
+                unsafe {
+                    SetBkMode(hdc, TRANSPARENT as i32);
+                    SetTextColor(hdc, fg);
+                    DrawTextW(
+                        hdc,
+                        check_glyph.as_ptr(),
+                        check_glyph.len() as i32,
+                        &mut rc_check,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+                    );
+                    if !old_font.is_null() {
+                        SelectObject(hdc, old_font);
+                    }
+                }
+            }
+        }
+
+        // 4. Paint crisp menu label text.
+        if !label_utf16.is_empty() {
+            let old_font = if !self.hfont.is_null() {
+                unsafe { SelectObject(hdc, self.hfont) }
+            } else {
+                null_mut()
+            };
+            let fg = if is_hovered {
+                self.hover_text_color
+            } else {
+                self.text_color
+            };
+            let right_inset = if reserve_submenu_arrow {
+                scale_by_dpi(8, self.dpi) + self.submenu_arrow_padding()
+            } else {
+                scale_by_dpi(8, self.dpi)
+            };
+            let mut rc_text = RECT {
+                left: rc.left + self.gutter_width() + self.text_gap(),
+                top: rc.top,
+                right: (rc.right - right_inset).max(rc.left + 1),
+                bottom: rc.bottom,
+            };
+            unsafe {
+                SetBkMode(hdc, TRANSPARENT as i32);
+                SetTextColor(hdc, fg);
+                DrawTextW(
+                    hdc,
+                    label_utf16.as_ptr(),
+                    label_utf16.len() as i32,
+                    &mut rc_text,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+                );
+                if !old_font.is_null() {
+                    SelectObject(hdc, old_font);
+                }
+            }
+        }
     }
 }
 
@@ -993,12 +1190,15 @@ unsafe fn create_hicon_from_rgba(size: u32, rgba: &[u8]) -> HICON {
     hicon
 }
 
-/// CRITICAL INVARIANT: Never call `egui_ctx.request_repaint()` when `IsWindowVisible(main_hwnd) == 0`,
-/// because `eframe 0.31.1` + `winit 0.30.13` sets `ControlFlow::Poll` and waits for `WM_PAINT`, which
-/// Win32 never synthesizes on hidden (`SW_HIDE`) windows.
-unsafe fn request_repaint_if_main_visible(main_hwnd: HWND, egui_ctx: &egui::Context) {
-    if !main_hwnd.is_null() && unsafe { IsWindowVisible(main_hwnd) } != 0 {
-        egui_ctx.request_repaint();
+/// CRITICAL INVARIANT: Never call `egui_ctx.request_repaint()` when `window_hidden == true` or
+/// `IsWindowVisible(main_hwnd) == 0`, because `eframe 0.31.1` + `winit 0.30.13` sets `ControlFlow::Poll`
+/// and waits for `WM_PAINT`, which Win32 never synthesizes on hidden (`SW_HIDE`) windows.
+unsafe fn request_repaint_if_main_visible(state: &HelperWindowState) {
+    if !state.is_window_hidden()
+        && !state.main_hwnd.is_null()
+        && unsafe { IsWindowVisible(state.main_hwnd) } != 0
+    {
+        state.egui_ctx.request_repaint();
     }
 }
 
@@ -1097,7 +1297,7 @@ unsafe fn sync_all_hotkeys(helper_hwnd: HWND, state: &HelperWindowState) {
         ocr_status,
     });
     unsafe {
-        request_repaint_if_main_visible(state.main_hwnd, &state.egui_ctx);
+        request_repaint_if_main_visible(state);
     }
 }
 
@@ -1105,15 +1305,16 @@ unsafe fn toggle_main_window_visibility(state: &HelperWindowState) {
     if unsafe { is_main_window_visible_on_screen(state.main_hwnd) } {
         let _ = state.evt_tx.send(TrayEvent::HideWindowToTray);
         unsafe {
-            request_repaint_if_main_visible(state.main_hwnd, &state.egui_ctx);
+            request_repaint_if_main_visible(state);
         }
     } else {
         unsafe {
             safe_wake_main_window(state.main_hwnd);
         }
+        state.set_window_hidden(false);
         let _ = state.evt_tx.send(TrayEvent::ShowAndFocusWindow);
         unsafe {
-            request_repaint_if_main_visible(state.main_hwnd, &state.egui_ctx);
+            request_repaint_if_main_visible(state);
         }
     }
 }
@@ -1169,6 +1370,38 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &HelperWindowState) {
         &format!("{}秒後切り取り", snap.ocr_delay_secs),
         false,
     ));
+
+    let ocr_submenu_children = if snap.installed_ocr_models.is_empty() {
+        vec![TrayMenuItemSpec::action(
+            ID_TRAY_SETTINGS,
+            "モデル未導入 (設定を開く)...",
+            false,
+        )]
+    } else {
+        let mut children =
+            Vec::with_capacity(snap.installed_ocr_models.len().min(ID_TRAY_OCR_MODEL_MAX_COUNT) + 2);
+        for (idx, (model_id, display_name)) in snap
+            .installed_ocr_models
+            .iter()
+            .take(ID_TRAY_OCR_MODEL_MAX_COUNT)
+            .enumerate()
+        {
+            children.push(TrayMenuItemSpec::action(
+                (ID_TRAY_OCR_MODEL_BASE as usize) + idx,
+                display_name,
+                model_id == &snap.active_ocr_model_id,
+            ));
+        }
+        children.push(TrayMenuItemSpec::Separator);
+        children.push(TrayMenuItemSpec::action(
+            ID_TRAY_SETTINGS,
+            "OCRモデル管理...",
+            false,
+        ));
+        children
+    };
+    specs.push(TrayMenuItemSpec::submenu("OCRモデル切替", ocr_submenu_children));
+
     specs.push(TrayMenuItemSpec::Separator);
     specs.push(TrayMenuItemSpec::action(
         ID_TRAY_ALWAYS_ON_TOP,
@@ -1258,20 +1491,22 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &HelperWindowState) {
             }
             let _ = state.evt_tx.send(TrayEvent::SetAlwaysOnTop(next));
             unsafe {
-                request_repaint_if_main_visible(state.main_hwnd, &state.egui_ctx);
+                request_repaint_if_main_visible(state);
             }
         }
         ID_TRAY_SETTINGS => {
             unsafe {
                 safe_wake_main_window(state.main_hwnd);
             }
+            state.set_window_hidden(false);
             let _ = state.evt_tx.send(TrayEvent::OpenSettings);
             unsafe {
-                request_repaint_if_main_visible(state.main_hwnd, &state.egui_ctx);
+                request_repaint_if_main_visible(state);
             }
         }
         ID_TRAY_EXIT => {
             state.exit_requested.store(true, Ordering::SeqCst);
+            state.set_window_hidden(false);
             let _ = state.evt_tx.send(TrayEvent::ExitRequested);
             if !state.main_hwnd.is_null() {
                 unsafe {
@@ -1279,7 +1514,31 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &HelperWindowState) {
                         ShowWindow(state.main_hwnd, SW_SHOWNOACTIVATE);
                     }
                     PostMessageW(state.main_hwnd, WM_CLOSE, 0, 0);
-                    request_repaint_if_main_visible(state.main_hwnd, &state.egui_ctx);
+                    request_repaint_if_main_visible(state);
+                }
+            }
+        }
+        model_cmd
+            if model_cmd >= (ID_TRAY_OCR_MODEL_BASE as usize)
+                && model_cmd < (ID_TRAY_OCR_MODEL_BASE as usize) + ID_TRAY_OCR_MODEL_MAX_COUNT =>
+        {
+            let model_idx = model_cmd - (ID_TRAY_OCR_MODEL_BASE as usize);
+            if let Some((selected_id, _)) = snap.installed_ocr_models.get(model_idx) {
+                {
+                    let mut guard = state
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.active_ocr_model_id = selected_id.clone();
+                }
+                if let Some(ctrl) = &ctrl_opt {
+                    ctrl.set_active_ocr_model_id(selected_id.clone());
+                }
+                let _ = state
+                    .evt_tx
+                    .send(TrayEvent::SelectOcrModel(selected_id.clone()));
+                unsafe {
+                    request_repaint_if_main_visible(state);
                 }
             }
         }
@@ -1447,9 +1706,10 @@ unsafe extern "system" fn helper_wnd_proc(
                 unsafe {
                     safe_wake_main_window(state.main_hwnd);
                 }
+                state.set_window_hidden(false);
                 let _ = state.evt_tx.send(TrayEvent::ShowAndFocusWindow);
                 unsafe {
-                    request_repaint_if_main_visible(state.main_hwnd, &state.egui_ctx);
+                    request_repaint_if_main_visible(state);
                 }
                 0
             } else if state.taskbar_created_msg_id != 0 && msg == state.taskbar_created_msg_id {
@@ -1470,6 +1730,7 @@ fn run_win32_tray_thread(
     egui_ctx: egui::Context,
     shared: Arc<Mutex<TraySharedSnapshot>>,
     capture_ctrl: Arc<Mutex<Option<Arc<CaptureController>>>>,
+    window_hidden_ref: Arc<Mutex<Arc<AtomicBool>>>,
     exit_requested: Arc<AtomicBool>,
     helper_hwnd_out: Arc<AtomicIsize>,
     evt_tx: Sender<TrayEvent>,
@@ -1542,6 +1803,7 @@ fn run_win32_tray_thread(
             egui_ctx,
             shared,
             capture_ctrl,
+            window_hidden_ref,
             exit_requested,
             evt_tx,
             nid: RefCell::new(nid),
@@ -1817,6 +2079,122 @@ mod tests {
             menu_96.populate_hmenu(hmenu);
             assert_eq!(GetMenuItemCount(hmenu), 4);
             assert_ne!(DestroyMenu(hmenu), 0);
+        }
+    }
+
+    #[test]
+    fn owner_drawn_tray_submenu_populates_child_hmenu_and_renders_checked_ocr_items() {
+        use std::collections::HashSet;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemInfoW, GetSubMenu,
+        };
+
+        let specs = vec![
+            TrayMenuItemSpec::action(ID_TRAY_OCR_NOW, "切り取り", false),
+            TrayMenuItemSpec::submenu(
+                "OCRモデル切替",
+                vec![
+                    TrayMenuItemSpec::action(
+                        ID_TRAY_OCR_MODEL_BASE as usize,
+                        "英語OCR (高耐性・複雑背景)",
+                        true,
+                    ),
+                    TrayMenuItemSpec::action(
+                        (ID_TRAY_OCR_MODEL_BASE as usize) + 1,
+                        "日本語・英語 (標準印刷)",
+                        false,
+                    ),
+                    TrayMenuItemSpec::Separator,
+                    TrayMenuItemSpec::action(ID_TRAY_SETTINGS, "OCRモデル管理...", false),
+                ],
+            ),
+            TrayMenuItemSpec::action(ID_TRAY_SETTINGS, "OCRモデル切替", false),
+        ];
+
+        unsafe {
+            let menu = ActiveTrayMenu::new(96, specs);
+            // Total flattened items: 3 root items + 4 submenu children = 7 items (1-based 1..=7)
+            assert_eq!(menu.flat_items.len(), 7);
+
+            // Submenu parent item (#2) reserves extra right padding for submenu arrow vs plain Action (#7) with same text
+            let (w_submenu_parent, h_submenu_parent) = menu.measure_item(2, null_mut()).unwrap();
+            let (w_plain_action, _) = menu.measure_item(7, null_mut()).unwrap();
+            assert!(
+                w_submenu_parent >= w_plain_action + 16,
+                "Submenu parent width ({w_submenu_parent}) must reserve right arrow padding above plain action ({w_plain_action})"
+            );
+            assert!(h_submenu_parent >= 26);
+
+            let root_hmenu = CreatePopupMenu();
+            assert!(!root_hmenu.is_null());
+            menu.populate_hmenu(root_hmenu);
+            assert_eq!(GetMenuItemCount(root_hmenu), 3);
+
+            // Verify child HMENU is attached at root index 1 ("OCRモデル切替") with 4 child items
+            let child_hmenu = GetSubMenu(root_hmenu, 1);
+            assert!(
+                !child_hmenu.is_null(),
+                "Expected valid child HMENU attached to submenu parent"
+            );
+            assert_eq!(GetMenuItemCount(child_hmenu), 4);
+
+            // Verify every root and child item carries a unique 1-based `dwItemData`
+            let mut seen_item_data = HashSet::new();
+            for pos in 0..3 {
+                let mut mii: MENUITEMINFOW = zeroed();
+                mii.cbSize = size_of::<MENUITEMINFOW>() as u32;
+                mii.fMask = MIIM_DATA;
+                assert_ne!(GetMenuItemInfoW(root_hmenu, pos, 1, &mut mii), 0);
+                assert!(mii.dwItemData >= 1 && mii.dwItemData <= 7);
+                assert!(seen_item_data.insert(mii.dwItemData));
+            }
+            for pos in 0..4 {
+                let mut mii: MENUITEMINFOW = zeroed();
+                mii.cbSize = size_of::<MENUITEMINFOW>() as u32;
+                mii.fMask = MIIM_DATA | MIIM_ID | MIIM_STATE;
+                assert_ne!(GetMenuItemInfoW(child_hmenu, pos, 1, &mut mii), 0);
+                assert!(mii.dwItemData >= 1 && mii.dwItemData <= 7);
+                assert!(seen_item_data.insert(mii.dwItemData));
+                if pos == 0 {
+                    assert_eq!(mii.wID, ID_TRAY_OCR_MODEL_BASE);
+                    assert_ne!(mii.fState & MFS_CHECKED, 0);
+                } else if pos == 1 {
+                    assert_eq!(mii.wID, ID_TRAY_OCR_MODEL_BASE + 1);
+                    assert_eq!(mii.fState & MFS_CHECKED, 0);
+                }
+            }
+            assert_eq!(seen_item_data.len(), 7);
+
+            // Offscreen DIB rendering of submenu parent (normal & hovered) and checked child item (#3)
+            if !menu.high_contrast {
+                let w = 240;
+                let h = 28;
+                let (stride, sub_hot_buf) = render_menu_item_to_rgb24(&menu, 2, ODS_SELECTED, w, h);
+                let (hot_r, _hot_g, hot_b) = pixel_rgb_at(&sub_hot_buf, stride, 225, 14);
+                assert!(
+                    hot_b >= 230 && hot_b > hot_r.saturating_add(50),
+                    "Hovered submenu parent must render sky-blue highlight"
+                );
+
+                let (_, checked_child_buf) = render_menu_item_to_rgb24(&menu, 3, 0, w, h);
+                let mut found_check_px = false;
+                for y in 2..(h as usize - 2) {
+                    for x in 2..(menu.gutter_width() as usize - 2) {
+                        let (r, g, b) = pixel_rgb_at(&checked_child_buf, stride, x, y);
+                        if r < 100 && g < 100 && b < 100 {
+                            found_check_px = true;
+                            break;
+                        }
+                    }
+                }
+                assert!(
+                    found_check_px,
+                    "Checked OCR submenu item must render visible checkmark in left gutter"
+                );
+            }
+
+            // Destroy root HMENU (which recursively destroys child HMENU) BEFORE dropping `ActiveTrayMenu`
+            assert_ne!(DestroyMenu(root_hmenu), 0);
         }
     }
 }

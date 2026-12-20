@@ -1,0 +1,787 @@
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+
+use crate::config::write_json_atomic;
+use crate::ocr::OcrWorkerEvent;
+use crate::ocr::manifest::{
+    ModelFileSpec, OcrModelCatalogEntry, is_allowed_http_source_url, is_compatible_with_app,
+    is_loopback_http_url,
+};
+use crate::ocr::sha256::Sha256;
+use crate::ocr::storage::{
+    InstalledFileRecord, InstalledModelConfig, MODEL_CONFIG_FILENAME,
+};
+
+const DOWNLOAD_CHUNK_BYTES: usize = 65_536;
+const PROGRESS_THROTTLE_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone)]
+pub struct DownloadProgressUpdate {
+    pub model_id: String,
+    pub file_index: usize,
+    pub file_count: usize,
+    pub filename: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadOutcome {
+    Installed,
+    Canceled,
+    Failed(String),
+}
+
+fn onnx_validation_temp_path(part_path: &Path) -> PathBuf {
+    let fname = part_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("model.onnx.part");
+    let stem = fname
+        .strip_suffix(".onnx.part")
+        .or_else(|| fname.strip_suffix(".part"))
+        .unwrap_or(fname);
+    part_path.with_file_name(format!("{stem}.part.onnx"))
+}
+
+fn cleanup_part_files(paths: &[PathBuf]) {
+    for p in paths {
+        let _ = fs::remove_file(p);
+        let _ = fs::remove_file(onnx_validation_temp_path(p));
+    }
+}
+
+fn validate_staged_part_file(spec: &ModelFileSpec, part_path: &Path) -> Result<(), String> {
+    if spec.role.is_onnx() {
+        // `rten::Model::load_file` dispatches ONNX vs FlatBuffers by `.onnx` extension, so
+        // temporarily expose `<stem>.part.onnx` on the same directory for zero-copy validation.
+        let check_onnx_path = onnx_validation_temp_path(part_path);
+        let _ = fs::remove_file(&check_onnx_path);
+        fs::rename(part_path, &check_onnx_path).map_err(|e| {
+            format!(
+                "一時ファイル {} のONNX検証準備に失敗しました: {e}",
+                part_path.display()
+            )
+        })?;
+
+        // Load and immediately drop `rten::Model` so ONNX graph integrity is verified without retaining RAM.
+        let load_res = rten::Model::load_file(&check_onnx_path);
+        if let Err(e) = load_res {
+            let _ = fs::remove_file(&check_onnx_path);
+            return Err(format!(
+                "{} のONNXモデル検証に失敗しました (破損または不正なデータ): {e}",
+                spec.filename
+            ));
+        }
+        drop(load_res);
+
+        fs::rename(&check_onnx_path, part_path).map_err(|e| {
+            let _ = fs::remove_file(&check_onnx_path);
+            format!(
+                "検証済み一時ファイル {} の復元に失敗しました: {e}",
+                part_path.display()
+            )
+        })?;
+        Ok(())
+    } else if spec.role.is_text_asset() {
+        let bytes = fs::read(part_path).map_err(|e| {
+            format!(
+                "{} の検証用読み込みに失敗しました: {e}",
+                spec.filename
+            )
+        })?;
+        if bytes.is_empty() {
+            return Err(format!("{} が空ファイルです。", spec.filename));
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|e| {
+            format!(
+                "{} が有効なUTF-8テキストではありません: {e}",
+                spec.filename
+            )
+        })?;
+        if text.trim().is_empty() {
+            return Err(format!("{} の辞書・語彙データが空です。", spec.filename));
+        }
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+
+/// Synchronous, deterministic 64 KB streaming downloader & atomic installer.
+/// Writes solely to `<filename>.part` until ALL files pass size, SHA-256, and `rten`/UTF-8 validation,
+/// preserving any previously installed version on error or cancellation.
+pub fn download_and_install_model_sync(
+    mut entry: OcrModelCatalogEntry,
+    models_dir: &Path,
+    cancel_flag: &AtomicBool,
+    mut on_progress: impl FnMut(DownloadProgressUpdate),
+) -> DownloadOutcome {
+    if let Err(err) = entry.validate_and_normalize() {
+        return DownloadOutcome::Failed(err);
+    }
+    if !entry.engine_type.is_supported_in_current_build() {
+        return DownloadOutcome::Failed(format!(
+            "モデル「{}」のエンジン形式はこのバージョンでは非対応です。",
+            entry.display_name
+        ));
+    }
+    if !is_compatible_with_app(&entry.min_app_version) {
+        return DownloadOutcome::Failed(format!(
+            "モデル「{}」を利用するにはアプリの新しいバージョン (v{} 以上) が必要です。",
+            entry.display_name, entry.min_app_version
+        ));
+    }
+    for spec in &entry.files {
+        if !is_allowed_http_source_url(&spec.url) {
+            return DownloadOutcome::Failed(format!(
+                "{} のダウンロードURLが不正または非HTTPSです。",
+                spec.filename
+            ));
+        }
+    }
+
+    if cancel_flag.load(Ordering::SeqCst) {
+        return DownloadOutcome::Canceled;
+    }
+
+    let model_dir = models_dir.join(&entry.id);
+    if let Err(e) = fs::create_dir_all(&model_dir) {
+        return DownloadOutcome::Failed(format!(
+            "モデル保存先 {} の作成に失敗しました: {e}",
+            model_dir.display()
+        ));
+    }
+
+    let mut client_builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(300));
+    if entry.files.iter().all(|f| is_loopback_http_url(&f.url)) {
+        client_builder = client_builder.no_proxy();
+    }
+    let client = match client_builder.build() {
+        Ok(c) => c,
+        Err(e) => {
+            return DownloadOutcome::Failed(format!("HTTPクライアントの初期化に失敗しました: {e}"));
+        }
+    };
+
+    let total_files = entry.files.len();
+    let mut all_part_paths: Vec<PathBuf> = Vec::with_capacity(total_files);
+    let mut validated_files: Vec<(ModelFileSpec, PathBuf, PathBuf, u64, String)> =
+        Vec::with_capacity(total_files);
+    let mut chunk_buf = vec![0u8; DOWNLOAD_CHUNK_BYTES];
+
+    for (idx, file_spec) in entry.files.iter().enumerate() {
+        if cancel_flag.load(Ordering::SeqCst) {
+            cleanup_part_files(&all_part_paths);
+            return DownloadOutcome::Canceled;
+        }
+
+        let part_path = model_dir.join(format!("{}.part", file_spec.filename));
+        let final_path = model_dir.join(&file_spec.filename);
+        let _ = fs::remove_file(&part_path);
+        all_part_paths.push(part_path.clone());
+
+        let mut resp = match client.get(&file_spec.url).send() {
+            Ok(r) => r,
+            Err(e) => {
+                cleanup_part_files(&all_part_paths);
+                return DownloadOutcome::Failed(format!(
+                    "{} のダウンロード通信に失敗しました: {e}",
+                    file_spec.filename
+                ));
+            }
+        };
+
+        let status = resp.status();
+        if !status.is_success() {
+            cleanup_part_files(&all_part_paths);
+            return DownloadOutcome::Failed(format!(
+                "{} のダウンロードに失敗しました (HTTP {status})",
+                file_spec.filename
+            ));
+        }
+
+        let expected_total = resp
+            .content_length()
+            .filter(|&len| len > 0)
+            .or_else(|| (file_spec.approx_bytes > 0).then_some(file_spec.approx_bytes));
+
+        on_progress(DownloadProgressUpdate {
+            model_id: entry.id.clone(),
+            file_index: idx + 1,
+            file_count: total_files,
+            filename: file_spec.filename.clone(),
+            downloaded_bytes: 0,
+            total_bytes: expected_total,
+        });
+
+        let mut part_file = match File::create(&part_path) {
+            Ok(f) => f,
+            Err(e) => {
+                cleanup_part_files(&all_part_paths);
+                return DownloadOutcome::Failed(format!(
+                    "一時ファイル {} の作成に失敗しました: {e}",
+                    part_path.display()
+                ));
+            }
+        };
+
+        let mut hasher = Sha256::new();
+        let mut downloaded_bytes = 0u64;
+        let mut last_emit = Instant::now();
+
+        loop {
+            if cancel_flag.load(Ordering::SeqCst) {
+                drop(part_file);
+                cleanup_part_files(&all_part_paths);
+                return DownloadOutcome::Canceled;
+            }
+
+            let n = match resp.read(&mut chunk_buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    drop(part_file);
+                    cleanup_part_files(&all_part_paths);
+                    return DownloadOutcome::Failed(format!(
+                        "{} の受信中に通信エラーが発生しました: {e}",
+                        file_spec.filename
+                    ));
+                }
+            };
+
+            if cancel_flag.load(Ordering::SeqCst) {
+                drop(part_file);
+                cleanup_part_files(&all_part_paths);
+                return DownloadOutcome::Canceled;
+            }
+
+            if n == 0 {
+                break;
+            }
+
+            if let Err(e) = part_file.write_all(&chunk_buf[..n]) {
+                drop(part_file);
+                cleanup_part_files(&all_part_paths);
+                return DownloadOutcome::Failed(format!(
+                    "一時ファイル {} への書き込みに失敗しました: {e}",
+                    part_path.display()
+                ));
+            }
+
+            hasher.update(&chunk_buf[..n]);
+            downloaded_bytes += n as u64;
+
+            if last_emit.elapsed() >= PROGRESS_THROTTLE_INTERVAL {
+                on_progress(DownloadProgressUpdate {
+                    model_id: entry.id.clone(),
+                    file_index: idx + 1,
+                    file_count: total_files,
+                    filename: file_spec.filename.clone(),
+                    downloaded_bytes,
+                    total_bytes: expected_total,
+                });
+                last_emit = Instant::now();
+            }
+        }
+
+        if let Err(e) = part_file.flush() {
+            drop(part_file);
+            cleanup_part_files(&all_part_paths);
+            return DownloadOutcome::Failed(format!(
+                "一時ファイル {} のフラッシュに失敗しました: {e}",
+                part_path.display()
+            ));
+        }
+        let _ = part_file.sync_all();
+        drop(part_file);
+
+        on_progress(DownloadProgressUpdate {
+            model_id: entry.id.clone(),
+            file_index: idx + 1,
+            file_count: total_files,
+            filename: file_spec.filename.clone(),
+            downloaded_bytes,
+            total_bytes: Some(downloaded_bytes.max(expected_total.unwrap_or(0))),
+        });
+
+        if downloaded_bytes < file_spec.min_bytes {
+            cleanup_part_files(&all_part_paths);
+            return DownloadOutcome::Failed(format!(
+                "{} のファイルサイズが小さすぎます ({} bytes < 最小 {} bytes)",
+                file_spec.filename, downloaded_bytes, file_spec.min_bytes
+            ));
+        }
+
+        let actual_sha = hasher.finalize_hex();
+        if let Some(expected_sha) = &file_spec.sha256
+            && !actual_sha.eq_ignore_ascii_case(expected_sha)
+        {
+            cleanup_part_files(&all_part_paths);
+            return DownloadOutcome::Failed(format!(
+                "{} のSHA-256ハッシュ検証に失敗しました (期待値: {}, 実際: {})",
+                file_spec.filename, expected_sha, actual_sha
+            ));
+        }
+
+        if let Err(err) = validate_staged_part_file(file_spec, &part_path) {
+            cleanup_part_files(&all_part_paths);
+            return DownloadOutcome::Failed(err);
+        }
+
+        validated_files.push((
+            file_spec.clone(),
+            part_path,
+            final_path,
+            downloaded_bytes,
+            actual_sha,
+        ));
+    }
+
+    if cancel_flag.load(Ordering::SeqCst) {
+        cleanup_part_files(&all_part_paths);
+        return DownloadOutcome::Canceled;
+    }
+
+    // All `.part` files passed verification: promote every `.part` -> final filename and write `model_config.json`.
+    let mut installed_records = Vec::with_capacity(validated_files.len());
+    for (spec, part_path, final_path, bytes, sha) in validated_files {
+        if let Err(e) = fs::rename(&part_path, &final_path) {
+            cleanup_part_files(&all_part_paths);
+            return DownloadOutcome::Failed(format!(
+                "{} へのアトミック配置に失敗しました: {e}",
+                final_path.display()
+            ));
+        }
+        installed_records.push(InstalledFileRecord {
+            role: spec.role,
+            filename: spec.filename,
+            bytes,
+            sha256: Some(sha),
+        });
+    }
+
+    let installed_cfg = InstalledModelConfig::from_catalog_entry(&entry, installed_records);
+    let cfg_json = match serde_json::to_string_pretty(&installed_cfg) {
+        Ok(s) => s,
+        Err(e) => {
+            return DownloadOutcome::Failed(format!(
+                "model_config.json のシリアライズに失敗しました: {e}"
+            ));
+        }
+    };
+    if let Err(err) = write_json_atomic(&model_dir.join(MODEL_CONFIG_FILENAME), cfg_json.as_bytes())
+    {
+        return DownloadOutcome::Failed(err);
+    }
+
+    DownloadOutcome::Installed
+}
+
+pub fn spawn_ocr_model_download(
+    entry: OcrModelCatalogEntry,
+    models_dir: PathBuf,
+    cancel_flag: Arc<AtomicBool>,
+    window_hidden: Arc<AtomicBool>,
+    ctx: egui::Context,
+    evt_tx: Sender<OcrWorkerEvent>,
+) {
+    let _ = thread::Builder::new()
+        .name("onnx-model-downloader".to_string())
+        .spawn(move || {
+            let notify_repaint = || {
+                if !window_hidden.load(Ordering::SeqCst) {
+                    ctx.request_repaint();
+                }
+            };
+
+            let model_id = entry.id.clone();
+            let outcome = download_and_install_model_sync(
+                entry,
+                &models_dir,
+                &cancel_flag,
+                |progress| {
+                    let _ = evt_tx.send(OcrWorkerEvent::ModelDownloadProgress {
+                        model_id: progress.model_id,
+                        file_index: progress.file_index,
+                        file_count: progress.file_count,
+                        filename: progress.filename,
+                        downloaded_bytes: progress.downloaded_bytes,
+                        total_bytes: progress.total_bytes,
+                    });
+                    notify_repaint();
+                },
+            );
+
+            match outcome {
+                DownloadOutcome::Installed => {
+                    let _ = evt_tx.send(OcrWorkerEvent::ModelDownloadFinished {
+                        model_id,
+                        result: Ok(()),
+                    });
+                }
+                DownloadOutcome::Canceled => {
+                    let _ = evt_tx.send(OcrWorkerEvent::ModelDownloadCanceled { model_id });
+                }
+                DownloadOutcome::Failed(err) => {
+                    let _ = evt_tx.send(OcrWorkerEvent::ModelDownloadFinished {
+                        model_id,
+                        result: Err(err),
+                    });
+                }
+            }
+            notify_repaint();
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ocr::manifest::{
+        DecodeConfig, ModelFileRole, OcrEngineType, PreprocessConfig, TensorIoConfig,
+    };
+    use crate::ocr::sha256::hash_bytes_hex;
+    use crate::ocr::storage::inspect_ready_installed_model_in_dir;
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicU64;
+
+    static DL_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDlDir(PathBuf);
+
+    impl TempDlDir {
+        fn new(label: &str) -> Self {
+            let id = DL_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "azure_translator_tool_dl_test_{}_{}_{}",
+                std::process::id(),
+                label,
+                id
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDlDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn push_protobuf_varint(out: &mut Vec<u8>, mut val: usize) {
+        while val >= 0x80 {
+            out.push(((val as u8) & 0x7F) | 0x80);
+            val >>= 7;
+        }
+        out.push(val as u8);
+    }
+
+    /// Builds a valid >135 KB multi-chunk ONNX `ModelProto` binary that passes `rten::Model::load_file`.
+    fn build_synthetic_valid_onnx_bytes(marker_byte: u8, doc_len: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(doc_len + 32);
+        // field 1: ir_version = 7
+        out.extend_from_slice(&[0x08, 0x07]);
+        // field 6: doc_string (length-delimited padding so payload spans >2 x 64 KB chunks)
+        out.push(0x32);
+        push_protobuf_varint(&mut out, doc_len);
+        out.extend(std::iter::repeat_n(marker_byte, doc_len));
+        // field 7: graph = GraphProto { name = "test" }
+        out.extend_from_slice(&[0x3A, 0x06, 0x12, 0x04, b't', b'e', b's', b't']);
+        // field 8: opset_import = OperatorSetIdProto { version = 13 }
+        out.extend_from_slice(&[0x42, 0x02, 0x10, 0x0D]);
+        out
+    }
+
+    struct LoopbackServerGuard {
+        base_url: String,
+        stop_flag: Arc<AtomicBool>,
+        join_handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl LoopbackServerGuard {
+        fn spawn(
+            routes: Vec<(String, Vec<u8>, bool)>,
+            trigger_cancel_on_mid_stream: Option<Arc<AtomicBool>>,
+        ) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base_url = format!("http://127.0.0.1:{}", addr.port());
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            let stop_bg = Arc::clone(&stop_flag);
+
+            let join_handle = thread::spawn(move || {
+                while !stop_bg.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+
+                            let mut req_buf = [0u8; 2048];
+                            let n = stream.read(&mut req_buf).unwrap_or(0);
+                            let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                            let req_path = req_str
+                                .lines()
+                                .next()
+                                .and_then(|line| line.split_whitespace().nth(1))
+                                .unwrap_or("/");
+
+                            if let Some((_, body, slow_mid_cancel)) =
+                                routes.iter().find(|(p, _, _)| p == req_path)
+                            {
+                                let header = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                if stream.write_all(header.as_bytes()).is_err() {
+                                    continue;
+                                }
+                                if *slow_mid_cancel {
+                                    let first_chunk = 65_536.min(body.len());
+                                    let _ = stream.write_all(&body[..first_chunk]);
+                                    let _ = stream.flush();
+                                    if let Some(flag) = &trigger_cancel_on_mid_stream {
+                                        flag.store(true, Ordering::SeqCst);
+                                    }
+                                    thread::sleep(Duration::from_millis(25));
+                                    let _ = stream.write_all(&body[first_chunk..]);
+                                    let _ = stream.flush();
+                                } else {
+                                    for chunk in body.chunks(32_768) {
+                                        if stream.write_all(chunk).is_err() {
+                                            break;
+                                        }
+                                    }
+                                    let _ = stream.flush();
+                                }
+                            } else {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            Self {
+                base_url,
+                stop_flag,
+                join_handle: Some(join_handle),
+            }
+        }
+
+        fn shutdown(&mut self) {
+            self.stop_flag.store(true, Ordering::SeqCst);
+            if let Some(h) = self.join_handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    impl Drop for LoopbackServerGuard {
+        fn drop(&mut self) {
+            self.shutdown();
+        }
+    }
+
+    #[test]
+    fn streaming_downloader_verifies_sha256_supports_cancel_and_preserves_existing_install_on_failure()
+    {
+        let tmp = TempDlDir::new("loopback");
+        let models_dir = tmp.0.join("models");
+
+        let det_v1 = build_synthetic_valid_onnx_bytes(b'A', 140_000);
+        let rec_v1 = build_synthetic_valid_onnx_bytes(b'B', 150_000);
+        let dict_v1 = "alpha\nbeta\ngamma\n日本語テスト\n".as_bytes().to_vec();
+
+        // Sanity-check that `rten::Model::load` accepts our synthetic ONNX bytes.
+        rten::Model::load(det_v1.clone()).expect("synthetic ONNX ModelProto must load in rten");
+
+        let det_v1_sha = hash_bytes_hex(&det_v1);
+        let rec_v1_sha = hash_bytes_hex(&rec_v1);
+        let dict_v1_sha = hash_bytes_hex(&dict_v1);
+
+        // 1. Successful multi-file chunked download with SHA-256 verification and atomic `model_config.json`.
+        let mut srv_1 = LoopbackServerGuard::spawn(
+            vec![
+                ("/text-detection.onnx".to_string(), det_v1.clone(), false),
+                ("/text-recognition.onnx".to_string(), rec_v1.clone(), false),
+                ("/vocab.txt".to_string(), dict_v1.clone(), false),
+            ],
+            None,
+        );
+        let base_url_1 = srv_1.base_url.clone();
+
+        let entry_v1 = OcrModelCatalogEntry {
+            id: "test-ocrs".to_string(),
+            display_name: "Test Multi-File OCR".to_string(),
+            short_label: "テストOCR".to_string(),
+            description: "Loopback test profile".to_string(),
+            version: "1.0.0".to_string(),
+            min_app_version: "0.1.0".to_string(),
+            engine_type: OcrEngineType::Ocrs,
+            preprocess: PreprocessConfig::default(),
+            tensors: TensorIoConfig::default(),
+            decode: DecodeConfig::default(),
+            files: vec![
+                ModelFileSpec {
+                    role: ModelFileRole::DetectionOnnx,
+                    filename: "text-detection.onnx".to_string(),
+                    url: format!("{base_url_1}/text-detection.onnx"),
+                    min_bytes: 100_000,
+                    approx_bytes: det_v1.len() as u64,
+                    sha256: Some(det_v1_sha.clone()),
+                },
+                ModelFileSpec {
+                    role: ModelFileRole::RecognitionOnnx,
+                    filename: "text-recognition.onnx".to_string(),
+                    url: format!("{base_url_1}/text-recognition.onnx"),
+                    min_bytes: 100_000,
+                    approx_bytes: rec_v1.len() as u64,
+                    sha256: Some(rec_v1_sha.clone()),
+                },
+                ModelFileSpec {
+                    role: ModelFileRole::DictionaryTxt,
+                    filename: "vocab.txt".to_string(),
+                    url: format!("{base_url_1}/vocab.txt"),
+                    min_bytes: 10,
+                    approx_bytes: dict_v1.len() as u64,
+                    sha256: Some(dict_v1_sha.clone()),
+                },
+            ],
+        };
+
+        let cancel_ok = AtomicBool::new(false);
+        let mut progress_count = 0usize;
+        let outcome_1 = download_and_install_model_sync(
+            entry_v1.clone(),
+            &models_dir,
+            &cancel_ok,
+            |p| {
+                progress_count += 1;
+                assert_eq!(p.model_id, "test-ocrs");
+                assert_eq!(p.file_count, 3);
+            },
+        );
+        srv_1.shutdown();
+        assert_eq!(outcome_1, DownloadOutcome::Installed);
+        assert!(progress_count >= 3);
+
+        let model_dir = models_dir.join("test-ocrs");
+        assert!(!model_dir.join("text-detection.onnx.part").exists());
+        assert!(!model_dir.join("text-recognition.onnx.part").exists());
+        assert!(!model_dir.join("vocab.txt.part").exists());
+
+        let installed_v1 =
+            inspect_ready_installed_model_in_dir(&models_dir, "test-ocrs", Some(&entry_v1))
+                .expect("v1.0.0 must be installed and ready");
+        assert_eq!(installed_v1.config.version, "1.0.0");
+        assert_eq!(
+            installed_v1.total_bytes,
+            (det_v1.len() + rec_v1.len() + dict_v1.len()) as u64
+        );
+
+        // 2. SHA-256 mismatch on v1.1.0 update must delete `.part` files and preserve existing v1.0.0 intact!
+        let det_v2 = build_synthetic_valid_onnx_bytes(b'C', 145_000);
+        let rec_v2_corrupted = build_synthetic_valid_onnx_bytes(b'X', 155_000);
+        let mut srv_2 = LoopbackServerGuard::spawn(
+            vec![
+                ("/text-detection.onnx".to_string(), det_v2.clone(), false),
+                (
+                    "/text-recognition.onnx".to_string(),
+                    rec_v2_corrupted,
+                    false,
+                ),
+            ],
+            None,
+        );
+        let base_url_2 = srv_2.base_url.clone();
+
+        let mut entry_v2_bad_sha = entry_v1.clone();
+        entry_v2_bad_sha.version = "1.1.0".to_string();
+        entry_v2_bad_sha.files[0].url = format!("{base_url_2}/text-detection.onnx");
+        entry_v2_bad_sha.files[0].sha256 = Some(hash_bytes_hex(&det_v2));
+        entry_v2_bad_sha.files[1].url = format!("{base_url_2}/text-recognition.onnx");
+        // Intentionally expect all-zero SHA-256 on file #2 so file #1 is already staged as `.part` when file #2 fails!
+        entry_v2_bad_sha.files[1].sha256 = Some("0".repeat(64));
+        entry_v2_bad_sha.files.truncate(2);
+
+        let outcome_2 = download_and_install_model_sync(
+            entry_v2_bad_sha,
+            &models_dir,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        srv_2.shutdown();
+        match outcome_2 {
+            DownloadOutcome::Failed(msg) => assert!(
+                msg.contains("SHA-256"),
+                "Expected SHA-256 mismatch error, got: {msg}"
+            ),
+            other => panic!("Expected Failed on SHA-256 mismatch, got {other:?}"),
+        }
+
+        // Verify zero `.part` files left behind and `v1.0.0` remains completely intact and valid!
+        assert!(!model_dir.join("text-detection.onnx.part").exists());
+        assert!(!model_dir.join("text-recognition.onnx.part").exists());
+        let still_v1 =
+            inspect_ready_installed_model_in_dir(&models_dir, "test-ocrs", Some(&entry_v1))
+                .expect("Existing v1.0.0 install must remain valid after failed v1.1.0 update");
+        assert_eq!(still_v1.config.version, "1.0.0");
+        assert_eq!(
+            fs::read(model_dir.join("text-detection.onnx")).unwrap(),
+            det_v1
+        );
+
+        // 3. Mid-stream `cancel_flag` abort cleans up `.part` files cleanly and preserves v1.0.0!
+        let cancel_mid = Arc::new(AtomicBool::new(false));
+        let large_stream_payload = build_synthetic_valid_onnx_bytes(b'Z', 220_000);
+        let mut srv_3 = LoopbackServerGuard::spawn(
+            vec![(
+                "/text-detection.onnx".to_string(),
+                large_stream_payload.clone(),
+                true,
+            )],
+            Some(Arc::clone(&cancel_mid)),
+        );
+        let base_url_3 = srv_3.base_url.clone();
+
+        let mut entry_cancel = entry_v1.clone();
+        entry_cancel.version = "1.2.0".to_string();
+        entry_cancel.files.truncate(1);
+        entry_cancel.files[0].url = format!("{base_url_3}/text-detection.onnx");
+        entry_cancel.files[0].sha256 = Some(hash_bytes_hex(&large_stream_payload));
+
+        let outcome_3 = download_and_install_model_sync(
+            entry_cancel,
+            &models_dir,
+            &cancel_mid,
+            |_| {},
+        );
+        srv_3.shutdown();
+        assert_eq!(outcome_3, DownloadOutcome::Canceled);
+        assert!(!model_dir.join("text-detection.onnx.part").exists());
+
+        let preserved_after_cancel =
+            inspect_ready_installed_model_in_dir(&models_dir, "test-ocrs", Some(&entry_v1))
+                .expect("Existing v1.0.0 install must remain valid after mid-stream cancel");
+        assert_eq!(preserved_after_cancel.config.version, "1.0.0");
+    }
+}

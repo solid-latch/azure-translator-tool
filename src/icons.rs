@@ -940,6 +940,259 @@ pub fn clear_output_icon_button(
     attach_tooltip(resp, tooltip)
 }
 
+pub fn history_drag_grip_handle(ui: &mut Ui, dark_mode: bool, tooltip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0, 24.0), Sense::click_and_drag());
+    let active = resp.dragged() || resp.is_pointer_button_down_on();
+    if active {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if active {
+            let fill = if dark_mode {
+                Color32::from_rgba_unmultiplied(59, 130, 246, 48)
+            } else {
+                Color32::from_rgba_unmultiplied(59, 130, 246, 32)
+            };
+            let border = if dark_mode {
+                Color32::from_rgb(96, 165, 250)
+            } else {
+                Color32::from_rgb(37, 99, 235)
+            };
+            painter.rect(
+                rect,
+                CornerRadius::same(4),
+                fill,
+                Stroke::new(1.0_f32, border),
+                StrokeKind::Inside,
+            );
+        } else if resp.hovered() {
+            let border = if dark_mode {
+                Color32::from_rgb(100, 116, 139)
+            } else {
+                Color32::from_rgb(148, 163, 184)
+            };
+            painter.rect(
+                rect,
+                CornerRadius::same(4),
+                ui.visuals().widgets.hovered.bg_fill,
+                Stroke::new(1.0_f32, border),
+                StrokeKind::Inside,
+            );
+        }
+
+        let dot_color = if active {
+            ui.visuals().strong_text_color()
+        } else if resp.hovered() {
+            ui.visuals().text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+
+        paint_static_grip_dots(painter, rect.center(), dot_color);
+    }
+
+    attach_tooltip(resp, tooltip)
+}
+
+pub fn paint_static_grip_dots(painter: &Painter, center: Pos2, dot_color: Color32) {
+    for dy in [-4.5_f32, 0.0_f32, 4.5_f32] {
+        for dx in [-2.4_f32, 2.4_f32] {
+            painter.circle_filled(Pos2::new(center.x + dx, center.y + dy), 1.35_f32, dot_color);
+        }
+    }
+}
+
+pub fn history_redo_icon_button(
+    ui: &mut Ui,
+    dark_mode: bool,
+    active: bool,
+    tooltip: &str,
+) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = resolve_button_palette(ui, dark_mode, active, true, resp.hovered());
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        let c = rect.center();
+        let radius = 5.0_f32;
+        let theta_start = 0.85_f32;
+        let theta_end = -2.80_f32;
+        let segments = 16usize;
+        let mut arc_pts = Vec::with_capacity(segments + 1);
+        for i in 0..=segments {
+            let t = (i as f32) / (segments as f32);
+            let theta = theta_start + (theta_end - theta_start) * t;
+            let (sin_t, cos_t) = theta.sin_cos();
+            arc_pts.push(Pos2::new(c.x + cos_t * radius, c.y + sin_t * radius));
+        }
+        let stroke = Stroke::new(1.55_f32, pal.fg);
+        painter.add(Shape::Path(PathShape::line(arc_pts, stroke)));
+
+        let (sin_e, cos_e) = theta_end.sin_cos();
+        let tip = Pos2::new(c.x + cos_e * radius, c.y + sin_e * radius);
+        let tangent = egui::vec2(sin_e, -cos_e);
+        let normal = egui::vec2(cos_e, sin_e);
+        let wing_a = tip - tangent * 3.1 + normal * 2.3;
+        let wing_b = tip - tangent * 3.1 - normal * 2.3;
+        painter.add(Shape::Path(PathShape::line(
+            vec![wing_a, tip, wing_b],
+            stroke,
+        )));
+    }
+
+    attach_tooltip(resp, tooltip)
+}
+
+pub fn history_delete_icon_button(ui: &mut Ui, dark_mode: bool, tooltip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = if resp.hovered() {
+            if dark_mode {
+                ButtonPalette {
+                    fill: Color32::from_rgba_unmultiplied(239, 68, 68, 44),
+                    border: Stroke::new(1.2_f32, Color32::from_rgb(248, 113, 113)),
+                    fg: Color32::from_rgb(252, 165, 165),
+                }
+            } else {
+                ButtonPalette {
+                    fill: Color32::from_rgba_unmultiplied(239, 68, 68, 26),
+                    border: Stroke::new(1.2_f32, Color32::from_rgb(220, 38, 38)),
+                    fg: Color32::from_rgb(185, 28, 28),
+                }
+            }
+        } else {
+            resolve_button_palette(ui, dark_mode, false, true, false)
+        };
+
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        let c = rect.center();
+        let d = 3.8_f32;
+        let s = Stroke::new(1.6_f32, pal.fg);
+        painter.line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)], s);
+        painter.line_segment([Pos2::new(c.x - d, c.y + d), Pos2::new(c.x + d, c.y - d)], s);
+    }
+
+    attach_tooltip(resp, tooltip)
+}
+
+pub fn history_undo_action_button(ui: &mut Ui, dark_mode: bool, tooltip: &str) -> Response {
+    let label = "元に戻す";
+    let font_id = FontId::proportional(11.5);
+    let text_width = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_string(), font_id.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
+    let width = (text_width + 26.0).ceil().max(72.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 22.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = resolve_button_palette(ui, dark_mode, true, true, resp.hovered());
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        let ic = Pos2::new(rect.min.x + 10.5, rect.center().y);
+        let stroke = Stroke::new(1.4_f32, pal.fg);
+        let tip = Pos2::new(ic.x - 3.6, ic.y - 2.0);
+        let loop_center = Pos2::new(ic.x + 1.1, ic.y + 0.6);
+        let loop_r = 2.6_f32;
+        let mut path_pts = Vec::with_capacity(11);
+        path_pts.push(tip);
+        for i in 0..=8 {
+            let t = (i as f32) / 8.0;
+            let theta = -FRAC_PI_2 + std::f32::consts::PI * t;
+            let (sin_t, cos_t) = theta.sin_cos();
+            path_pts.push(Pos2::new(
+                loop_center.x + cos_t * loop_r,
+                loop_center.y + sin_t * loop_r,
+            ));
+        }
+        path_pts.push(Pos2::new(ic.x - 1.9, loop_center.y + loop_r));
+        painter.add(Shape::Path(PathShape::line(path_pts, stroke)));
+        painter.add(Shape::Path(PathShape::line(
+            vec![
+                Pos2::new(tip.x + 2.2, tip.y - 2.0),
+                tip,
+                Pos2::new(tip.x + 2.2, tip.y + 2.0),
+            ],
+            stroke,
+        )));
+
+        painter.text(
+            Pos2::new(rect.min.x + 19.5 + text_width * 0.5, rect.center().y),
+            Align2::CENTER_CENTER,
+            label,
+            font_id,
+            pal.fg,
+        );
+    }
+
+    attach_tooltip(resp, tooltip)
+}
+
+pub fn history_banner_dismiss_button(ui: &mut Ui, dark_mode: bool, tooltip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = resolve_button_palette(ui, dark_mode, false, true, resp.hovered());
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        let c = rect.center();
+        let d = 3.2_f32;
+        let s = Stroke::new(1.5_f32, pal.fg);
+        painter.line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)], s);
+        painter.line_segment([Pos2::new(c.x - d, c.y + d), Pos2::new(c.x + d, c.y - d)], s);
+    }
+
+    attach_tooltip(resp, tooltip)
+}
+
 fn draw_copy_or_check_glyph(painter: &Painter, ic: Pos2, copied: bool, fg: Color32) {
     if copied {
         let check_pts = vec![

@@ -34,6 +34,12 @@ pub struct HistoryEntry {
     pub kind: HistoryEntryKind,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedHistoryEntry {
+    pub entry: HistoryEntry,
+    pub index: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct HistoryLog {
     next_id: HistoryEntryId,
@@ -85,6 +91,33 @@ pub fn format_entry_primary_text(entry: &HistoryEntry) -> String {
     }
 }
 
+pub fn extract_entry_redo_input_text(entry: &HistoryEntry) -> String {
+    match &entry.kind {
+        HistoryEntryKind::Translation { cards, .. } => cards
+            .iter()
+            .map(|c| c.source_text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        HistoryEntryKind::OcrOnly { extracted_text, .. } => extracted_text.clone(),
+        HistoryEntryKind::DictionarySummary { headword, .. } => headword.clone(),
+    }
+}
+
+pub fn format_entry_ghost_preview_text(entry: &HistoryEntry) -> String {
+    let primary = format_entry_primary_text(entry);
+    let collapsed = primary
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if collapsed.is_empty() {
+        "(空のロウ)".to_string()
+    } else {
+        collapsed
+    }
+}
+
 impl HistoryLog {
     pub fn new() -> Self {
         Self {
@@ -105,11 +138,67 @@ impl HistoryLog {
         &self.entries
     }
 
+    pub fn contains_id(&self, id: HistoryEntryId) -> bool {
+        self.entries.iter().any(|entry| entry.id == id)
+    }
+
+    pub fn get(&self, id: HistoryEntryId) -> Option<&HistoryEntry> {
+        self.entries.iter().find(|entry| entry.id == id)
+    }
+
     pub fn push(&mut self, kind: HistoryEntryKind) -> HistoryEntryId {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         self.entries.push(HistoryEntry { id, kind });
         id
+    }
+
+    pub fn remove_by_id_with_undo(&mut self, id: HistoryEntryId) -> Option<DeletedHistoryEntry> {
+        let index = self.entries.iter().position(|entry| entry.id == id)?;
+        let entry = self.entries.remove(index);
+        Some(DeletedHistoryEntry { entry, index })
+    }
+
+    #[allow(dead_code)]
+    pub fn remove_by_id(&mut self, id: HistoryEntryId) -> bool {
+        self.remove_by_id_with_undo(id).is_some()
+    }
+
+    pub fn restore_deleted_entry(&mut self, deleted: DeletedHistoryEntry) -> Option<HistoryEntryId> {
+        if self.contains_id(deleted.entry.id) {
+            return None;
+        }
+        let insert_idx = deleted.index.min(self.entries.len());
+        let restored_id = deleted.entry.id;
+        self.next_id = self.next_id.max(restored_id.saturating_add(1));
+        self.entries.insert(insert_idx, deleted.entry);
+        Some(restored_id)
+    }
+
+    pub fn replace_kind_in_place(&mut self, id: HistoryEntryId, new_kind: HistoryEntryKind) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        entry.kind = new_kind;
+        true
+    }
+
+    pub fn move_entry_to_slot(&mut self, id: HistoryEntryId, target_slot: usize) -> bool {
+        let target_slot = target_slot.min(self.entries.len());
+        let Some(source_idx) = self.entries.iter().position(|entry| entry.id == id) else {
+            return false;
+        };
+        if target_slot == source_idx || target_slot == source_idx + 1 {
+            return false;
+        }
+        let entry = self.entries.remove(source_idx);
+        let dest_idx = if source_idx < target_slot {
+            target_slot - 1
+        } else {
+            target_slot
+        };
+        self.entries.insert(dest_idx, entry);
+        true
     }
 
     pub fn clear(&mut self) {
@@ -239,5 +328,233 @@ mod tests {
             log.format_all_for_copy(true),
             "Cats sleep.\n猫は眠る。\nDogs bark.\n犬は吠える。\n\nExtracted manga bubble line.\n\noverride: [NOUN] 上書き, オーバーライド / [VERB] 優先する"
         );
+    }
+
+    #[test]
+    fn history_log_remove_and_replace_in_place_preserve_order_and_entry_ids() {
+        let mut log = HistoryLog::new();
+
+        let id1 = log.push(HistoryEntryKind::Translation {
+            source_lang_badge: "EN".to_string(),
+            target_lang: "JA".to_string(),
+            cards: vec![
+                SentenceCard {
+                    index: 0,
+                    source_text: "Line one.".to_string(),
+                    translated_text: "1行目。".to_string(),
+                },
+                SentenceCard {
+                    index: 1,
+                    source_text: "Line two.".to_string(),
+                    translated_text: "2行目。".to_string(),
+                },
+            ],
+            fallback_from_dictionary: false,
+        });
+        let id2 = log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Middle typo OCR".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id3 = log.push(HistoryEntryKind::DictionarySummary {
+            source_lang_badge: "EN".to_string(),
+            target_lang: "JA".to_string(),
+            headword: "anchor".to_string(),
+            groups: vec![DictionarySummaryGroup {
+                pos_label: "NOUN".to_string(),
+                terms: vec!["錨".to_string()],
+            }],
+        });
+
+        assert!(log.contains_id(id1));
+        assert!(log.contains_id(id2));
+        assert!(log.contains_id(id3));
+        assert!(!log.contains_id(999));
+
+        // Verify `extract_entry_redo_input_text` across all three entry variants.
+        assert_eq!(
+            extract_entry_redo_input_text(log.get(id1).expect("id1 exists")),
+            "Line one.\nLine two."
+        );
+        assert_eq!(
+            extract_entry_redo_input_text(log.get(id2).expect("id2 exists")),
+            "Middle typo OCR"
+        );
+        assert_eq!(
+            extract_entry_redo_input_text(log.get(id3).expect("id3 exists")),
+            "anchor"
+        );
+
+        // Replace middle entry in place: keeps exact slice index `1` and `id2 == 2`.
+        assert!(log.replace_kind_in_place(
+            id2,
+            HistoryEntryKind::OcrOnly {
+                extracted_text: "Middle corrected OCR".to_string(),
+                source_label: "手動編集".to_string(),
+            }
+        ));
+        assert!(!log.replace_kind_in_place(
+            999,
+            HistoryEntryKind::OcrOnly {
+                extracted_text: "No-op".to_string(),
+                source_label: String::new(),
+            }
+        ));
+        assert_eq!(
+            log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![id1, id2, id3]
+        );
+        assert_eq!(
+            extract_entry_redo_input_text(&log.entries()[1]),
+            "Middle corrected OCR"
+        );
+
+        // Remove first entry: preserves relative order `[id2, id3]` and keeps `next_id` monotonic.
+        assert!(log.remove_by_id(id1));
+        assert!(!log.remove_by_id(id1));
+        assert!(!log.contains_id(id1));
+        assert_eq!(
+            log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![id2, id3]
+        );
+
+        let id4 = log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Fourth entry".to_string(),
+            source_label: "トレイメニュー".to_string(),
+        });
+        assert_eq!(id4, 4);
+        assert_eq!(
+            log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![id2, id3, id4]
+        );
+    }
+
+    #[test]
+    fn history_log_move_entry_to_slot_handles_forward_backward_and_noop_slots() {
+        let make_abcd = || {
+            let mut log = HistoryLog::new();
+            for label in ["A", "B", "C", "D"] {
+                log.push(HistoryEntryKind::OcrOnly {
+                    extracted_text: label.to_string(),
+                    source_label: String::new(),
+                });
+            }
+            log
+        };
+        let labels = |log: &HistoryLog| -> Vec<String> {
+            log.entries()
+                .iter()
+                .map(extract_entry_redo_input_text)
+                .collect()
+        };
+
+        // No-op boundaries for `B` (id=2, index=1): slot 1 (before B) and slot 2 (after B), plus missing ID.
+        let mut log = make_abcd();
+        assert!(!log.move_entry_to_slot(2, 1));
+        assert_eq!(labels(&log), vec!["A", "B", "C", "D"]);
+        assert!(!log.move_entry_to_slot(2, 2));
+        assert_eq!(labels(&log), vec!["A", "B", "C", "D"]);
+        assert!(!log.move_entry_to_slot(999, 0));
+        assert_eq!(labels(&log), vec!["A", "B", "C", "D"]);
+
+        // Forward: `A` (id=1, index=0) -> slot 3 (between C and D) => `[B, C, A, D]`.
+        let mut log = make_abcd();
+        assert!(log.move_entry_to_slot(1, 3));
+        assert_eq!(labels(&log), vec!["B", "C", "A", "D"]);
+        assert_eq!(
+            log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![2, 3, 1, 4]
+        );
+
+        // Forward to end (and clamped past end): `A` (id=1, index=0) -> slot 4 => `[B, C, D, A]`.
+        let mut log = make_abcd();
+        assert!(log.move_entry_to_slot(1, 4));
+        assert_eq!(labels(&log), vec!["B", "C", "D", "A"]);
+
+        // Backward: `D` (id=4, index=3) -> slot 1 (between A and B) => `[A, D, B, C]`.
+        let mut log = make_abcd();
+        assert!(log.move_entry_to_slot(4, 1));
+        assert_eq!(labels(&log), vec!["A", "D", "B", "C"]);
+
+        // Backward to start: `D` (id=4, index=3) -> slot 0 (before A) => `[D, A, B, C]`.
+        let mut log = make_abcd();
+        assert!(log.move_entry_to_slot(4, 0));
+        assert_eq!(labels(&log), vec!["D", "A", "B", "C"]);
+    }
+
+    #[test]
+    fn history_log_remove_with_undo_and_restore_preserves_id_and_clamps_index() {
+        let mut log = HistoryLog::new();
+        let id_a = log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Row A".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id_b = log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "  Line 1  \n\n   \n  Line 2 \n\n Line 3\n\nLine 4 ".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id_c = log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Row C".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+
+        // Verify ghost preview helper collapses consecutive blank/whitespace lines into single '\n'.
+        assert_eq!(
+            format_entry_ghost_preview_text(log.get(id_b).expect("id_b exists")),
+            "Line 1\nLine 2\nLine 3\nLine 4"
+        );
+
+        // 1. Delete middle row `B` (`index == 1`) and restore -> returns to exact index `1` with original `id_b`.
+        let deleted_b = log
+            .remove_by_id_with_undo(id_b)
+            .expect("remove_by_id_with_undo should return B");
+        assert_eq!(deleted_b.index, 1);
+        assert_eq!(deleted_b.entry.id, id_b);
+        assert_eq!(
+            log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![id_a, id_c]
+        );
+
+        assert_eq!(log.restore_deleted_entry(deleted_b.clone()), Some(id_b));
+        // Duplicate restore of already-present ID is safely rejected.
+        assert_eq!(log.restore_deleted_entry(deleted_b), None);
+        assert_eq!(
+            log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![id_a, id_b, id_c]
+        );
+
+        // 2. Delete sole row (`[only]` -> `[]` -> restore -> `[only]`).
+        let mut single_log = HistoryLog::new();
+        let sole_id = single_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Only row".to_string(),
+            source_label: String::new(),
+        });
+        let deleted_sole = single_log
+            .remove_by_id_with_undo(sole_id)
+            .expect("sole entry removed");
+        assert!(single_log.is_empty());
+        assert_eq!(single_log.restore_deleted_entry(deleted_sole), Some(sole_id));
+        assert_eq!(single_log.len(), 1);
+        assert_eq!(single_log.entries()[0].id, sole_id);
+
+        // 3. Restore after intermediate deletions shrinks list below original `deleted.index`:
+        // delete `C` (`index == 2`), then remove `A` and `B` so `len == 0` -> restoring `C` clamps safely to index `0`.
+        let deleted_c = log
+            .remove_by_id_with_undo(id_c)
+            .expect("remove_by_id_with_undo should return C");
+        assert_eq!(deleted_c.index, 2);
+        assert!(log.remove_by_id(id_a));
+        assert!(log.remove_by_id(id_b));
+        assert!(log.is_empty());
+
+        assert_eq!(log.restore_deleted_entry(deleted_c), Some(id_c));
+        assert_eq!(
+            log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![id_c]
+        );
+        let id_next = log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "After restore".to_string(),
+            source_label: String::new(),
+        });
+        assert!(id_next > id_c);
     }
 }

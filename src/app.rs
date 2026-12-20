@@ -24,14 +24,17 @@ use crate::config::{
 };
 use crate::credentials::CredentialStore;
 use crate::history::{
-    DictionarySummaryGroup, HistoryEntry, HistoryEntryId, HistoryEntryKind, HistoryLog,
+    DeletedHistoryEntry, DictionarySummaryGroup, HistoryEntry, HistoryEntryId, HistoryEntryKind,
+    HistoryLog, extract_entry_redo_input_text, format_entry_ghost_preview_text,
     format_entry_primary_text,
 };
 use crate::icons::{
     InputPaneIcon, ToolbarIcon, clear_output_icon_button, copy_all_badge_button,
-    copy_bulk_badge_button, copy_icon_button, example_toggle_badge_button, input_pane_icon_button,
-    ratio_reset_badge_button, retranslate_sentence_badge_button, toggle_pill_button,
-    toolbar_icon_button,
+    copy_bulk_badge_button, copy_icon_button, example_toggle_badge_button,
+    history_banner_dismiss_button, history_delete_icon_button, history_drag_grip_handle,
+    history_redo_icon_button, history_undo_action_button, input_pane_icon_button,
+    paint_static_grip_dots, ratio_reset_badge_button, retranslate_sentence_badge_button,
+    toggle_pill_button, toolbar_icon_button,
 };
 use crate::ocr::{
     OcrModelAvailability, OcrWorkerCommand, OcrWorkerEvent, inspect_ocr_models,
@@ -932,6 +935,52 @@ enum DeferredUiAction {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DraggedHistoryRow(HistoryEntryId);
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct TestEditableRowRects {
+    entry_id: HistoryEntryId,
+    outer_rect: Rect,
+    grip_rect: Rect,
+    redo_rect: Rect,
+    delete_rect: Rect,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+struct TestResultPaneMetrics {
+    retain_pill_rect: Rect,
+    hide_source_pill_rect: Rect,
+    edit_pill_rect: Option<Rect>,
+    copy_all_rect: Rect,
+    clear_all_rect: Rect,
+    undo_bar_rect: Option<Rect>,
+    undo_restore_btn_rect: Option<Rect>,
+    undo_dismiss_btn_rect: Option<Rect>,
+    drag_ghost_rect: Option<Rect>,
+    editable_rows: Vec<TestEditableRowRects>,
+}
+
+#[cfg(test)]
+impl Default for TestResultPaneMetrics {
+    fn default() -> Self {
+        Self {
+            retain_pill_rect: Rect::NOTHING,
+            hide_source_pill_rect: Rect::NOTHING,
+            edit_pill_rect: None,
+            copy_all_rect: Rect::NOTHING,
+            clear_all_rect: Rect::NOTHING,
+            undo_bar_rect: None,
+            undo_restore_btn_rect: None,
+            undo_dismiss_btn_rect: None,
+            drag_ghost_rect: None,
+            editable_rows: Vec::new(),
+        }
+    }
+}
+
 pub struct TranslatorApp {
     config: AppConfig,
     config_store: Option<ConfigStore>,
@@ -952,6 +1001,11 @@ pub struct TranslatorApp {
     result_view: ResultView,
     history_log: HistoryLog,
     hide_source_text: bool,
+    list_edit_mode: bool,
+    pending_replace_entry_id: Option<HistoryEntryId>,
+    in_flight_replace_entry_id: Option<HistoryEntryId>,
+    last_deleted_entry: Option<DeletedHistoryEntry>,
+    drag_ghost_anchor: Option<(HistoryEntryId, Vec2, f32)>,
     scroll_history_to_bottom: bool,
     latched_context_words: HashMap<(Option<HistoryEntryId>, usize), String>,
     copy_feedback: Option<(CopyTargetId, Instant)>,
@@ -1075,6 +1129,11 @@ impl TranslatorApp {
             result_view: ResultView::Empty,
             history_log: HistoryLog::new(),
             hide_source_text: false,
+            list_edit_mode: false,
+            pending_replace_entry_id: None,
+            in_flight_replace_entry_id: None,
+            last_deleted_entry: None,
+            drag_ghost_anchor: None,
             scroll_history_to_bottom: false,
             latched_context_words: HashMap::new(),
             copy_feedback: None,
@@ -1138,7 +1197,13 @@ impl TranslatorApp {
             return;
         }
         self.config.history_retain_mode = retain;
-        if retain && self.history_log.is_empty() {
+        if !retain {
+            self.list_edit_mode = false;
+            self.pending_replace_entry_id = None;
+            self.in_flight_replace_entry_id = None;
+            self.last_deleted_entry = None;
+            self.drag_ghost_anchor = None;
+        } else if self.history_log.is_empty() {
             match &self.result_view {
                 ResultView::Translation {
                     source_lang_badge,
@@ -1174,9 +1239,163 @@ impl TranslatorApp {
         self.save_config();
     }
 
+    pub(crate) fn set_list_edit_mode(&mut self, enabled: bool) {
+        if self.list_edit_mode == enabled {
+            return;
+        }
+        if enabled {
+            self.list_edit_mode = true;
+            self.set_status(
+                "リスト編集モード：ロウの並び替え・やり直し・削除が可能です。",
+                false,
+            );
+        } else {
+            self.list_edit_mode = false;
+            self.pending_replace_entry_id = None;
+            self.in_flight_replace_entry_id = None;
+            self.last_deleted_entry = None;
+            self.drag_ghost_anchor = None;
+            self.set_status("リスト編集モードを終了しました。", false);
+        }
+    }
+
+    pub(crate) fn delete_history_entry(&mut self, entry_id: HistoryEntryId) {
+        let Some(deleted) = self.history_log.remove_by_id_with_undo(entry_id) else {
+            return;
+        };
+        self.latched_context_words
+            .retain(|&(scope_id, _), _| scope_id != Some(entry_id));
+        if self.pending_replace_entry_id == Some(entry_id) {
+            self.pending_replace_entry_id = None;
+        }
+        if self.in_flight_replace_entry_id == Some(entry_id) {
+            self.in_flight_replace_entry_id = None;
+        }
+        if self.history_log.is_empty() {
+            self.result_view = ResultView::Empty;
+        }
+        self.last_deleted_entry = Some(deleted);
+        self.set_status(
+            "履歴ロウを削除しました（「元に戻す」または Ctrl+Z で復元可能）。",
+            false,
+        );
+    }
+
+    pub(crate) fn restore_last_deleted_history_entry(&mut self) -> bool {
+        let Some(deleted) = self.last_deleted_entry.take() else {
+            return false;
+        };
+        let entry_kind = deleted.entry.kind.clone();
+        if self.history_log.restore_deleted_entry(deleted).is_some() {
+            if matches!(self.result_view, ResultView::Empty) {
+                match entry_kind {
+                    HistoryEntryKind::Translation {
+                        source_lang_badge,
+                        target_lang,
+                        cards,
+                        fallback_from_dictionary,
+                    } => {
+                        self.result_view = ResultView::Translation {
+                            source_lang_badge,
+                            target_lang,
+                            cards,
+                            fallback_from_dictionary,
+                        };
+                    }
+                    HistoryEntryKind::OcrOnly {
+                        extracted_text,
+                        source_label,
+                    } => {
+                        self.result_view = ResultView::OcrOnly {
+                            extracted_text,
+                            source_label,
+                        };
+                    }
+                    HistoryEntryKind::DictionarySummary { .. } => {}
+                }
+            }
+            self.set_status("削除した履歴ロウを元の位置に復元しました。", false);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn toggle_redo_history_entry(
+        &mut self,
+        ctx: &egui::Context,
+        entry_id: HistoryEntryId,
+    ) {
+        if self.pending_replace_entry_id == Some(entry_id) {
+            self.pending_replace_entry_id = None;
+            self.set_status("ロウの差し替え待機を解除しました。", false);
+            return;
+        }
+        let Some(entry) = self.history_log.get(entry_id) else {
+            self.pending_replace_entry_id = None;
+            return;
+        };
+        let redo_text = extract_entry_redo_input_text(entry);
+        self.pending_replace_entry_id = Some(entry_id);
+        self.input_text = redo_text;
+        ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
+        if self.config.ocr_only_mode {
+            self.set_status(
+                "差し替え待機中：入力欄を編集して実行（▶ / Ctrl+Enter）するか、再OCRで上書きします。",
+                false,
+            );
+        } else {
+            self.set_status(
+                "差し替え待機中：入力欄を編集して翻訳するか、再OCRで元のロウを上書きします。",
+                false,
+            );
+        }
+    }
+
+    pub(crate) fn commit_ocr_only_pending_replacement(&mut self) {
+        let Some(target_id) = self.pending_replace_entry_id else {
+            return;
+        };
+        if !self.config.history_retain_mode || !self.history_log.contains_id(target_id) {
+            self.pending_replace_entry_id = None;
+            return;
+        }
+        if self.input_text.trim().is_empty() {
+            self.set_status("入力テキストが空のため上書きできません。", false);
+            return;
+        }
+
+        let source_label = match self.history_log.get(target_id).map(|e| &e.kind) {
+            Some(HistoryEntryKind::OcrOnly { source_label, .. }) => source_label.clone(),
+            _ => "手動編集".to_string(),
+        };
+        let updated_text = self.input_text.clone();
+        self.latched_context_words
+            .retain(|&(scope_id, _), _| scope_id != Some(target_id) && scope_id.is_some());
+        self.copy_feedback = None;
+        self.history_log.replace_kind_in_place(
+            target_id,
+            HistoryEntryKind::OcrOnly {
+                extracted_text: updated_text.clone(),
+                source_label: source_label.clone(),
+            },
+        );
+        self.result_view = ResultView::OcrOnly {
+            extracted_text: updated_text,
+            source_label,
+        };
+        self.pending_replace_entry_id = None;
+        self.set_status("選択中の履歴ロウを上書き更新しました。", false);
+    }
+
     pub(crate) fn clear_all_outputs(&mut self) {
         self.history_log.clear();
         self.result_view = ResultView::Empty;
+        self.list_edit_mode = false;
+        self.pending_replace_entry_id = None;
+        self.in_flight_replace_entry_id = None;
+        self.last_deleted_entry = None;
+        self.drag_ghost_anchor = None;
         self.latched_context_words.clear();
         self.copy_feedback = None;
         self.scroll_history_to_bottom = false;
@@ -1532,6 +1751,67 @@ impl TranslatorApp {
                         format!("[{source_label}] ")
                     };
 
+                    if let Some(target_id) = self.pending_replace_entry_id {
+                        if self.config.history_retain_mode && self.history_log.contains_id(target_id)
+                        {
+                            if self.config.ocr_only_mode {
+                                self.latched_context_words.retain(|&(scope_id, _), _| {
+                                    scope_id != Some(target_id) && scope_id.is_some()
+                                });
+                                self.copy_feedback = None;
+                                self.history_log.replace_kind_in_place(
+                                    target_id,
+                                    HistoryEntryKind::OcrOnly {
+                                        extracted_text: text.clone(),
+                                        source_label: source_label.to_string(),
+                                    },
+                                );
+                                self.result_view = ResultView::OcrOnly {
+                                    extracted_text: text,
+                                    source_label: source_label.to_string(),
+                                };
+                                self.pending_replace_entry_id = None;
+                                ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
+                                let copy_suffix = if self.config.ocr_auto_copy {
+                                    "・クリップボードへコピー済"
+                                } else {
+                                    ""
+                                };
+                                self.set_status(
+                                    format!(
+                                        "{prefix}選択中の履歴ロウを再OCRで上書きしました ({char_count_fmt} 文字{copy_suffix})"
+                                    ),
+                                    false,
+                                );
+                                return;
+                            }
+
+                            let has_key = self.has_saved_api_key
+                                || self.cred_store.get_api_key().ok().flatten().is_some();
+                            if has_key {
+                                self.has_saved_api_key = true;
+                            }
+                            if self.config.ocr_auto_translate && has_key {
+                                self.start_query(ctx, false);
+                            } else {
+                                ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
+                                let copy_suffix = if self.config.ocr_auto_copy {
+                                    "・コピー済"
+                                } else {
+                                    ""
+                                };
+                                self.set_status(
+                                    format!(
+                                        "{prefix}再OCRテキストを入力欄に反映しました（翻訳実行で選択ロウを上書きします）{copy_suffix}"
+                                    ),
+                                    false,
+                                );
+                            }
+                            return;
+                        }
+                        self.pending_replace_entry_id = None;
+                    }
+
                     if self.config.ocr_only_mode {
                         self.latched_context_words.clear();
                         self.copy_feedback = None;
@@ -1771,7 +2051,7 @@ impl TranslatorApp {
 
     fn start_query(&mut self, ctx: &egui::Context, force_sentence: bool) {
         let override_mode = force_sentence.then_some(QueryMode::SentenceOnly);
-        self.start_query_with_overrides(ctx, None, override_mode);
+        self.start_query_with_overrides(ctx, None, override_mode, !force_sentence);
     }
 
     fn start_query_with_overrides(
@@ -1779,7 +2059,15 @@ impl TranslatorApp {
         ctx: &egui::Context,
         override_direction: Option<LanguageDirection>,
         override_mode: Option<QueryMode>,
+        consume_pending_replace: bool,
     ) {
+        if consume_pending_replace
+            && let Some(target_id) = self.pending_replace_entry_id
+            && (!self.config.history_retain_mode || !self.history_log.contains_id(target_id))
+        {
+            self.pending_replace_entry_id = None;
+        }
+
         if self.config.ocr_only_mode {
             self.set_status(
                 "OCRのみモード有効中です。翻訳・辞書引きを実行するには「OCRのみ」をオフにしてください。",
@@ -1838,8 +2126,15 @@ impl TranslatorApp {
             return;
         };
 
+        let latched_replace_id = if consume_pending_replace {
+            self.pending_replace_entry_id.take()
+        } else {
+            None
+        };
+
         let req_id = self.alloc_request_id();
         self.active_query_id = Some(req_id);
+        self.in_flight_replace_entry_id = latched_replace_id;
         let usage = self.current_quota_usage().clone();
 
         self.set_status("Azure Translator v3.0 へ問い合わせ中...", false);
@@ -1861,6 +2156,11 @@ impl TranslatorApp {
             .is_err()
         {
             self.active_query_id = None;
+            if let Some(target_id) = self.in_flight_replace_entry_id.take()
+                && self.pending_replace_entry_id.is_none()
+            {
+                self.pending_replace_entry_id = Some(target_id);
+            }
             self.set_status("バックグラウンド通信スレッドへの送信に失敗しました。", true);
         }
     }
@@ -2003,24 +2303,58 @@ impl TranslatorApp {
                     }
                     self.active_query_id = None;
                     let card_count = cards.len();
-                    self.latched_context_words.clear();
                     self.copy_feedback = None;
-                    if self.config.history_retain_mode && !cards.is_empty() {
-                        self.history_log.push(HistoryEntryKind::Translation {
-                            source_lang_badge: source_lang_badge.clone(),
-                            target_lang: target_lang.clone(),
-                            cards: cards.clone(),
-                            fallback_from_dictionary,
-                        });
-                        self.scroll_history_to_bottom = true;
+                    let replace_target = self.in_flight_replace_entry_id.take();
+                    let mut replaced_in_place = false;
+
+                    if let Some(target_id) = replace_target {
+                        if self.config.history_retain_mode && !cards.is_empty() {
+                            let new_kind = HistoryEntryKind::Translation {
+                                source_lang_badge: source_lang_badge.clone(),
+                                target_lang: target_lang.clone(),
+                                cards: cards.clone(),
+                                fallback_from_dictionary,
+                            };
+                            if self.history_log.replace_kind_in_place(target_id, new_kind) {
+                                self.latched_context_words.retain(|&(scope_id, _), _| {
+                                    scope_id != Some(target_id) && scope_id.is_some()
+                                });
+                                replaced_in_place = true;
+                            } else {
+                                self.latched_context_words.clear();
+                                self.history_log.push(HistoryEntryKind::Translation {
+                                    source_lang_badge: source_lang_badge.clone(),
+                                    target_lang: target_lang.clone(),
+                                    cards: cards.clone(),
+                                    fallback_from_dictionary,
+                                });
+                                self.scroll_history_to_bottom = true;
+                            }
+                        } else {
+                            self.latched_context_words.clear();
+                        }
+                    } else {
+                        self.latched_context_words.clear();
+                        if self.config.history_retain_mode && !cards.is_empty() {
+                            self.history_log.push(HistoryEntryKind::Translation {
+                                source_lang_badge: source_lang_badge.clone(),
+                                target_lang: target_lang.clone(),
+                                cards: cards.clone(),
+                                fallback_from_dictionary,
+                            });
+                            self.scroll_history_to_bottom = true;
+                        }
                     }
+
                     self.result_view = ResultView::Translation {
                         source_lang_badge: source_lang_badge.clone(),
                         target_lang: target_lang.clone(),
                         cards,
                         fallback_from_dictionary,
                     };
-                    if fallback_from_dictionary {
+                    if replaced_in_place {
+                        self.set_status("選択中の履歴ロウを再翻訳して上書きしました。", false);
+                    } else if fallback_from_dictionary {
                         self.set_status(
                             format!(
                                 "辞書該当なしのため対訳翻訳へ自動フォールバックしました（{source_lang_badge} → {target_lang}, {card_count}文）。"
@@ -2051,7 +2385,6 @@ impl TranslatorApp {
                     }
                     self.active_query_id = None;
                     let count = lookup.translations.len();
-                    self.latched_context_words.clear();
                     self.copy_feedback = None;
                     let dict_state = Box::new(DictionaryViewState {
                         raw_input,
@@ -2062,13 +2395,39 @@ impl TranslatorApp {
                         examples_cache: HashMap::new(),
                         loading_examples_for: HashSet::new(),
                     });
-                    if self.config.history_retain_mode {
-                        self.history_log
-                            .push(dictionary_view_to_summary_kind(&dict_state));
-                        self.scroll_history_to_bottom = true;
+                    let replace_target = self.in_flight_replace_entry_id.take();
+                    let mut replaced_in_place = false;
+
+                    if let Some(target_id) = replace_target {
+                        if self.config.history_retain_mode {
+                            let summary_kind = dictionary_view_to_summary_kind(&dict_state);
+                            if self.history_log.replace_kind_in_place(target_id, summary_kind) {
+                                self.latched_context_words.retain(|&(scope_id, _), _| {
+                                    scope_id != Some(target_id) && scope_id.is_some()
+                                });
+                                replaced_in_place = true;
+                            } else {
+                                self.latched_context_words.clear();
+                                self.history_log
+                                    .push(dictionary_view_to_summary_kind(&dict_state));
+                                self.scroll_history_to_bottom = true;
+                            }
+                        } else {
+                            self.latched_context_words.clear();
+                        }
+                    } else {
+                        self.latched_context_words.clear();
+                        if self.config.history_retain_mode {
+                            self.history_log
+                                .push(dictionary_view_to_summary_kind(&dict_state));
+                            self.scroll_history_to_bottom = true;
+                        }
                     }
+
                     self.result_view = ResultView::Dictionary(dict_state);
-                    if count == 0 {
+                    if replaced_in_place {
+                        self.set_status("選択中の履歴ロウを辞書引き結果で上書きしました。", false);
+                    } else if count == 0 {
                         self.set_status(
                             format!("辞書に登録がありません（{from_lang} → {to_lang}）。"),
                             false,
@@ -2122,6 +2481,13 @@ impl TranslatorApp {
                     self.record_quota_outcomes(&outcomes);
                     if self.active_query_id == Some(request_id) {
                         self.active_query_id = None;
+                        if let Some(target_id) = self.in_flight_replace_entry_id.take()
+                            && self.config.history_retain_mode
+                            && self.history_log.contains_id(target_id)
+                            && self.pending_replace_entry_id.is_none()
+                        {
+                            self.pending_replace_entry_id = Some(target_id);
+                        }
                     }
                     self.set_status(error_message, true);
                 }
@@ -2544,9 +2910,22 @@ impl TranslatorApp {
                         self.save_config();
                     }
 
-                    let play_enabled =
-                        !self.config.ocr_only_mode && !in_flight && !normalized_input.is_empty();
-                    let play_tooltip = if self.config.ocr_only_mode {
+                    if let Some(target_id) = self.pending_replace_entry_id
+                        && (!self.config.history_retain_mode
+                            || !self.history_log.contains_id(target_id))
+                    {
+                        self.pending_replace_entry_id = None;
+                    }
+                    let ocr_only_replace_armed =
+                        self.config.ocr_only_mode && self.pending_replace_entry_id.is_some();
+                    let play_enabled = if ocr_only_replace_armed {
+                        !in_flight
+                    } else {
+                        !self.config.ocr_only_mode && !in_flight && !normalized_input.is_empty()
+                    };
+                    let play_tooltip = if ocr_only_replace_armed {
+                        "編集したテキストで選択中の履歴ロウを上書き確定（Ctrl+Enter）"
+                    } else if self.config.ocr_only_mode {
                         "OCRのみモード有効中（翻訳を実行するには「OCRのみ」をオフにしてください）"
                     } else if in_flight {
                         "API通信中..."
@@ -2563,7 +2942,11 @@ impl TranslatorApp {
                     )
                     .clicked()
                     {
-                        self.start_query(ctx, false);
+                        if ocr_only_replace_armed {
+                            self.commit_ocr_only_pending_replacement();
+                        } else {
+                            self.start_query(ctx, false);
+                        }
                     }
 
                     if toggle_pill_button(
@@ -2616,6 +2999,8 @@ impl TranslatorApp {
                 }
                 SubmitTrigger::None => {}
             }
+        } else if self.pending_replace_entry_id.is_some() && trigger == SubmitTrigger::CtrlEnter {
+            self.commit_ocr_only_pending_replacement();
         }
 
         let avail = ui.available_size();
@@ -2641,7 +3026,16 @@ impl TranslatorApp {
         let mut copy_status: Option<String> = None;
         let mut new_copy_feedback: Option<CopyTargetId> = None;
         let mut toggle_retain_target: Option<bool> = None;
+        let mut toggle_list_edit_target: Option<bool> = None;
         let mut clear_all_clicked = false;
+        #[cfg(test)]
+        let mut test_metrics = TestResultPaneMetrics::default();
+
+        if let Some(armed_id) = self.pending_replace_entry_id
+            && (!self.config.history_retain_mode || !self.history_log.contains_id(armed_id))
+        {
+            self.pending_replace_entry_id = None;
+        }
 
         let (hl_bg, hl_fg) = self.highlight_palette();
         let dark = self.config.dark_mode;
@@ -2658,7 +3052,7 @@ impl TranslatorApp {
                 } else {
                     "履歴保持".to_string()
                 };
-                if toggle_pill_button(
+                let retain_resp = toggle_pill_button(
                     ui,
                     &retain_label,
                     26.0,
@@ -2666,13 +3060,16 @@ impl TranslatorApp {
                     retain_active,
                     true,
                     "出力を上書きせず、古い順（上から下）に履歴として積み重ねます",
-                )
-                .clicked()
+                );
+                #[cfg(test)]
                 {
+                    test_metrics.retain_pill_rect = retain_resp.rect;
+                }
+                if retain_resp.clicked() {
                     toggle_retain_target = Some(!retain_active);
                 }
 
-                if toggle_pill_button(
+                let hide_src_resp = toggle_pill_button(
                     ui,
                     "原文非表示",
                     26.0,
@@ -2680,32 +3077,61 @@ impl TranslatorApp {
                     self.hide_source_text,
                     true,
                     "翻訳結果の原文を隠して訳文のみを読みやすく表示します",
-                )
-                .clicked()
+                );
+                #[cfg(test)]
                 {
+                    test_metrics.hide_source_pill_rect = hide_src_resp.rect;
+                }
+                if hide_src_resp.clicked() {
                     self.hide_source_text = !self.hide_source_text;
+                }
+
+                if retain_active {
+                    let edit_resp = toggle_pill_button(
+                        ui,
+                        "編集",
+                        26.0,
+                        dark,
+                        self.list_edit_mode,
+                        true,
+                        "履歴ロウの並び替え・やり直し・削除を行う編集モードを切り替えます",
+                    );
+                    #[cfg(test)]
+                    {
+                        test_metrics.edit_pill_rect = Some(edit_resp.rect);
+                    }
+                    if edit_resp.clicked() {
+                        toggle_list_edit_target = Some(!self.list_edit_mode);
+                    }
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let can_clear = !self.history_log.is_empty()
                         || !matches!(self.result_view, ResultView::Empty);
-                    if clear_output_icon_button(ui, dark, can_clear, "出力と履歴を一括クリア")
-                        .clicked()
+                    let clear_resp =
+                        clear_output_icon_button(ui, dark, can_clear, "出力と履歴を一括クリア");
+                    #[cfg(test)]
                     {
+                        test_metrics.clear_all_rect = clear_resp.rect;
+                    }
+                    if clear_resp.clicked() {
                         clear_all_clicked = true;
                     }
 
                     if self.config.history_retain_mode {
                         let can_copy_all = !self.history_log.is_empty();
-                        if copy_bulk_badge_button(
+                        let copy_resp = copy_bulk_badge_button(
                             ui,
                             dark,
                             all_copied,
                             can_copy_all,
                             "履歴内の全出力テキストを時系列でまとめてコピー",
-                        )
-                        .clicked()
+                        );
+                        #[cfg(test)]
                         {
+                            test_metrics.copy_all_rect = copy_resp.rect;
+                        }
+                        if copy_resp.clicked() {
                             let joined = self.history_log.format_all_for_copy(false);
                             ctx.copy_text(joined);
                             new_copy_feedback = Some(CopyTargetId::AllTranslations);
@@ -2717,9 +3143,13 @@ impl TranslatorApp {
                     } else {
                         match &self.result_view {
                             ResultView::Translation { cards, .. } => {
-                                if copy_all_badge_button(ui, dark, all_copied, !cards.is_empty())
-                                    .clicked()
+                                let copy_resp =
+                                    copy_all_badge_button(ui, dark, all_copied, !cards.is_empty());
+                                #[cfg(test)]
                                 {
+                                    test_metrics.copy_all_rect = copy_resp.rect;
+                                }
+                                if copy_resp.clicked() {
                                     let joined = cards
                                         .iter()
                                         .map(|c| c.translated_text.as_str())
@@ -2735,15 +3165,18 @@ impl TranslatorApp {
                             }
                             ResultView::OcrOnly { extracted_text, .. } => {
                                 let can_copy = !extracted_text.trim().is_empty();
-                                if copy_bulk_badge_button(
+                                let copy_resp = copy_bulk_badge_button(
                                     ui,
                                     dark,
                                     all_copied,
                                     can_copy,
                                     "OCR抽出テキストをまとめてコピー",
-                                )
-                                .clicked()
+                                );
+                                #[cfg(test)]
                                 {
+                                    test_metrics.copy_all_rect = copy_resp.rect;
+                                }
+                                if copy_resp.clicked() {
                                     ctx.copy_text(extracted_text.clone());
                                     new_copy_feedback = Some(CopyTargetId::AllTranslations);
                                     copy_status = Some(
@@ -2753,15 +3186,18 @@ impl TranslatorApp {
                                 }
                             }
                             ResultView::Dictionary(dict_state) => {
-                                if copy_bulk_badge_button(
+                                let copy_resp = copy_bulk_badge_button(
                                     ui,
                                     dark,
                                     all_copied,
                                     true,
                                     "辞書引き結果の要約をコピー",
-                                )
-                                .clicked()
+                                );
+                                #[cfg(test)]
                                 {
+                                    test_metrics.copy_all_rect = copy_resp.rect;
+                                }
+                                if copy_resp.clicked() {
                                     let summary_entry = HistoryEntry {
                                         id: 0,
                                         kind: dictionary_view_to_summary_kind(dict_state),
@@ -2775,13 +3211,18 @@ impl TranslatorApp {
                                 }
                             }
                             ResultView::Empty => {
-                                let _ = copy_bulk_badge_button(
+                                let copy_resp = copy_bulk_badge_button(
                                     ui,
                                     dark,
                                     false,
                                     false,
                                     "コピー可能な出力がありません",
                                 );
+                                #[cfg(test)]
+                                {
+                                    test_metrics.copy_all_rect = copy_resp.rect;
+                                }
+                                let _ = copy_resp;
                             }
                         }
                     }
@@ -2792,6 +3233,10 @@ impl TranslatorApp {
         ui.separator();
 
         if clear_all_clicked {
+            #[cfg(test)]
+            ctx.data_mut(|d| {
+                d.insert_temp(Id::new("test_result_pane_metrics"), test_metrics);
+            });
             self.clear_all_outputs();
             return;
         }
@@ -2800,11 +3245,90 @@ impl TranslatorApp {
             self.set_history_retain_mode(next_retain);
         }
 
+        if let Some(next_edit) = toggle_list_edit_target {
+            self.set_list_edit_mode(next_edit);
+        }
+
         let pointer_pos =
             ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
 
         if self.config.history_retain_mode {
+            if self.list_edit_mode && self.last_deleted_entry.is_some() {
+                let mut restore_clicked = false;
+                let mut dismiss_clicked = false;
+                let (bar_fill, bar_stroke) = if dark {
+                    (
+                        Color32::from_rgba_unmultiplied(30, 58, 138, 56),
+                        Stroke::new(1.0_f32, Color32::from_rgb(59, 130, 246)),
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(239, 246, 255),
+                        Stroke::new(1.0_f32, Color32::from_rgb(147, 197, 253)),
+                    )
+                };
+
+                let bar_frame = egui::Frame::new()
+                    .fill(bar_fill)
+                    .stroke(bar_stroke)
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.style_mut().spacing.item_spacing.x = 6.0;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("履歴ロウを削除しました")
+                                        .size(12.0)
+                                        .color(primary_reading_fg),
+                                )
+                                .selectable(false),
+                            );
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.style_mut().spacing.item_spacing.x = 4.0;
+                                let dismiss_resp =
+                                    history_banner_dismiss_button(ui, dark, "閉じる");
+                                #[cfg(test)]
+                                {
+                                    test_metrics.undo_dismiss_btn_rect = Some(dismiss_resp.rect);
+                                }
+                                if dismiss_resp.clicked() {
+                                    dismiss_clicked = true;
+                                }
+
+                                let undo_resp = history_undo_action_button(
+                                    ui,
+                                    dark,
+                                    "直前に削除したロウを元の位置に復元 (Ctrl+Z)",
+                                );
+                                #[cfg(test)]
+                                {
+                                    test_metrics.undo_restore_btn_rect = Some(undo_resp.rect);
+                                }
+                                if undo_resp.clicked() {
+                                    restore_clicked = true;
+                                }
+                            });
+                        });
+                    });
+                #[cfg(test)]
+                {
+                    test_metrics.undo_bar_rect = Some(bar_frame.response.rect);
+                }
+                let _ = bar_frame;
+                ui.add_space(6.0);
+
+                if restore_clicked {
+                    let _ = self.restore_last_deleted_history_entry();
+                } else if dismiss_clicked {
+                    self.last_deleted_entry = None;
+                }
+            }
+
             if self.history_log.is_empty() {
+                self.drag_ghost_anchor = None;
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() * 0.28).max(24.0));
                     ui.label(
@@ -2818,109 +3342,272 @@ impl TranslatorApp {
                 });
             } else {
                 let hide_source_text = self.hide_source_text;
+                let list_edit_mode = self.list_edit_mode;
+                let pending_replace_id = self.pending_replace_entry_id;
                 let font_size = self.config.font_size;
+                let active_dragged_id =
+                    egui::DragAndDrop::payload::<DraggedHistoryRow>(ctx).map(|p| p.0);
+                let mut row_rects: Vec<(usize, HistoryEntryId, Rect)> =
+                    Vec::with_capacity(self.history_log.len());
+                let mut delete_entry_target: Option<HistoryEntryId> = None;
+                let mut redo_entry_target: Option<HistoryEntryId> = None;
+                let mut reorder_target: Option<(HistoryEntryId, usize)> = None;
+
                 ScrollArea::vertical()
                     .id_salt("chronological_history_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for entry in self.history_log.entries() {
-                            ui.push_id(("history_entry", entry.id), |ui| match &entry.kind {
-                                HistoryEntryKind::Translation {
-                                    source_lang_badge,
-                                    target_lang,
-                                    cards,
-                                    fallback_from_dictionary,
-                                } => {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "対訳 [{} → {} / {}文]",
-                                                source_lang_badge.to_ascii_uppercase(),
-                                                target_lang.to_ascii_uppercase(),
-                                                cards.len()
-                                            ))
-                                            .size(11.5)
-                                            .monospace()
-                                            .color(ui.visuals().weak_text_color()),
-                                        );
-                                        if *fallback_from_dictionary {
-                                            ui.label(
-                                                RichText::new("(辞書該当なし→対訳)")
-                                                    .size(11.0)
-                                                    .color(ui.visuals().weak_text_color()),
-                                            );
-                                        }
-                                    });
-                                    ui.add_space(2.0);
-
-                                    for card in cards {
-                                        let card_copied = active_copy_target
-                                            == Some(CopyTargetId::HistorySentenceCard(
-                                                entry.id, card.index,
-                                            ));
-                                        let _ = render_sentence_card(
-                                            ui,
-                                            ctx,
-                                            card,
-                                            Some(entry.id),
-                                            hide_source_text,
-                                            dark,
-                                            card_copied,
-                                            font_size,
-                                            pointer_pos,
-                                            &mut self.latched_context_words,
-                                            &mut new_copy_feedback,
-                                            &mut deferred_action,
-                                            &mut copy_status,
-                                        );
-                                    }
-                                }
-
-                                HistoryEntryKind::OcrOnly {
-                                    extracted_text,
-                                    source_label,
-                                } => {
-                                    let entry_copied = active_copy_target
-                                        == Some(CopyTargetId::HistoryEntry(entry.id));
-                                    let _ = render_ocr_only_card(
-                                        ui,
-                                        ctx,
-                                        extracted_text,
-                                        source_label,
-                                        Some(entry.id),
-                                        dark,
-                                        entry_copied,
-                                        font_size,
-                                        &mut new_copy_feedback,
-                                        &mut deferred_action,
-                                        &mut copy_status,
-                                    );
-                                }
-
-                                HistoryEntryKind::DictionarySummary {
-                                    source_lang_badge,
-                                    target_lang,
-                                    headword,
-                                    groups,
-                                } => {
-                                    let entry_copied = active_copy_target
-                                        == Some(CopyTargetId::HistoryEntry(entry.id));
-                                    let _ = render_dictionary_summary_card(
+                        for (row_idx, entry) in self.history_log.entries().iter().enumerate() {
+                            ui.push_id(("history_entry", entry.id), |ui| {
+                                if list_edit_mode {
+                                    let row_info = render_editable_history_entry_row(
                                         ui,
                                         ctx,
                                         entry,
-                                        source_lang_badge,
-                                        target_lang,
-                                        headword,
-                                        groups,
+                                        hide_source_text,
                                         dark,
-                                        entry_copied,
                                         font_size,
-                                        &mut new_copy_feedback,
-                                        &mut copy_status,
+                                        pending_replace_id == Some(entry.id),
+                                        active_dragged_id == Some(entry.id),
+                                        &mut redo_entry_target,
+                                        &mut delete_entry_target,
                                     );
+                                    row_rects.push((row_idx, entry.id, row_info.outer_rect));
+                                    #[cfg(test)]
+                                    test_metrics.editable_rows.push(TestEditableRowRects {
+                                        entry_id: entry.id,
+                                        outer_rect: row_info.outer_rect,
+                                        grip_rect: row_info.grip_rect,
+                                        redo_rect: row_info.redo_rect,
+                                        delete_rect: row_info.delete_rect,
+                                    });
+                                } else {
+                                    match &entry.kind {
+                                        HistoryEntryKind::Translation {
+                                            source_lang_badge,
+                                            target_lang,
+                                            cards,
+                                            fallback_from_dictionary,
+                                        } => {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "対訳 [{} → {} / {}文]",
+                                                        source_lang_badge.to_ascii_uppercase(),
+                                                        target_lang.to_ascii_uppercase(),
+                                                        cards.len()
+                                                    ))
+                                                    .size(11.5)
+                                                    .monospace()
+                                                    .color(ui.visuals().weak_text_color()),
+                                                );
+                                                if *fallback_from_dictionary {
+                                                    ui.label(
+                                                        RichText::new("(辞書該当なし→対訳)")
+                                                            .size(11.0)
+                                                            .color(ui.visuals().weak_text_color()),
+                                                    );
+                                                }
+                                            });
+                                            ui.add_space(2.0);
+
+                                            for card in cards {
+                                                let card_copied = active_copy_target
+                                                    == Some(CopyTargetId::HistorySentenceCard(
+                                                        entry.id, card.index,
+                                                    ));
+                                                let _ = render_sentence_card(
+                                                    ui,
+                                                    ctx,
+                                                    card,
+                                                    Some(entry.id),
+                                                    hide_source_text,
+                                                    dark,
+                                                    card_copied,
+                                                    font_size,
+                                                    pointer_pos,
+                                                    &mut self.latched_context_words,
+                                                    &mut new_copy_feedback,
+                                                    &mut deferred_action,
+                                                    &mut copy_status,
+                                                );
+                                            }
+                                        }
+
+                                        HistoryEntryKind::OcrOnly {
+                                            extracted_text,
+                                            source_label,
+                                        } => {
+                                            let entry_copied = active_copy_target
+                                                == Some(CopyTargetId::HistoryEntry(entry.id));
+                                            let _ = render_ocr_only_card(
+                                                ui,
+                                                ctx,
+                                                extracted_text,
+                                                source_label,
+                                                Some(entry.id),
+                                                dark,
+                                                entry_copied,
+                                                font_size,
+                                                &mut new_copy_feedback,
+                                                &mut deferred_action,
+                                                &mut copy_status,
+                                            );
+                                        }
+
+                                        HistoryEntryKind::DictionarySummary {
+                                            source_lang_badge,
+                                            target_lang,
+                                            headword,
+                                            groups,
+                                        } => {
+                                            let entry_copied = active_copy_target
+                                                == Some(CopyTargetId::HistoryEntry(entry.id));
+                                            let _ = render_dictionary_summary_card(
+                                                ui,
+                                                ctx,
+                                                entry,
+                                                source_lang_badge,
+                                                target_lang,
+                                                headword,
+                                                groups,
+                                                dark,
+                                                entry_copied,
+                                                font_size,
+                                                &mut new_copy_feedback,
+                                                &mut copy_status,
+                                            );
+                                        }
+                                    }
                                 }
                             });
+                        }
+
+                        if let Some(payload) = egui::DragAndDrop::payload::<DraggedHistoryRow>(ctx)
+                        {
+                            let dragged_id = payload.0;
+                            if !list_edit_mode || !self.history_log.contains_id(dragged_id) {
+                                egui::DragAndDrop::clear_payload(ctx);
+                                self.drag_ghost_anchor = None;
+                            } else {
+                                let source_outer_rect = row_rects
+                                    .iter()
+                                    .find(|(_, id, _)| *id == dragged_id)
+                                    .map(|(_, _, rect)| *rect);
+                                let latest_ptr = ctx.input(|i| i.pointer.latest_pos());
+
+                                if self.drag_ghost_anchor.map(|a| a.0) != Some(dragged_id) {
+                                    if let Some(src_rect) = source_outer_rect {
+                                        let offset = if let Some(p) = latest_ptr {
+                                            egui::vec2(
+                                                (p.x - src_rect.min.x)
+                                                    .clamp(0.0, src_rect.width().max(1.0)),
+                                                (p.y - src_rect.min.y)
+                                                    .clamp(0.0, src_rect.height().max(1.0)),
+                                            )
+                                        } else {
+                                            egui::vec2(14.0, 18.0)
+                                        };
+                                        self.drag_ghost_anchor =
+                                            Some((dragged_id, offset, src_rect.width()));
+                                    }
+                                } else if let (Some((_, offset, _)), Some(src_rect)) =
+                                    (self.drag_ghost_anchor, source_outer_rect)
+                                {
+                                    self.drag_ghost_anchor =
+                                        Some((dragged_id, offset, src_rect.width()));
+                                }
+
+                                if let Some(ptr_pos) = latest_ptr {
+                                    let target_slot = row_rects
+                                        .iter()
+                                        .position(|(_, _, rect)| ptr_pos.y < rect.center().y)
+                                        .unwrap_or(row_rects.len());
+
+                                    if let Some(source_idx) =
+                                        row_rects.iter().position(|(_, id, _)| *id == dragged_id)
+                                        && target_slot != source_idx
+                                        && target_slot != source_idx + 1
+                                        && !row_rects.is_empty()
+                                    {
+                                        let indicator_y = if target_slot == 0 {
+                                            row_rects[0].2.top() - 4.0
+                                        } else if target_slot >= row_rects.len() {
+                                            row_rects[row_rects.len() - 1].2.bottom() + 4.0
+                                        } else {
+                                            0.5 * (row_rects[target_slot - 1].2.bottom()
+                                                + row_rects[target_slot].2.top())
+                                        };
+                                        let x_left = row_rects[0].2.left() + 3.5;
+                                        let x_right = (row_rects[0].2.right() - 3.5).max(x_left);
+                                        let accent = if dark {
+                                            Color32::from_rgb(96, 165, 250)
+                                        } else {
+                                            Color32::from_rgb(37, 99, 235)
+                                        };
+                                        let painter = ui.painter();
+                                        painter.line_segment(
+                                            [
+                                                Pos2::new(x_left, indicator_y),
+                                                Pos2::new(x_right, indicator_y),
+                                            ],
+                                            Stroke::new(2.0_f32, accent),
+                                        );
+                                        painter.circle_filled(
+                                            Pos2::new(x_left, indicator_y),
+                                            3.5_f32,
+                                            accent,
+                                        );
+                                        painter.circle_filled(
+                                            Pos2::new(x_right, indicator_y),
+                                            3.5_f32,
+                                            accent,
+                                        );
+                                    }
+
+                                    let clip_rect = ui.clip_rect();
+                                    if ctx.input(|i| i.pointer.primary_down()) {
+                                        let edge_zone = 24.0_f32;
+                                        if ptr_pos.y >= clip_rect.top() - edge_zone
+                                            && ptr_pos.y < clip_rect.top() + edge_zone
+                                        {
+                                            let strength = ((clip_rect.top() + edge_zone
+                                                - ptr_pos.y)
+                                                / edge_zone)
+                                                .clamp(0.15, 1.0);
+                                            ui.scroll_with_delta(egui::vec2(0.0, 10.0 * strength));
+                                        } else if ptr_pos.y > clip_rect.bottom() - edge_zone
+                                            && ptr_pos.y <= clip_rect.bottom() + edge_zone
+                                        {
+                                            let strength = ((ptr_pos.y
+                                                - (clip_rect.bottom() - edge_zone))
+                                                / edge_zone)
+                                                .clamp(0.15, 1.0);
+                                            ui.scroll_with_delta(egui::vec2(
+                                                0.0,
+                                                -10.0 * strength,
+                                            ));
+                                        }
+                                    }
+
+                                    if ctx
+                                        .input(|i| i.pointer.any_released() || !i.pointer.any_down())
+                                    {
+                                        let _ = egui::DragAndDrop::take_payload::<DraggedHistoryRow>(
+                                            ctx,
+                                        );
+                                        self.drag_ghost_anchor = None;
+                                        reorder_target = Some((dragged_id, target_slot));
+                                    }
+                                } else if ctx
+                                    .input(|i| i.pointer.any_released() || !i.pointer.any_down())
+                                {
+                                    egui::DragAndDrop::clear_payload(ctx);
+                                    self.drag_ghost_anchor = None;
+                                }
+                            }
+                        } else {
+                            self.drag_ghost_anchor = None;
                         }
 
                         let (_, bottom_anchor) =
@@ -2930,8 +3617,40 @@ impl TranslatorApp {
                             self.scroll_history_to_bottom = false;
                         }
                     });
+
+                if let Some(del_id) = delete_entry_target {
+                    self.delete_history_entry(del_id);
+                } else if let Some(redo_id) = redo_entry_target {
+                    self.toggle_redo_history_entry(ctx, redo_id);
+                } else if let Some((dragged_id, target_slot)) = reorder_target
+                    && self.history_log.move_entry_to_slot(dragged_id, target_slot)
+                {
+                    self.set_status("履歴ロウの順番を入れ替えました。", false);
+                }
+
+                if self.list_edit_mode
+                    && let Some(payload) = egui::DragAndDrop::payload::<DraggedHistoryRow>(ctx)
+                    && ctx.input(|i| i.pointer.primary_down())
+                    && let Some(ptr_pos) = ctx.input(|i| i.pointer.latest_pos())
+                    && let Some(entry) = self.history_log.get(payload.0)
+                {
+                    let ghost_rect = render_floating_drag_ghost_card(
+                        ctx,
+                        entry,
+                        self.drag_ghost_anchor,
+                        ptr_pos,
+                        dark,
+                        font_size,
+                    );
+                    #[cfg(test)]
+                    {
+                        test_metrics.drag_ghost_rect = Some(ghost_rect);
+                    }
+                    let _ = ghost_rect;
+                }
             }
         } else {
+            self.drag_ghost_anchor = None;
             match &self.result_view {
                 ResultView::Empty => {
                     ui.vertical_centered(|ui| {
@@ -3264,6 +3983,11 @@ impl TranslatorApp {
             }
         }
 
+        #[cfg(test)]
+        ctx.data_mut(|d| {
+            d.insert_temp(Id::new("test_result_pane_metrics"), test_metrics);
+        });
+
         if let Some(target) = new_copy_feedback {
             self.trigger_copy_feedback(ctx, target);
         }
@@ -3286,6 +4010,7 @@ impl TranslatorApp {
                         ctx,
                         Some(LanguageDirection::AutoJaEn),
                         Some(QueryMode::Auto),
+                        false,
                     );
                 }
                 DeferredUiAction::SetInputText(text) => {
@@ -4420,10 +5145,32 @@ impl eframe::App for TranslatorApp {
             }
         }
 
+        if !egui::DragAndDrop::has_any_payload(ctx) {
+            self.drag_ghost_anchor = None;
+        }
+
         if self.recording_hotkey.is_some() {
             ctx.input_mut(|i| {
                 self.handle_hotkey_recording_input(&mut i.events);
             });
+        } else if !self.show_settings_modal && !egui::DragAndDrop::has_any_payload(ctx) {
+            if self.pending_replace_entry_id.is_some()
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+            {
+                self.pending_replace_entry_id = None;
+                self.set_status("ロウの差し替え待機を解除しました。", false);
+            } else if self.config.history_retain_mode
+                && self.list_edit_mode
+                && self.last_deleted_entry.is_some()
+                && !ctx.wants_keyboard_input()
+                && !ctx.memory(|m| m.has_focus(Id::new(INPUT_TEXT_EDIT_ID)))
+                && ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::CTRL, Key::Z)
+                        || i.consume_key(egui::Modifiers::COMMAND, Key::Z)
+                })
+            {
+                let _ = self.restore_last_deleted_history_entry();
+            }
         }
 
         self.poll_clipboard_image_paste(ctx);
@@ -5040,11 +5787,536 @@ fn render_dictionary_summary_card(
     .inner
 }
 
+struct EditableHistoryRowInfo {
+    outer_rect: Rect,
+    #[cfg(test)]
+    grip_rect: Rect,
+    #[cfg(test)]
+    redo_rect: Rect,
+    #[cfg(test)]
+    delete_rect: Rect,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_editable_history_entry_row(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    entry: &HistoryEntry,
+    hide_source_text: bool,
+    dark: bool,
+    font_size: f32,
+    is_armed: bool,
+    is_dragged: bool,
+    redo_entry_target: &mut Option<HistoryEntryId>,
+    delete_entry_target: &mut Option<HistoryEntryId>,
+) -> EditableHistoryRowInfo {
+    let (_, primary_reading_fg, secondary_reading_fg) = reading_palette(dark);
+    let (card_fill, card_stroke) = if is_armed {
+        if dark {
+            (
+                Color32::from_rgb(38, 33, 22),
+                Stroke::new(1.8_f32, Color32::from_rgb(245, 158, 11)),
+            )
+        } else {
+            (
+                Color32::from_rgb(255, 251, 235),
+                Stroke::new(1.8_f32, Color32::from_rgb(217, 119, 6)),
+            )
+        }
+    } else if is_dragged {
+        if dark {
+            (
+                Color32::from_rgba_unmultiplied(18, 22, 30, 64),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(96, 165, 250, 58)),
+            )
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(226, 232, 240, 76),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(37, 99, 235, 58)),
+            )
+        }
+    } else {
+        let base_fill = if dark {
+            Color32::from_rgb(24, 28, 36)
+        } else {
+            Color32::from_rgb(248, 250, 252)
+        };
+        (
+            base_fill,
+            Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+        )
+    };
+
+    #[cfg(test)]
+    let mut grip_rect = Rect::NOTHING;
+    #[cfg(test)]
+    let mut redo_rect = Rect::NOTHING;
+    #[cfg(test)]
+    let mut delete_rect = Rect::NOTHING;
+
+    let frame_resp = ui
+        .scope(|ui| {
+            if is_dragged {
+                ui.multiply_opacity(0.32);
+            }
+            egui::Frame::new()
+                .fill(card_fill)
+                .stroke(card_stroke)
+                .corner_radius(8.0)
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.style_mut().spacing.item_spacing.x = 5.0;
+                        let grip_resp =
+                            history_drag_grip_handle(ui, dark, "ドラッグして順番を入れ替え");
+                        #[cfg(test)]
+                        {
+                            grip_rect = grip_resp.rect;
+                        }
+                        if grip_resp.drag_started()
+                            || (grip_resp.dragged() && ctx.input(|i| i.pointer.primary_down()))
+                        {
+                            egui::DragAndDrop::set_payload(ctx, DraggedHistoryRow(entry.id));
+                        }
+
+                        match &entry.kind {
+                            HistoryEntryKind::Translation {
+                                source_lang_badge,
+                                target_lang,
+                                cards,
+                                fallback_from_dictionary,
+                            } => {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "対訳 [{} → {} / {}文]",
+                                            source_lang_badge.to_ascii_uppercase(),
+                                            target_lang.to_ascii_uppercase(),
+                                            cards.len()
+                                        ))
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(secondary_reading_fg),
+                                    )
+                                    .selectable(false),
+                                );
+                                if *fallback_from_dictionary && !is_armed {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new("(辞書→対訳)")
+                                                .size(10.5)
+                                                .color(ui.visuals().weak_text_color()),
+                                        )
+                                        .selectable(false),
+                                    );
+                                }
+                            }
+                            HistoryEntryKind::OcrOnly { source_label, .. } => {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("OCR抽出")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(secondary_reading_fg),
+                                    )
+                                    .selectable(false),
+                                );
+                                if !source_label.is_empty() && !is_armed {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("[{source_label}]"))
+                                                .size(10.5)
+                                                .color(ui.visuals().weak_text_color()),
+                                        )
+                                        .selectable(false),
+                                    );
+                                }
+                            }
+                            HistoryEntryKind::DictionarySummary {
+                                source_lang_badge,
+                                target_lang,
+                                ..
+                            } => {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!(
+                                            "辞書 [{} → {}]",
+                                            source_lang_badge.to_ascii_uppercase(),
+                                            target_lang.to_ascii_uppercase()
+                                        ))
+                                        .size(11.5)
+                                        .monospace()
+                                        .color(secondary_reading_fg),
+                                    )
+                                    .selectable(false),
+                                );
+                            }
+                        }
+
+                        if is_armed {
+                            let badge_fg = if dark {
+                                Color32::from_rgb(253, 224, 71)
+                            } else {
+                                Color32::from_rgb(180, 83, 9)
+                            };
+                            let badge_bg = if dark {
+                                Color32::from_rgba_unmultiplied(245, 158, 11, 44)
+                            } else {
+                                Color32::from_rgba_unmultiplied(245, 158, 11, 28)
+                            };
+                            egui::Frame::new()
+                                .fill(badge_bg)
+                                .corner_radius(4.0)
+                                .inner_margin(egui::Margin::symmetric(5, 2))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new("差し替え待機中")
+                                                .size(10.5)
+                                                .strong()
+                                                .color(badge_fg),
+                                        )
+                                        .selectable(false),
+                                    );
+                                });
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.style_mut().spacing.item_spacing.x = 4.0;
+                            let del_resp =
+                                history_delete_icon_button(ui, dark, "このロウを削除");
+                            #[cfg(test)]
+                            {
+                                delete_rect = del_resp.rect;
+                            }
+                            if del_resp.clicked() {
+                                *delete_entry_target = Some(entry.id);
+                            }
+
+                            let redo_resp = history_redo_icon_button(
+                                ui,
+                                dark,
+                                is_armed,
+                                "やり直し（原文を入力欄へ戻す／再OCRで上書き）",
+                            );
+                            #[cfg(test)]
+                            {
+                                redo_rect = redo_resp.rect;
+                            }
+                            if redo_resp.clicked() {
+                                *redo_entry_target = Some(entry.id);
+                            }
+                        });
+                    });
+
+                    ui.add_space(4.0);
+                    paint_subtle_card_divider(ui, dark);
+                    ui.add_space(5.0);
+
+                    match &entry.kind {
+                        HistoryEntryKind::Translation { cards, .. } => {
+                            for (c_idx, card) in cards.iter().enumerate() {
+                                if cards.len() > 1 {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("#{}", card.index + 1))
+                                                .size(11.0)
+                                                .color(ui.visuals().weak_text_color()),
+                                        )
+                                        .selectable(false),
+                                    );
+                                    ui.add_space(1.5);
+                                }
+                                if !hide_source_text {
+                                    let _ = render_sentence_label(
+                                        ui,
+                                        &card.source_text,
+                                        secondary_reading_fg,
+                                        font_size,
+                                        false,
+                                    );
+                                    ui.add_space(3.0);
+                                }
+                                let _ = render_sentence_label(
+                                    ui,
+                                    &card.translated_text,
+                                    primary_reading_fg,
+                                    font_size + 0.5,
+                                    false,
+                                );
+                                if c_idx + 1 < cards.len() {
+                                    ui.add_space(5.0);
+                                    paint_subtle_card_divider(ui, dark);
+                                    ui.add_space(5.0);
+                                }
+                            }
+                        }
+
+                        HistoryEntryKind::OcrOnly { extracted_text, .. } => {
+                            let _ = render_sentence_label(
+                                ui,
+                                extracted_text,
+                                primary_reading_fg,
+                                font_size + 0.5,
+                                false,
+                            );
+                        }
+
+                        HistoryEntryKind::DictionarySummary {
+                            headword, groups, ..
+                        } => {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(headword)
+                                        .strong()
+                                        .size(font_size + 1.0)
+                                        .color(primary_reading_fg),
+                                )
+                                .selectable(false),
+                            );
+                            ui.add_space(3.0);
+                            if groups.is_empty() {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("辞書に登録がありません")
+                                            .size(11.5)
+                                            .color(ui.visuals().weak_text_color()),
+                                    )
+                                    .selectable(false),
+                                );
+                            } else {
+                                for (g_idx, group) in groups.iter().enumerate() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        if !group.pos_label.is_empty() {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!("[{}]", group.pos_label))
+                                                        .size(11.5)
+                                                        .monospace()
+                                                        .color(ui.visuals().weak_text_color()),
+                                                )
+                                                .selectable(false),
+                                            );
+                                        }
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(group.terms.join(", "))
+                                                    .size(font_size)
+                                                    .color(primary_reading_fg),
+                                            )
+                                            .selectable(false),
+                                        );
+                                    });
+                                    if g_idx + 1 < groups.len() {
+                                        ui.add_space(2.0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+                .response
+                .rect
+        })
+        .inner;
+
+    if is_dragged && ui.is_rect_visible(frame_resp) {
+        let dash_color = if dark {
+            Color32::from_rgba_unmultiplied(148, 163, 184, 96)
+        } else {
+            Color32::from_rgba_unmultiplied(100, 116, 139, 96)
+        };
+        paint_dashed_placeholder_outline(ui.painter(), frame_resp.shrink(0.5), dash_color);
+    }
+
+    ui.add_space(8.0);
+
+    EditableHistoryRowInfo {
+        outer_rect: frame_resp,
+        #[cfg(test)]
+        grip_rect,
+        #[cfg(test)]
+        redo_rect,
+        #[cfg(test)]
+        delete_rect,
+    }
+}
+
+fn paint_dashed_placeholder_outline(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let inset = 6.0_f32;
+    let dash = 5.0_f32;
+    let gap = 4.0_f32;
+    let stroke = Stroke::new(1.1_f32, color);
+
+    let mut x = rect.min.x + inset;
+    let x_end = (rect.max.x - inset).max(x);
+    while x < x_end {
+        let x2 = (x + dash).min(x_end);
+        painter.line_segment([Pos2::new(x, rect.min.y), Pos2::new(x2, rect.min.y)], stroke);
+        painter.line_segment([Pos2::new(x, rect.max.y), Pos2::new(x2, rect.max.y)], stroke);
+        x += dash + gap;
+    }
+
+    let mut y = rect.min.y + inset;
+    let y_end = (rect.max.y - inset).max(y);
+    while y < y_end {
+        let y2 = (y + dash).min(y_end);
+        painter.line_segment([Pos2::new(rect.min.x, y), Pos2::new(rect.min.x, y2)], stroke);
+        painter.line_segment([Pos2::new(rect.max.x, y), Pos2::new(rect.max.x, y2)], stroke);
+        y += dash + gap;
+    }
+}
+
+fn render_floating_drag_ghost_card(
+    ctx: &egui::Context,
+    entry: &HistoryEntry,
+    anchor: Option<(HistoryEntryId, Vec2, f32)>,
+    pointer_pos: Pos2,
+    dark: bool,
+    font_size: f32,
+) -> Rect {
+    let (grab_offset, raw_width) = match anchor {
+        Some((id, offset, width)) if id == entry.id => (offset, width),
+        _ => (egui::vec2(14.0, 18.0), 320.0),
+    };
+    let ghost_width = raw_width.max(160.0);
+    let screen = ctx.screen_rect();
+    let max_x = (screen.max.x - ghost_width - 4.0).max(screen.min.x + 4.0);
+    let ghost_pos = Pos2::new(
+        (pointer_pos.x - grab_offset.x).clamp(screen.min.x + 4.0, max_x),
+        pointer_pos.y - grab_offset.y,
+    );
+
+    let (_, primary_reading_fg, secondary_reading_fg) = reading_palette(dark);
+    let (ghost_fill, ghost_stroke) = if dark {
+        (
+            Color32::from_rgba_unmultiplied(34, 39, 49, 206),
+            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(96, 165, 250, 215)),
+        )
+    } else {
+        (
+            Color32::from_rgba_unmultiplied(255, 255, 255, 212),
+            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(37, 99, 235, 215)),
+        )
+    };
+    let ghost_shadow = egui::Shadow {
+        offset: [0, 6],
+        blur: 16,
+        spread: 0,
+        color: Color32::from_black_alpha(72),
+    };
+
+    let badge_label = match &entry.kind {
+        HistoryEntryKind::Translation {
+            source_lang_badge,
+            target_lang,
+            cards,
+            ..
+        } => format!(
+            "対訳 [{} → {} / {}文]",
+            source_lang_badge.to_ascii_uppercase(),
+            target_lang.to_ascii_uppercase(),
+            cards.len()
+        ),
+        HistoryEntryKind::OcrOnly { source_label, .. } => {
+            if source_label.is_empty() {
+                "OCR抽出".to_string()
+            } else {
+                format!("OCR抽出 [{source_label}]")
+            }
+        }
+        HistoryEntryKind::DictionarySummary {
+            source_lang_badge,
+            target_lang,
+            ..
+        } => format!(
+            "辞書 [{} → {}]",
+            source_lang_badge.to_ascii_uppercase(),
+            target_lang.to_ascii_uppercase()
+        ),
+    };
+
+    let ghost_frame = egui::Frame::new()
+        .fill(ghost_fill)
+        .stroke(ghost_stroke)
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .shadow(ghost_shadow);
+    let inner_width = (ghost_width - ghost_frame.total_margin().sum().x).max(120.0);
+    let preview_text = format_entry_ghost_preview_text(entry);
+
+    egui::Area::new(Id::new("history_dnd_floating_ghost_card"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fixed_pos(ghost_pos)
+        .show(ctx, |ui| {
+            ghost_frame.show(ui, |ui| {
+                    ui.set_min_width(inner_width);
+                    ui.set_max_width(inner_width);
+
+                    ui.horizontal(|ui| {
+                        ui.style_mut().spacing.item_spacing.x = 5.0;
+                        let (dots_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(14.0, 16.0), Sense::hover());
+                        paint_static_grip_dots(
+                            ui.painter(),
+                            dots_rect.center(),
+                            secondary_reading_fg.gamma_multiply(0.85),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(badge_label)
+                                    .size(11.5)
+                                    .monospace()
+                                    .color(secondary_reading_fg.gamma_multiply(0.85)),
+                            )
+                            .selectable(false),
+                        );
+                    });
+
+                    ui.add_space(3.0);
+
+                    let mut job = LayoutJob {
+                        wrap: egui::text::TextWrapping {
+                            max_width: inner_width,
+                            max_rows: 3,
+                            break_anywhere: false,
+                            overflow_character: Some('…'),
+                        },
+                        ..Default::default()
+                    };
+                    job.append(
+                        &preview_text,
+                        0.0,
+                        TextFormat {
+                            font_id: FontId::proportional(font_size),
+                            color: primary_reading_fg.gamma_multiply(0.90),
+                            ..Default::default()
+                        },
+                    );
+                    ui.add(egui::Label::new(job).selectable(false));
+                });
+        })
+        .response
+        .rect
+}
+
 fn render_selectable_sentence_label(
     ui: &mut Ui,
     text: &str,
     fg_color: Color32,
     font_size: f32,
+) -> (egui::Response, Arc<egui::Galley>) {
+    render_sentence_label(ui, text, fg_color, font_size, true)
+}
+
+fn render_sentence_label(
+    ui: &mut Ui,
+    text: &str,
+    fg_color: Color32,
+    font_size: f32,
+    selectable: bool,
 ) -> (egui::Response, Arc<egui::Galley>) {
     let mut job = LayoutJob::default();
     job.wrap.max_width = ui.available_width().max(40.0);
@@ -5058,7 +6330,7 @@ fn render_selectable_sentence_label(
         },
     );
     let galley = ui.fonts(|f| f.layout_job(job));
-    let resp = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
+    let resp = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(selectable));
     (resp, galley)
 }
 
@@ -5815,6 +7087,11 @@ mod tests {
                 result_view: ResultView::Empty,
                 history_log: HistoryLog::new(),
                 hide_source_text: false,
+                list_edit_mode: false,
+                pending_replace_entry_id: None,
+                in_flight_replace_entry_id: None,
+                last_deleted_entry: None,
+                drag_ghost_anchor: None,
                 scroll_history_to_bottom: false,
                 latched_context_words: HashMap::new(),
                 copy_feedback: None,
@@ -6104,6 +7381,11 @@ mod tests {
             result_view: ResultView::Empty,
             history_log: HistoryLog::new(),
             hide_source_text: false,
+            list_edit_mode: false,
+            pending_replace_entry_id: None,
+            in_flight_replace_entry_id: None,
+            last_deleted_entry: None,
+            drag_ghost_anchor: None,
             scroll_history_to_bottom: false,
             latched_context_words: HashMap::new(),
             copy_feedback: None,
@@ -6311,6 +7593,11 @@ mod tests {
             result_view: ResultView::Empty,
             history_log: HistoryLog::new(),
             hide_source_text: false,
+            list_edit_mode: false,
+            pending_replace_entry_id: None,
+            in_flight_replace_entry_id: None,
+            last_deleted_entry: None,
+            drag_ghost_anchor: None,
             scroll_history_to_bottom: false,
             latched_context_words: HashMap::new(),
             copy_feedback: None,
@@ -6650,5 +7937,1157 @@ mod tests {
         assert!(app.history_log.is_empty());
         assert!(matches!(app.result_view, ResultView::Empty));
         assert_eq!(app.status_message, "出力履歴をクリアしました。");
+    }
+
+    fn read_test_result_pane_metrics(ctx: &egui::Context) -> TestResultPaneMetrics {
+        ctx.data(|d| {
+            d.get_temp::<TestResultPaneMetrics>(Id::new("test_result_pane_metrics"))
+                .unwrap_or_default()
+        })
+    }
+
+    #[test]
+    fn list_edit_mode_toggle_visibility_and_auto_reset_lifecycle() {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+        let mut app = TranslatorApp::new(
+            &ctx,
+            AppConfig {
+                split_orientation: SplitOrientation::TopBottom,
+                history_retain_mode: false,
+                ..AppConfig::default()
+            },
+            None,
+            None,
+            cred_store,
+            None,
+            None,
+        );
+
+        let mut frame = eframe::Frame::_new_kittest();
+        let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+        let mut run_app_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(min_viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, &mut frame);
+                },
+            );
+            read_test_result_pane_metrics(&ctx)
+        };
+
+        // 1. When `history_retain_mode == false`, `"編集"` pill is completely absent.
+        let _ = run_app_pass(&mut app, Vec::new());
+        let m_no_retain = run_app_pass(&mut app, Vec::new());
+        assert!(
+            m_no_retain.edit_pill_rect.is_none(),
+            "Edit pill must be hidden when history_retain_mode == false"
+        );
+
+        // 2. Enable `history_retain_mode = true` and populate entries: `"編集"` pill appears and
+        // fits cleanly on a single row within the 420.0 px minimum viewport width without overlap.
+        app.set_history_retain_mode(true);
+        let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Sample row 1".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let _ = run_app_pass(&mut app, Vec::new());
+        let m_retain = run_app_pass(&mut app, Vec::new());
+        let edit_rect = m_retain
+            .edit_pill_rect
+            .expect("Edit pill must appear when history_retain_mode == true");
+
+        assert!(m_retain.retain_pill_rect.min.x >= 0.0);
+        assert!(m_retain.retain_pill_rect.max.x <= m_retain.hide_source_pill_rect.min.x + 0.5);
+        assert!(m_retain.hide_source_pill_rect.max.x <= edit_rect.min.x + 0.5);
+        assert!(
+            edit_rect.max.x < m_retain.copy_all_rect.min.x,
+            "Edit pill ({edit_rect:?}) overlapped Copy-All ({:?}) at 420px width",
+            m_retain.copy_all_rect
+        );
+        assert!(m_retain.copy_all_rect.max.x <= m_retain.clear_all_rect.min.x + 0.5);
+        assert!(
+            m_retain.clear_all_rect.max.x <= 420.0,
+            "Clear-All overflowed 420px viewport: {:?}",
+            m_retain.clear_all_rect
+        );
+        assert!((edit_rect.center().y - m_retain.retain_pill_rect.center().y).abs() < 0.5);
+        assert!((edit_rect.center().y - m_retain.clear_all_rect.center().y).abs() < 0.5);
+
+        // 3. Click `"編集"` pill on -> verify session-only (zero persistence in serialized AppConfig).
+        let edit_center = edit_rect.center();
+        let _ = run_app_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(edit_center),
+                egui::Event::PointerButton {
+                    pos: edit_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_app_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(edit_center),
+                egui::Event::PointerButton {
+                    pos: edit_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(app.list_edit_mode);
+        app.toggle_redo_history_entry(&ctx, id1);
+        assert_eq!(app.pending_replace_entry_id, Some(id1));
+
+        let serialized_cfg =
+            serde_json::to_string(&app.config).expect("AppConfig serialization must succeed");
+        assert!(!serialized_cfg.contains("list_edit_mode"));
+        assert!(!serialized_cfg.contains("pending_replace"));
+
+        // 4. Escape key cancels `pending_replace_entry_id` without exiting `list_edit_mode`.
+        let _ = run_app_pass(
+            &mut app,
+            vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(app.list_edit_mode);
+        assert_eq!(app.pending_replace_entry_id, None);
+        assert_eq!(app.status_message, "ロウの差し替え待機を解除しました。");
+
+        // 5. Toggling `"編集"` off resets `list_edit_mode` and `pending_replace_entry_id`.
+        app.toggle_redo_history_entry(&ctx, id1);
+        assert_eq!(app.pending_replace_entry_id, Some(id1));
+        app.set_list_edit_mode(false);
+        assert!(!app.list_edit_mode);
+        assert_eq!(app.pending_replace_entry_id, None);
+
+        // 6. Toggling `"履歴保持"` off resets `list_edit_mode` and `pending_replace_entry_id`.
+        app.set_list_edit_mode(true);
+        app.toggle_redo_history_entry(&ctx, id1);
+        assert!(app.list_edit_mode);
+        assert_eq!(app.pending_replace_entry_id, Some(id1));
+        app.set_history_retain_mode(false);
+        assert!(!app.list_edit_mode);
+        assert_eq!(app.pending_replace_entry_id, None);
+
+        // 7. Clicking Clear-All (`clear_all_outputs`) resets `list_edit_mode` and `pending_replace_entry_id`.
+        app.set_history_retain_mode(true);
+        app.set_list_edit_mode(true);
+        app.toggle_redo_history_entry(&ctx, id1);
+        app.clear_all_outputs();
+        assert!(!app.list_edit_mode);
+        assert_eq!(app.pending_replace_entry_id, None);
+        assert!(app.history_log.is_empty());
+    }
+
+    #[test]
+    fn list_edit_mode_delete_and_in_place_redo_via_ocr_only_and_re_ocr() {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+        let (worker_tx, worker_cmd_rx) = mpsc::channel();
+        let (_worker_evt_tx, worker_rx) = mpsc::channel();
+        let (_capture_tx, capture_rx) = mpsc::channel();
+        let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
+        let (ocr_evt_tx, ocr_rx) = mpsc::channel();
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+        let cfg = AppConfig {
+            split_orientation: SplitOrientation::TopBottom,
+            ocr_only_mode: true,
+            history_retain_mode: true,
+            ..AppConfig::default()
+        };
+
+        let mut app = TranslatorApp {
+            endpoint_draft: cfg.azure_endpoint.clone(),
+            region_draft: cfg.azure_region.clone(),
+            config: cfg,
+            config_store: None,
+            quota_store: None,
+            fallback_quota: QuotaUsage::default(),
+            cred_store,
+            loaded_system_fonts: HashMap::new(),
+            applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+            applied_theme_key: None,
+            direction: LanguageDirection::AutoJaEn,
+            query_mode: QueryMode::Auto,
+            input_text: String::new(),
+            ime_preedit_active: false,
+            suppress_ime_enter_until_release: false,
+            result_view: ResultView::Empty,
+            history_log: HistoryLog::new(),
+            hide_source_text: false,
+            list_edit_mode: true,
+            pending_replace_entry_id: None,
+            in_flight_replace_entry_id: None,
+            last_deleted_entry: None,
+            drag_ghost_anchor: None,
+            scroll_history_to_bottom: false,
+            latched_context_words: HashMap::new(),
+            copy_feedback: None,
+            worker_tx,
+            worker_rx,
+            next_request_id: 1,
+            active_query_id: None,
+            active_conn_test_id: None,
+            show_settings_modal: false,
+            api_key_draft: String::new(),
+            show_api_key: false,
+            has_saved_api_key: true,
+            manual_quota_draft: "0".to_string(),
+            confirm_quota_reset: false,
+            status_message: String::new(),
+            status_is_error: false,
+            pending_programmatic_resize_frames: 0,
+            tray_handle: None,
+            window_hidden: Arc::new(AtomicBool::new(false)),
+            exit_requested: false,
+            recording_hotkey: None,
+            hotkey_record_hint: None,
+            toggle_hotkey_status: HotkeyRegStatus::Disabled,
+            ocr_hotkey_status: HotkeyRegStatus::Disabled,
+            capture_ctrl: None,
+            capture_rx,
+            ocr_tx,
+            ocr_evt_tx,
+            ocr_rx,
+            ocr_in_flight: false,
+            ocr_model_status: OcrModelAvailability::Missing {
+                target_dir: PathBuf::from("models"),
+            },
+            model_download_progress: None,
+            ctrl_v_down_latched: false,
+        };
+
+        let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Row 1 text".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Row 2 typo".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Row 3 text".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 640.0));
+        let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, &mut frame);
+                },
+            );
+            read_test_result_pane_metrics(&ctx)
+        };
+
+        // 1. Click Redo button on `row2` -> loads `row2` text into `input_text` and arms `id2`.
+        let metrics = run_pass(&mut app, Vec::new());
+        assert_eq!(metrics.editable_rows.len(), 3);
+        let redo2_center = metrics.editable_rows[1].redo_rect.center();
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(redo2_center),
+                egui::Event::PointerButton {
+                    pos: redo2_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(redo2_center),
+                egui::Event::PointerButton {
+                    pos: redo2_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(app.pending_replace_entry_id, Some(id2));
+        assert_eq!(app.input_text, "Row 2 typo");
+
+        // 2. Edit text and commit via `Ctrl+Enter` in `OCRのみ` mode -> zero Azure API calls,
+        // preserves `[id1, id2, id3]` order and `id2`, and does not scroll to bottom.
+        app.input_text = "Row 2 fixed locally".to_string();
+        let _ = run_pass(&mut app, Vec::new());
+        let _ = run_pass(
+            &mut app,
+            vec![enter_key_event(Modifiers::CTRL)],
+        );
+        assert_eq!(app.pending_replace_entry_id, None);
+        assert!(!app.scroll_history_to_bottom);
+        assert!(
+            worker_cmd_rx.try_recv().is_err(),
+            "OCR-only in-place text commit must dispatch zero Azure worker commands"
+        );
+        assert_eq!(
+            app.history_log
+                .entries()
+                .iter()
+                .map(|e| (e.id, extract_entry_redo_input_text(e)))
+                .collect::<Vec<_>>(),
+            vec![
+                (id1, "Row 1 text".to_string()),
+                (id2, "Row 2 fixed locally".to_string()),
+                (id3, "Row 3 text".to_string()),
+            ]
+        );
+
+        // 3. Re-arm Redo on `row2` and apply a re-OCR capture result -> overwrites `row2` in place
+        // without growing `history_log` to 4 entries.
+        app.toggle_redo_history_entry(&ctx, id2);
+        assert_eq!(app.pending_replace_entry_id, Some(id2));
+        assert_eq!(app.input_text, "Row 2 fixed locally");
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.apply_ocr_inference_result(
+                ctx,
+                "再キャプチャ",
+                Ok("Row 2 re-captured OCR".to_string()),
+            );
+        });
+        assert_eq!(app.pending_replace_entry_id, None);
+        assert!(!app.scroll_history_to_bottom);
+        assert!(worker_cmd_rx.try_recv().is_err());
+        assert_eq!(app.history_log.len(), 3);
+        assert_eq!(
+            app.history_log
+                .entries()
+                .iter()
+                .map(|e| (e.id, extract_entry_redo_input_text(e)))
+                .collect::<Vec<_>>(),
+            vec![
+                (id1, "Row 1 text".to_string()),
+                (id2, "Row 2 re-captured OCR".to_string()),
+                (id3, "Row 3 text".to_string()),
+            ]
+        );
+
+        // 4. Delete `row1` via clicking its `×` delete button -> leaves `[id2, id3]`.
+        let metrics_before_del = run_pass(&mut app, Vec::new());
+        let del1_center = metrics_before_del.editable_rows[0].delete_rect.center();
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(del1_center),
+                egui::Event::PointerButton {
+                    pos: del1_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(del1_center),
+                egui::Event::PointerButton {
+                    pos: del1_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(
+            app.history_log
+                .entries()
+                .iter()
+                .map(|e| (e.id, extract_entry_redo_input_text(e)))
+                .collect::<Vec<_>>(),
+            vec![
+                (id2, "Row 2 re-captured OCR".to_string()),
+                (id3, "Row 3 text".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_edit_mode_in_place_redo_via_azure_translation_and_error_recovery() {
+        let ctx = egui::Context::default();
+        let (worker_tx, worker_cmd_rx) = mpsc::channel();
+        let (worker_evt_tx, worker_rx) = mpsc::channel();
+        let (_capture_tx, capture_rx) = mpsc::channel();
+        let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
+        let (ocr_evt_tx, ocr_rx) = mpsc::channel();
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+        let cfg = AppConfig {
+            ocr_only_mode: false,
+            history_retain_mode: true,
+            ..AppConfig::default()
+        };
+
+        let mut app = TranslatorApp {
+            endpoint_draft: cfg.azure_endpoint.clone(),
+            region_draft: cfg.azure_region.clone(),
+            config: cfg,
+            config_store: None,
+            quota_store: None,
+            fallback_quota: QuotaUsage::default(),
+            cred_store,
+            loaded_system_fonts: HashMap::new(),
+            applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+            applied_theme_key: None,
+            direction: LanguageDirection::AutoJaEn,
+            query_mode: QueryMode::Auto,
+            input_text: String::new(),
+            ime_preedit_active: false,
+            suppress_ime_enter_until_release: false,
+            result_view: ResultView::Empty,
+            history_log: HistoryLog::new(),
+            hide_source_text: false,
+            list_edit_mode: true,
+            pending_replace_entry_id: None,
+            in_flight_replace_entry_id: None,
+            last_deleted_entry: None,
+            drag_ghost_anchor: None,
+            scroll_history_to_bottom: false,
+            latched_context_words: HashMap::new(),
+            copy_feedback: None,
+            worker_tx,
+            worker_rx,
+            next_request_id: 1,
+            active_query_id: None,
+            active_conn_test_id: None,
+            show_settings_modal: false,
+            api_key_draft: String::new(),
+            show_api_key: false,
+            has_saved_api_key: true,
+            manual_quota_draft: "0".to_string(),
+            confirm_quota_reset: false,
+            status_message: String::new(),
+            status_is_error: false,
+            pending_programmatic_resize_frames: 0,
+            tray_handle: None,
+            window_hidden: Arc::new(AtomicBool::new(false)),
+            exit_requested: false,
+            recording_hotkey: None,
+            hotkey_record_hint: None,
+            toggle_hotkey_status: HotkeyRegStatus::Disabled,
+            ocr_hotkey_status: HotkeyRegStatus::Disabled,
+            capture_ctrl: None,
+            capture_rx,
+            ocr_tx,
+            ocr_evt_tx,
+            ocr_rx,
+            ocr_in_flight: false,
+            ocr_model_status: OcrModelAvailability::Missing {
+                target_dir: PathBuf::from("models"),
+            },
+            model_download_progress: None,
+            ctrl_v_down_latched: false,
+        };
+
+        let make_trans = |src: &str, tgt: &str| HistoryEntryKind::Translation {
+            source_lang_badge: "EN".to_string(),
+            target_lang: "JA".to_string(),
+            cards: vec![SentenceCard {
+                index: 0,
+                source_text: src.to_string(),
+                translated_text: tgt.to_string(),
+            }],
+            fallback_from_dictionary: false,
+        };
+
+        let id1 = app.history_log.push(make_trans("First sentence.", "1文目。"));
+        let id2 = app
+            .history_log
+            .push(make_trans("Mispelled second sentence.", "誤字の2文目。"));
+        let id3 = app.history_log.push(make_trans("Third sentence.", "3文目。"));
+
+        // 1. Arm Redo on middle row `id2` and dispatch primary Azure query.
+        app.toggle_redo_history_entry(&ctx, id2);
+        assert_eq!(app.pending_replace_entry_id, Some(id2));
+        assert_eq!(app.input_text, "Mispelled second sentence.");
+
+        app.input_text = "Corrected second sentence with fixed spelling.".to_string();
+        app.start_query(&ctx, false);
+        assert_eq!(app.pending_replace_entry_id, None);
+        assert_eq!(app.in_flight_replace_entry_id, Some(id2));
+
+        let req1 = match worker_cmd_rx.try_recv() {
+            Ok(WorkerCommand::ExecuteQuery {
+                request_id,
+                input_text,
+                ..
+            }) => {
+                assert_eq!(input_text, "Corrected second sentence with fixed spelling.");
+                request_id
+            }
+            other => panic!("Expected first ExecuteQuery, got {}", other.is_ok()),
+        };
+
+        // 2. Simulate transient `QueryFailed` -> `pending_replace_entry_id` must be restored to `Some(id2)`!
+        worker_evt_tx
+            .send(WorkerEvent::QueryFailed {
+                request_id: req1,
+                error_message: "Simulated transient timeout".to_string(),
+                outcomes: Vec::new(),
+            })
+            .expect("send QueryFailed");
+        app.poll_worker_events();
+        assert_eq!(app.active_query_id, None);
+        assert_eq!(app.in_flight_replace_entry_id, None);
+        assert_eq!(
+            app.pending_replace_entry_id,
+            Some(id2),
+            "Armed replacement slot must be restored on QueryFailed"
+        );
+        assert_eq!(app.history_log.len(), 3);
+
+        // 3. Retry primary query and simulate `TranslationDone` -> overwrites `id2` at index `1`
+        // without appending to index `3` or scrolling to bottom.
+        app.start_query(&ctx, false);
+        let req2 = match worker_cmd_rx.try_recv() {
+            Ok(WorkerCommand::ExecuteQuery { request_id, .. }) => request_id,
+            other => panic!("Expected retry ExecuteQuery, got {}", other.is_ok()),
+        };
+        assert_eq!(app.pending_replace_entry_id, None);
+        assert_eq!(app.in_flight_replace_entry_id, Some(id2));
+
+        worker_evt_tx
+            .send(WorkerEvent::TranslationDone {
+                request_id: req2,
+                source_lang_badge: "EN".to_string(),
+                target_lang: "JA".to_string(),
+                cards: vec![SentenceCard {
+                    index: 0,
+                    source_text: "Corrected second sentence with fixed spelling.".to_string(),
+                    translated_text: "修正された2文目。".to_string(),
+                }],
+                fallback_from_dictionary: false,
+                outcomes: Vec::new(),
+            })
+            .expect("send TranslationDone");
+        app.poll_worker_events();
+
+        assert_eq!(app.pending_replace_entry_id, None);
+        assert_eq!(app.in_flight_replace_entry_id, None);
+        assert!(!app.scroll_history_to_bottom);
+        assert_eq!(app.history_log.len(), 3);
+        assert_eq!(
+            app.history_log
+                .entries()
+                .iter()
+                .map(|e| (e.id, format_entry_primary_text(e)))
+                .collect::<Vec<_>>(),
+            vec![
+                (id1, "1文目。".to_string()),
+                (id2, "修正された2文目。".to_string()),
+                (id3, "3文目。".to_string()),
+            ]
+        );
+        assert_eq!(
+            app.status_message,
+            "選択中の履歴ロウを再翻訳して上書きしました。"
+        );
+    }
+
+    #[test]
+    fn list_edit_mode_drag_grip_reorders_rows_via_egui_dnd() {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+        let mut app = TranslatorApp::new(
+            &ctx,
+            AppConfig {
+                split_orientation: SplitOrientation::TopBottom,
+                history_retain_mode: true,
+                ..AppConfig::default()
+            },
+            None,
+            None,
+            cred_store,
+            None,
+            None,
+        );
+        app.set_list_edit_mode(true);
+
+        let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "First bubble".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Second bubble".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Third bubble".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        assert_eq!([id1, id2, id3], [1, 2, 3]);
+
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 640.0));
+        let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+            let mut active_payload = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, &mut frame);
+                    active_payload =
+                        egui::DragAndDrop::payload::<DraggedHistoryRow>(ctx).map(|p| *p);
+                },
+            );
+            (read_test_result_pane_metrics(&ctx), active_payload)
+        };
+
+        // Pass 1: Establish initial widget rects for all 3 editable rows.
+        let _ = run_pass(&mut app, Vec::new());
+        let (initial_metrics, _) = run_pass(&mut app, Vec::new());
+        assert_eq!(initial_metrics.editable_rows.len(), 3);
+        assert_eq!(
+            initial_metrics
+                .editable_rows
+                .iter()
+                .map(|r| r.entry_id)
+                .collect::<Vec<_>>(),
+            vec![id1, id2, id3]
+        );
+
+        let grip0 = initial_metrics.editable_rows[0].grip_rect.center();
+        let below_row2 = Pos2::new(
+            grip0.x,
+            initial_metrics.editable_rows[2].outer_rect.center().y + 16.0,
+        );
+
+        // Pass 2: Move pointer onto row 0's drag grip handle and press Primary button.
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(grip0),
+                egui::Event::PointerButton {
+                    pos: grip0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+
+        // Pass 3: Drag pointer below row 2's midpoint -> `DraggedHistoryRow(id1)` payload is active.
+        let (_, mid_drag_payload) =
+            run_pass(&mut app, vec![egui::Event::PointerMoved(below_row2)]);
+        assert_eq!(mid_drag_payload, Some(DraggedHistoryRow(id1)));
+
+        // Pass 4: Release Primary button below row 2 -> row 0 moves to bottom (`[id2, id3, id1]`).
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(below_row2),
+                egui::Event::PointerButton {
+                    pos: below_row2,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+
+        assert_eq!(
+            app.history_log
+                .entries()
+                .iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>(),
+            vec![id2, id3, id1]
+        );
+        assert_eq!(app.status_message, "履歴ロウの順番を入れ替えました。");
+    }
+
+    #[test]
+    fn list_edit_mode_delete_undo_bar_restores_middle_and_last_row_and_clears_on_scope_exit() {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+        let mut app = TranslatorApp::new(
+            &ctx,
+            AppConfig {
+                split_orientation: SplitOrientation::TopBottom,
+                history_retain_mode: true,
+                ..AppConfig::default()
+            },
+            None,
+            None,
+            cred_store,
+            None,
+            None,
+        );
+        app.set_list_edit_mode(true);
+
+        let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Row 1".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Row 2".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Row 3".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+
+        let mut frame = eframe::Frame::_new_kittest();
+        let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+        let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(min_viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, &mut frame);
+                },
+            );
+            read_test_result_pane_metrics(&ctx)
+        };
+
+        // 1. Delete middle row `id2` -> Undo bar renders cleanly on 1 horizontal line inside 420.0 px width.
+        app.delete_history_entry(id2);
+        assert!(app.last_deleted_entry.is_some());
+        assert_eq!(
+            app.history_log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![id1, id3]
+        );
+
+        let _ = run_pass(&mut app, Vec::new());
+        let bar_metrics = run_pass(&mut app, Vec::new());
+        let bar_rect = bar_metrics
+            .undo_bar_rect
+            .expect("Undo bar must render after single-row deletion");
+        let restore_rect = bar_metrics
+            .undo_restore_btn_rect
+            .expect("Restore button must render in Undo bar");
+        let dismiss_rect = bar_metrics
+            .undo_dismiss_btn_rect
+            .expect("Dismiss button must render in Undo bar");
+
+        assert!(bar_rect.min.x >= 0.0 && bar_rect.max.x <= 420.0);
+        assert!(
+            bar_rect.height() <= 38.0,
+            "Undo bar wrapped onto multiple lines at 420px width: {bar_rect:?}"
+        );
+        assert!(restore_rect.max.x < dismiss_rect.min.x);
+        assert!(dismiss_rect.max.x <= bar_rect.max.x);
+        assert!((restore_rect.center().y - dismiss_rect.center().y).abs() < 0.5);
+
+        let serialized_cfg =
+            serde_json::to_string(&app.config).expect("AppConfig serialization must succeed");
+        assert!(!serialized_cfg.contains("last_deleted"));
+
+        // Click `"元に戻す"` -> restores `id2` back to index `1` with its original `HistoryEntryId`.
+        let restore_center = restore_rect.center();
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(restore_center),
+                egui::Event::PointerButton {
+                    pos: restore_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(restore_center),
+                egui::Event::PointerButton {
+                    pos: restore_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(app.last_deleted_entry.is_none());
+        assert!(!app.scroll_history_to_bottom);
+        assert_eq!(
+            app.history_log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![id1, id2, id3]
+        );
+
+        // 2. Deleting the sole remaining row in a 1-entry list still renders the Undo bar while
+        // `history_log.is_empty()`, and clicking `"元に戻す"` restores that sole row.
+        assert!(app.history_log.remove_by_id(id2));
+        assert!(app.history_log.remove_by_id(id3));
+        assert_eq!(app.history_log.len(), 1);
+
+        app.delete_history_entry(id1);
+        assert!(app.history_log.is_empty());
+        assert!(matches!(app.result_view, ResultView::Empty));
+
+        let _ = run_pass(&mut app, Vec::new());
+        let empty_metrics = run_pass(&mut app, Vec::new());
+        let sole_restore_center = empty_metrics
+            .undo_restore_btn_rect
+            .expect("Undo bar must remain visible after deleting sole row")
+            .center();
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(sole_restore_center),
+                egui::Event::PointerButton {
+                    pos: sole_restore_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(sole_restore_center),
+                egui::Event::PointerButton {
+                    pos: sole_restore_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(app.history_log.len(), 1);
+        assert_eq!(app.history_log.entries()[0].id, id1);
+        assert!(!matches!(app.result_view, ResultView::Empty));
+
+        // 3. Dismiss `×` button clears `last_deleted_entry` while staying in `list_edit_mode`.
+        app.delete_history_entry(id1);
+        assert!(app.last_deleted_entry.is_some());
+        let _ = run_pass(&mut app, Vec::new());
+        let dismiss_center = run_pass(&mut app, Vec::new())
+            .undo_dismiss_btn_rect
+            .expect("Dismiss button present")
+            .center();
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(dismiss_center),
+                egui::Event::PointerButton {
+                    pos: dismiss_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(dismiss_center),
+                egui::Event::PointerButton {
+                    pos: dismiss_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(app.list_edit_mode);
+        assert!(app.last_deleted_entry.is_none());
+
+        // 4. Automatic discard hooks on `set_list_edit_mode(false)`, `set_history_retain_mode(false)`, and `clear_all_outputs()`.
+        let id_a = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Temp A".to_string(),
+            source_label: String::new(),
+        });
+        app.delete_history_entry(id_a);
+        assert!(app.last_deleted_entry.is_some());
+        app.set_list_edit_mode(false);
+        assert!(app.last_deleted_entry.is_none());
+
+        app.set_list_edit_mode(true);
+        let id_b = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Temp B".to_string(),
+            source_label: String::new(),
+        });
+        app.delete_history_entry(id_b);
+        assert!(app.last_deleted_entry.is_some());
+        app.set_history_retain_mode(false);
+        assert!(app.last_deleted_entry.is_none());
+
+        app.set_history_retain_mode(true);
+        app.set_list_edit_mode(true);
+        let id_c = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Temp C".to_string(),
+            source_label: String::new(),
+        });
+        app.delete_history_entry(id_c);
+        assert!(app.last_deleted_entry.is_some());
+        app.clear_all_outputs();
+        assert!(app.last_deleted_entry.is_none());
+    }
+
+    #[test]
+    fn list_edit_mode_ctrl_z_restores_deleted_row_only_when_text_input_unfocused() {
+        let ctx = egui::Context::default();
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+        let mut app = TranslatorApp::new(
+            &ctx,
+            AppConfig {
+                split_orientation: SplitOrientation::TopBottom,
+                history_retain_mode: true,
+                ..AppConfig::default()
+            },
+            None,
+            None,
+            cred_store,
+            None,
+            None,
+        );
+        app.set_list_edit_mode(true);
+
+        let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "First row".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Second row".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        app.delete_history_entry(id1);
+        assert!(app.last_deleted_entry.is_some());
+        assert_eq!(app.history_log.len(), 1);
+
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 480.0));
+        let ctrl_z_press = || egui::Event::Key {
+            key: Key::Z,
+            physical_key: Some(Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        };
+        let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, &mut frame);
+                },
+            );
+        };
+
+        // 1. Focus `INPUT_TEXT_EDIT_ID` -> `Ctrl+Z` must NOT hijack text undo or trigger row restoration.
+        let input_id = Id::new(INPUT_TEXT_EDIT_ID);
+        run_pass(&mut app, Vec::new());
+        ctx.memory_mut(|m| m.request_focus(input_id));
+        run_pass(&mut app, Vec::new());
+        assert!(ctx.memory(|m| m.has_focus(input_id)));
+        assert!(ctx.wants_keyboard_input());
+
+        run_pass(&mut app, vec![ctrl_z_press()]);
+        assert!(
+            app.last_deleted_entry.is_some(),
+            "Ctrl+Z while TextEdit is focused must not consume deleted row undo"
+        );
+        assert_eq!(
+            app.history_log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![id2]
+        );
+
+        // 2. Unfocus `INPUT_TEXT_EDIT_ID` -> `Ctrl+Z` restores `id1` back to index `0`.
+        ctx.memory_mut(|m| m.surrender_focus(input_id));
+        run_pass(&mut app, Vec::new());
+        assert!(!ctx.memory(|m| m.has_focus(input_id)));
+        assert!(!ctx.wants_keyboard_input());
+
+        run_pass(&mut app, vec![ctrl_z_press()]);
+        assert!(app.last_deleted_entry.is_none());
+        assert_eq!(
+            app.history_log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![id1, id2]
+        );
+        assert_eq!(
+            app.status_message,
+            "削除した履歴ロウを元の位置に復元しました。"
+        );
+    }
+
+    #[test]
+    fn list_edit_mode_active_drag_renders_non_interactable_translucent_ghost_with_clamped_preview()
+    {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+        let mut app = TranslatorApp::new(
+            &ctx,
+            AppConfig {
+                split_orientation: SplitOrientation::TopBottom,
+                history_retain_mode: true,
+                ..AppConfig::default()
+            },
+            None,
+            None,
+            cred_store,
+            None,
+            None,
+        );
+        app.set_list_edit_mode(true);
+
+        let nine_lines = (1..=9)
+            .map(|n| format!("Paragraph line #{n} inside tall speech bubble capture."))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: nine_lines,
+            source_label: "ホットキー".to_string(),
+        });
+        let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Short row 2".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+        let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "Short row 3".to_string(),
+            source_label: "ホットキー".to_string(),
+        });
+
+        let mut frame = eframe::Frame::_new_kittest();
+        let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 760.0));
+        let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+            let mut hit_layer_at_ptr = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, &mut frame);
+                    if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+                        hit_layer_at_ptr = ctx.layer_id_at(pos);
+                    }
+                },
+            );
+            (read_test_result_pane_metrics(&ctx), hit_layer_at_ptr)
+        };
+
+        // Pass 1: Establish initial layout and measure tall un-clamped 9-line row 0.
+        let _ = run_pass(&mut app, Vec::new());
+        let (initial_metrics, _) = run_pass(&mut app, Vec::new());
+        assert!(initial_metrics.drag_ghost_rect.is_none());
+        let row0_outer = initial_metrics.editable_rows[0].outer_rect;
+        assert!(
+            row0_outer.height() > 150.0,
+            "Expected tall 9-line source row, got {row0_outer:?}"
+        );
+
+        let grip0 = initial_metrics.editable_rows[0].grip_rect.center();
+        let below_row2 = Pos2::new(
+            grip0.x,
+            initial_metrics.editable_rows[2].outer_rect.center().y + 18.0,
+        );
+
+        // Pass 2: Press Primary button on row 0's grip handle.
+        let _ = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(grip0),
+                egui::Event::PointerButton {
+                    pos: grip0,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+
+        // Pass 3: Drag below row 2 while `primary_down` is true -> floating ghost card renders
+        // with matching width, 3-line clamped compact height, and `.interactable(false)` hit-testing.
+        let (drag_metrics, hit_layer) =
+            run_pass(&mut app, vec![egui::Event::PointerMoved(below_row2)]);
+        let ghost_rect = drag_metrics
+            .drag_ghost_rect
+            .expect("Floating drag ghost card must render during active drag");
+
+        assert!(
+            (ghost_rect.width() - row0_outer.width()).abs() < 2.0,
+            "Ghost width ({}) must match source row width ({})",
+            ghost_rect.width(),
+            row0_outer.width()
+        );
+        assert!(
+            ghost_rect.height() < 115.0 && ghost_rect.height() < row0_outer.height() * 0.65,
+            "Ghost height ({}) must be clamped to 3-line preview vs tall row ({})",
+            ghost_rect.height(),
+            row0_outer.height()
+        );
+        assert_ne!(
+            hit_layer.map(|l| l.id),
+            Some(Id::new("history_dnd_floating_ghost_card")),
+            "Non-interactable floating ghost must never intercept pointer hit-testing"
+        );
+
+        // Pass 4: Release Primary button -> ghost disappears and drop reordering completes cleanly.
+        let (post_drop_metrics, _) = run_pass(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(below_row2),
+                egui::Event::PointerButton {
+                    pos: below_row2,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(post_drop_metrics.drag_ghost_rect.is_none());
+        assert!(app.drag_ghost_anchor.is_none());
+        assert_eq!(
+            app.history_log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+            vec![id2, id3, id1]
+        );
     }
 }

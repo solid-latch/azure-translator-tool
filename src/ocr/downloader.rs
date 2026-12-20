@@ -12,8 +12,8 @@ use eframe::egui;
 use crate::config::write_json_atomic;
 use crate::ocr::OcrWorkerEvent;
 use crate::ocr::manifest::{
-    ModelFileSpec, OcrModelCatalogEntry, is_allowed_http_source_url, is_compatible_with_app,
-    is_loopback_http_url,
+    ModelFileRole, ModelFileSpec, OcrEngineType, OcrModelCatalogEntry, is_allowed_http_source_url,
+    is_compatible_with_app, is_loopback_http_url,
 };
 use crate::ocr::sha256::Sha256;
 use crate::ocr::storage::{
@@ -59,7 +59,11 @@ fn cleanup_part_files(paths: &[PathBuf]) {
     }
 }
 
-fn validate_staged_part_file(spec: &ModelFileSpec, part_path: &Path) -> Result<(), String> {
+fn validate_staged_part_file(
+    engine_type: OcrEngineType,
+    spec: &ModelFileSpec,
+    part_path: &Path,
+) -> Result<(), String> {
     if spec.role.is_onnx() {
         // `rten::Model::load_file` dispatches ONNX vs FlatBuffers by `.onnx` extension, so
         // temporarily expose `<stem>.part.onnx` on the same directory for zero-copy validation.
@@ -109,6 +113,16 @@ fn validate_staged_part_file(spec: &ModelFileSpec, part_path: &Path) -> Result<(
         })?;
         if text.trim().is_empty() {
             return Err(format!("{} の辞書・語彙データが空です。", spec.filename));
+        }
+        if engine_type == OcrEngineType::PaddleCtc && spec.role == ModelFileRole::DictionaryTxt {
+            let entries = crate::ocr::dict_loader::parse_paddle_dictionary(&spec.filename, text)?;
+            if entries.len() < 10 {
+                return Err(format!(
+                    "{} の文字辞書エントリ数が不足しています ({} 件 < 最小 10 件)",
+                    spec.filename,
+                    entries.len()
+                ));
+            }
         }
         Ok(())
     } else {
@@ -333,7 +347,7 @@ pub fn download_and_install_model_sync(
             ));
         }
 
-        if let Err(err) = validate_staged_part_file(file_spec, &part_path) {
+        if let Err(err) = validate_staged_part_file(entry.engine_type, file_spec, &part_path) {
             cleanup_part_files(&all_part_paths);
             return DownloadOutcome::Failed(err);
         }
@@ -783,5 +797,111 @@ mod tests {
             inspect_ready_installed_model_in_dir(&models_dir, "test-ocrs", Some(&entry_v1))
                 .expect("Existing v1.0.0 install must remain valid after mid-stream cancel");
         assert_eq!(preserved_after_cancel.config.version, "1.0.0");
+    }
+
+    #[test]
+    fn downloader_validates_paddle_ctc_dictionary_before_part_promotion() {
+        let tmp = TempDlDir::new("paddle_dict_check");
+        let models_dir = tmp.0.join("models");
+
+        let det_onnx = build_synthetic_valid_onnx_bytes(b'D', 8_192);
+        let rec_onnx = build_synthetic_valid_onnx_bytes(b'R', 8_192);
+        let det_len = det_onnx.len() as u64;
+        let rec_len = rec_onnx.len() as u64;
+        let truncated_yml =
+            b"PostProcess:\n  name: CTCLabelDecode\n  character_dict:\n  - 'a'\n  - 'b'\n".to_vec();
+        let valid_yml = b"PostProcess:\n  name: CTCLabelDecode\n  character_dict:\n  - '0'\n  - '1'\n  - '2'\n  - '3'\n  - '4'\n  - '5'\n  - '6'\n  - '7'\n  - '8'\n  - '9'\n  - 'A'\n  - '\xe8\xaa\x9e'\n  use_space_char: true\n".to_vec();
+
+        let mut srv_bad = LoopbackServerGuard::spawn(
+            vec![
+                ("/det.onnx".to_string(), det_onnx.clone(), false),
+                ("/rec.onnx".to_string(), rec_onnx.clone(), false),
+                ("/inference.yml".to_string(), truncated_yml, false),
+            ],
+            None,
+        );
+        let bad_base = srv_bad.base_url.clone();
+
+        let make_entry = |base: &str| OcrModelCatalogEntry {
+            id: "test-paddle-dict".to_string(),
+            display_name: "Test Paddle Dict Validation".to_string(),
+            short_label: "Paddle検証".to_string(),
+            description: "Loopback PaddleCtc dictionary check".to_string(),
+            version: "6.0.0".to_string(),
+            min_app_version: "0.1.0".to_string(),
+            engine_type: OcrEngineType::PaddleCtc,
+            preprocess: PreprocessConfig::default(),
+            tensors: TensorIoConfig::default(),
+            decode: DecodeConfig::default(),
+            files: vec![
+                ModelFileSpec {
+                    role: ModelFileRole::DetectionOnnx,
+                    filename: "det.onnx".to_string(),
+                    url: format!("{base}/det.onnx"),
+                    min_bytes: 1_024,
+                    approx_bytes: det_len,
+                    sha256: None,
+                },
+                ModelFileSpec {
+                    role: ModelFileRole::RecognitionOnnx,
+                    filename: "rec.onnx".to_string(),
+                    url: format!("{base}/rec.onnx"),
+                    min_bytes: 1_024,
+                    approx_bytes: rec_len,
+                    sha256: None,
+                },
+                ModelFileSpec {
+                    role: ModelFileRole::DictionaryTxt,
+                    filename: "inference.yml".to_string(),
+                    url: format!("{base}/inference.yml"),
+                    min_bytes: 16,
+                    approx_bytes: 256,
+                    sha256: None,
+                },
+            ],
+        };
+
+        let bad_outcome = download_and_install_model_sync(
+            make_entry(&bad_base),
+            &models_dir,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        srv_bad.shutdown();
+        match bad_outcome {
+            DownloadOutcome::Failed(msg) => assert!(
+                msg.contains("10"),
+                "Expected dictionary minimum-entries rejection error, got: {msg}"
+            ),
+            other => panic!("Expected Failed on < 10 dictionary entries, got {other:?}"),
+        }
+        let target_dir = models_dir.join("test-paddle-dict");
+        assert!(!target_dir.join("det.onnx").exists());
+        assert!(!target_dir.join("det.onnx.part").exists());
+        assert!(!target_dir.join("inference.yml").exists());
+        assert!(!target_dir.join("inference.yml.part").exists());
+
+        let mut srv_ok = LoopbackServerGuard::spawn(
+            vec![
+                ("/det.onnx".to_string(), det_onnx, false),
+                ("/rec.onnx".to_string(), rec_onnx, false),
+                ("/inference.yml".to_string(), valid_yml, false),
+            ],
+            None,
+        );
+        let ok_base = srv_ok.base_url.clone();
+        let ok_entry = make_entry(&ok_base);
+        let ok_outcome = download_and_install_model_sync(
+            ok_entry.clone(),
+            &models_dir,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        srv_ok.shutdown();
+        assert_eq!(ok_outcome, DownloadOutcome::Installed);
+        assert!(
+            inspect_ready_installed_model_in_dir(&models_dir, "test-paddle-dict", Some(&ok_entry))
+                .is_some()
+        );
     }
 }

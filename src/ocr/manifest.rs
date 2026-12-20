@@ -166,7 +166,7 @@ pub enum OcrEngineType {
 
 impl OcrEngineType {
     pub fn is_supported_in_current_build(self) -> bool {
-        matches!(self, Self::Ocrs)
+        matches!(self, Self::Ocrs | Self::PaddleCtc)
     }
 }
 
@@ -463,10 +463,249 @@ pub fn builtin_en_ocrs_entry() -> OcrModelCatalogEntry {
     }
 }
 
+pub fn builtin_ppocr_v6_tiny_entry() -> OcrModelCatalogEntry {
+    OcrModelCatalogEntry {
+        id: "ppocr-v6-tiny".to_string(),
+        display_name: "高速マルチ49言語 (PP-OCRv6 Tiny)".to_string(),
+        short_label: "高速マルチ".to_string(),
+        description: "超軽量・高速な英語・欧文・中国語等49言語モデル（約6.3MB・日本語は非対応）"
+            .to_string(),
+        version: "6.0.0".to_string(),
+        min_app_version: "0.1.0".to_string(),
+        engine_type: OcrEngineType::PaddleCtc,
+        preprocess: PreprocessConfig {
+            channel_order: ChannelOrder::Bgr,
+            target_height: Some(48),
+            target_width: None,
+            mean: vec![0.5, 0.5, 0.5],
+            std: vec![0.5, 0.5, 0.5],
+            border_pad_px: 16,
+        },
+        tensors: TensorIoConfig::default(),
+        decode: DecodeConfig {
+            ctc_blank_index: 0,
+            bos_token_id: None,
+            eos_token_id: None,
+            max_tokens: None,
+            line_join_mode: LineJoinMode::AutoCjk,
+        },
+        files: vec![
+            ModelFileSpec {
+                role: ModelFileRole::DetectionOnnx,
+                filename: "det.onnx".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/main/inference.onnx"
+                    .to_string(),
+                min_bytes: 1_000_000,
+                approx_bytes: 1_780_000,
+                sha256: None,
+            },
+            ModelFileSpec {
+                role: ModelFileRole::RecognitionOnnx,
+                filename: "rec.onnx".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/main/inference.onnx"
+                    .to_string(),
+                min_bytes: 3_000_000,
+                approx_bytes: 4_460_000,
+                sha256: None,
+            },
+            ModelFileSpec {
+                role: ModelFileRole::DictionaryTxt,
+                filename: "inference.yml".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/main/inference.yml"
+                    .to_string(),
+                min_bytes: 10_000,
+                approx_bytes: 56_000,
+                sha256: None,
+            },
+        ],
+    }
+}
+
+pub fn builtin_ppocr_v6_small_entry() -> OcrModelCatalogEntry {
+    OcrModelCatalogEntry {
+        id: "ppocr-v6-small".to_string(),
+        display_name: "常用マルチ50言語 (PP-OCRv6 Small・日本語対応)".to_string(),
+        short_label: "マルチ50言語".to_string(),
+        description: "日本語・英語・欧文・中国語など50言語を一括認識する標準マルチモデル（約31.3MB）"
+            .to_string(),
+        version: "6.0.0".to_string(),
+        min_app_version: "0.1.0".to_string(),
+        engine_type: OcrEngineType::PaddleCtc,
+        preprocess: PreprocessConfig {
+            channel_order: ChannelOrder::Bgr,
+            target_height: Some(48),
+            target_width: None,
+            mean: vec![0.5, 0.5, 0.5],
+            std: vec![0.5, 0.5, 0.5],
+            border_pad_px: 16,
+        },
+        tensors: TensorIoConfig::default(),
+        decode: DecodeConfig {
+            ctc_blank_index: 0,
+            bos_token_id: None,
+            eos_token_id: None,
+            max_tokens: None,
+            line_join_mode: LineJoinMode::AutoCjk,
+        },
+        files: vec![
+            ModelFileSpec {
+                role: ModelFileRole::DetectionOnnx,
+                filename: "det.onnx".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/main/inference.onnx"
+                    .to_string(),
+                min_bytes: 5_000_000,
+                approx_bytes: 9_900_000,
+                sha256: None,
+            },
+            ModelFileSpec {
+                role: ModelFileRole::RecognitionOnnx,
+                filename: "rec.onnx".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/main/inference.onnx"
+                    .to_string(),
+                min_bytes: 15_000_000,
+                approx_bytes: 21_200_000,
+                sha256: None,
+            },
+            ModelFileSpec {
+                role: ModelFileRole::DictionaryTxt,
+                filename: "inference.yml".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/main/inference.yml"
+                    .to_string(),
+                min_bytes: 50_000,
+                approx_bytes: 151_000,
+                sha256: None,
+            },
+        ],
+    }
+}
+
+pub fn builtin_ppocr_v5_korean_entry() -> OcrModelCatalogEntry {
+    OcrModelCatalogEntry {
+        id: "ppocr-v5-korean".to_string(),
+        display_name: "韓国語+英語 (PP-OCRv5 Korean)".to_string(),
+        short_label: "韓国語+英語".to_string(),
+        description: "韓国語（ハングル）と英数字を高精度に認識する専用モデル（約18.3MB）"
+            .to_string(),
+        version: "5.0.0".to_string(),
+        min_app_version: "0.1.0".to_string(),
+        engine_type: OcrEngineType::PaddleCtc,
+        preprocess: PreprocessConfig {
+            channel_order: ChannelOrder::Bgr,
+            target_height: Some(48),
+            target_width: None,
+            mean: vec![0.5, 0.5, 0.5],
+            std: vec![0.5, 0.5, 0.5],
+            border_pad_px: 16,
+        },
+        tensors: TensorIoConfig::default(),
+        decode: DecodeConfig {
+            ctc_blank_index: 0,
+            bos_token_id: None,
+            eos_token_id: None,
+            max_tokens: None,
+            line_join_mode: LineJoinMode::Space,
+        },
+        files: vec![
+            ModelFileSpec {
+                role: ModelFileRole::DetectionOnnx,
+                filename: "det.onnx".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/main/inference.onnx"
+                    .to_string(),
+                min_bytes: 3_000_000,
+                approx_bytes: 4_830_000,
+                sha256: None,
+            },
+            ModelFileSpec {
+                role: ModelFileRole::RecognitionOnnx,
+                filename: "rec.onnx".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx"
+                    .to_string(),
+                min_bytes: 9_000_000,
+                approx_bytes: 13_420_000,
+                sha256: None,
+            },
+            ModelFileSpec {
+                role: ModelFileRole::DictionaryTxt,
+                filename: "inference.yml".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml"
+                    .to_string(),
+                min_bytes: 40_000,
+                approx_bytes: 96_000,
+                sha256: None,
+            },
+        ],
+    }
+}
+
+pub fn builtin_ppocr_v5_eslav_entry() -> OcrModelCatalogEntry {
+    OcrModelCatalogEntry {
+        id: "ppocr-v5-eslav".to_string(),
+        display_name: "ロシア語+英語 (PP-OCRv5 East Slavic)".to_string(),
+        short_label: "ロシア語+英".to_string(),
+        description:
+            "ロシア語・ウクライナ語・ベラルーシ語（キリル文字）と英数字を認識する専用モデル（約12.7MB）"
+                .to_string(),
+        version: "5.0.0".to_string(),
+        min_app_version: "0.1.0".to_string(),
+        engine_type: OcrEngineType::PaddleCtc,
+        preprocess: PreprocessConfig {
+            channel_order: ChannelOrder::Bgr,
+            target_height: Some(48),
+            target_width: None,
+            mean: vec![0.5, 0.5, 0.5],
+            std: vec![0.5, 0.5, 0.5],
+            border_pad_px: 16,
+        },
+        tensors: TensorIoConfig::default(),
+        decode: DecodeConfig {
+            ctc_blank_index: 0,
+            bos_token_id: None,
+            eos_token_id: None,
+            max_tokens: None,
+            line_join_mode: LineJoinMode::Space,
+        },
+        files: vec![
+            ModelFileSpec {
+                role: ModelFileRole::DetectionOnnx,
+                filename: "det.onnx".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/main/inference.onnx"
+                    .to_string(),
+                min_bytes: 3_000_000,
+                approx_bytes: 4_830_000,
+                sha256: None,
+            },
+            ModelFileSpec {
+                role: ModelFileRole::RecognitionOnnx,
+                filename: "rec.onnx".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/eslav_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx"
+                    .to_string(),
+                min_bytes: 5_000_000,
+                approx_bytes: 7_890_000,
+                sha256: None,
+            },
+            ModelFileSpec {
+                role: ModelFileRole::DictionaryTxt,
+                filename: "inference.yml".to_string(),
+                url: "https://huggingface.co/PaddlePaddle/eslav_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml"
+                    .to_string(),
+                min_bytes: 2_000,
+                approx_bytes: 4_540,
+                sha256: None,
+            },
+        ],
+    }
+}
+
 pub fn builtin_models_manifest() -> ModelsManifest {
     ModelsManifest {
         schema_version: 1,
-        models: vec![builtin_en_ocrs_entry()],
+        models: vec![
+            builtin_en_ocrs_entry(),
+            builtin_ppocr_v6_tiny_entry(),
+            builtin_ppocr_v6_small_entry(),
+            builtin_ppocr_v5_korean_entry(),
+            builtin_ppocr_v5_eslav_entry(),
+        ],
     }
 }
 
@@ -776,10 +1015,19 @@ mod tests {
 
         let effective = load_effective_manifest(&tmp.0);
         let ids: Vec<&str> = effective.models.iter().map(|m| m.id.as_str()).collect();
-        // Traversal entries ("../evil", "evil-filename") are rejected; 4 valid entries remain.
+        // Traversal entries ("../evil", "evil-filename") are rejected; 5 built-ins + 3 valid remote entries remain.
         assert_eq!(
             ids,
-            vec!["en-ocrs", "ja-paddle-v4", "ja-manga-ocr", "future-quantum-ocr"]
+            vec![
+                "en-ocrs",
+                "ppocr-v6-tiny",
+                "ppocr-v6-small",
+                "ppocr-v5-korean",
+                "ppocr-v5-eslav",
+                "ja-paddle-v4",
+                "ja-manga-ocr",
+                "future-quantum-ocr"
+            ]
         );
 
         let en = &effective.models[0];
@@ -793,18 +1041,106 @@ mod tests {
         );
         assert_eq!(en.files[1].sha256, None);
 
-        let paddle = &effective.models[1];
+        let paddle = &effective.models[5];
         assert_eq!(paddle.engine_type, OcrEngineType::PaddleCtc);
-        assert!(!paddle.engine_type.is_supported_in_current_build());
-        assert!(!paddle.is_supported_and_compatible());
+        assert!(paddle.engine_type.is_supported_in_current_build());
+        assert!(
+            !paddle.is_supported_and_compatible(),
+            "min_app_version 0.2.0 entry must still be blocked on 0.1.0 app build"
+        );
         assert_eq!(paddle.decode.line_join_mode, LineJoinMode::CjkNoSpace);
 
-        let manga = &effective.models[2];
+        let manga = &effective.models[6];
         assert_eq!(manga.engine_type, OcrEngineType::MangaOcr);
         assert!(!manga.engine_type.is_supported_in_current_build());
 
-        let unknown = &effective.models[3];
+        let unknown = &effective.models[7];
         assert_eq!(unknown.engine_type, OcrEngineType::Unsupported);
         assert!(!unknown.engine_type.is_supported_in_current_build());
+    }
+
+    #[test]
+    fn builtin_manifest_registers_en_ocrs_and_ppocr_v6_tiny_and_small_profiles() {
+        assert!(OcrEngineType::Ocrs.is_supported_in_current_build());
+        assert!(OcrEngineType::PaddleCtc.is_supported_in_current_build());
+        assert!(!OcrEngineType::MangaOcr.is_supported_in_current_build());
+        assert!(!OcrEngineType::Unsupported.is_supported_in_current_build());
+
+        let mut manifest = builtin_models_manifest();
+        let ids: Vec<&str> = manifest.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "en-ocrs",
+                "ppocr-v6-tiny",
+                "ppocr-v6-small",
+                "ppocr-v5-korean",
+                "ppocr-v5-eslav"
+            ]
+        );
+        assert_eq!(DEFAULT_OCR_MODEL_ID, "en-ocrs");
+
+        for entry in &mut manifest.models {
+            entry
+                .validate_and_normalize()
+                .expect("built-in catalog entry must validate cleanly");
+            assert!(entry.is_supported_and_compatible());
+            assert!(
+                entry.short_label.chars().count() <= 10,
+                "short_label `{}` exceeds 10 chars",
+                entry.short_label
+            );
+            for file_spec in &entry.files {
+                assert!(
+                    is_allowed_http_source_url(&file_spec.url),
+                    "Built-in URL `{}` must use HTTPS",
+                    file_spec.url
+                );
+                assert!(is_safe_local_filename(&file_spec.filename));
+                assert!(file_spec.min_bytes > 0);
+                assert!(file_spec.approx_bytes >= file_spec.min_bytes);
+            }
+        }
+
+        let tiny = &manifest.models[1];
+        assert_eq!(tiny.engine_type, OcrEngineType::PaddleCtc);
+        assert_eq!(tiny.short_label, "高速マルチ");
+        assert_eq!(tiny.preprocess.channel_order, ChannelOrder::Bgr);
+        assert_eq!(tiny.preprocess.target_height, Some(48));
+        assert_eq!(tiny.decode.line_join_mode, LineJoinMode::AutoCjk);
+        assert_eq!(tiny.files.len(), 3);
+
+        let small = &manifest.models[2];
+        assert_eq!(small.engine_type, OcrEngineType::PaddleCtc);
+        assert_eq!(small.short_label, "マルチ50言語");
+        assert_eq!(small.preprocess.channel_order, ChannelOrder::Bgr);
+        assert_eq!(small.preprocess.target_height, Some(48));
+        assert_eq!(small.decode.line_join_mode, LineJoinMode::AutoCjk);
+        assert_eq!(small.files.len(), 3);
+
+        let korean = &manifest.models[3];
+        assert_eq!(korean.engine_type, OcrEngineType::PaddleCtc);
+        assert_eq!(korean.short_label, "韓国語+英語");
+        assert_eq!(korean.version, "5.0.0");
+        assert_eq!(korean.preprocess.channel_order, ChannelOrder::Bgr);
+        assert_eq!(korean.preprocess.target_height, Some(48));
+        assert_eq!(korean.decode.line_join_mode, LineJoinMode::Space);
+        assert_eq!(korean.files.len(), 3);
+
+        let eslav = &manifest.models[4];
+        assert_eq!(eslav.engine_type, OcrEngineType::PaddleCtc);
+        assert_eq!(eslav.short_label, "ロシア語+英");
+        assert_eq!(eslav.version, "5.0.0");
+        assert_eq!(eslav.preprocess.channel_order, ChannelOrder::Bgr);
+        assert_eq!(eslav.preprocess.target_height, Some(48));
+        assert_eq!(eslav.decode.line_join_mode, LineJoinMode::Space);
+        assert_eq!(eslav.files.len(), 3);
+        assert_eq!(eslav.files[2].role, ModelFileRole::DictionaryTxt);
+        assert_eq!(eslav.files[2].min_bytes, 2_000);
+        assert!(
+            eslav.files[2].min_bytes < 4_538,
+            "eslav inference.yml min_bytes must stay below upstream 4,538-byte payload"
+        );
+        assert_eq!(eslav.files[2].approx_bytes, 4_540);
     }
 }

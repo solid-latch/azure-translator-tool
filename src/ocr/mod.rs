@@ -1,5 +1,7 @@
+pub mod dict_loader;
 pub mod downloader;
 pub mod engine_ocrs;
+pub mod engine_paddle;
 pub mod manifest;
 pub mod sha256;
 pub mod storage;
@@ -19,6 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 pub use crate::ocr::downloader::spawn_ocr_model_download;
 use crate::ocr::engine_ocrs::OcrsBackend;
+use crate::ocr::engine_paddle::PaddleCtcBackend;
 pub use crate::ocr::manifest::{
     DEFAULT_OCR_MODEL_ID, LineJoinMode, ModelsManifest, OcrEngineType, OcrModelCatalogEntry,
     fetch_and_cache_remote_manifest, is_newer_version, is_safe_model_id, load_effective_manifest,
@@ -255,15 +258,12 @@ fn ends_with_word_hyphen(s: &str) -> bool {
 fn is_cjk_kana_or_fullwidth(c: char) -> bool {
     matches!(
         c,
-        '\u{1100}'..='\u{11FF}'
-            | '\u{3000}'..='\u{303F}'
+        '\u{3000}'..='\u{303F}'
             | '\u{3040}'..='\u{309F}'
             | '\u{30A0}'..='\u{30FF}'
-            | '\u{3130}'..='\u{318F}'
             | '\u{31F0}'..='\u{31FF}'
             | '\u{3400}'..='\u{4DBF}'
             | '\u{4E00}'..='\u{9FFF}'
-            | '\u{AC00}'..='\u{D7AF}'
             | '\u{F900}'..='\u{FAFF}'
             | '\u{FF01}'..='\u{FF60}'
             | '\u{20000}'..='\u{2FA1F}'
@@ -459,9 +459,13 @@ fn create_backend_for_config(
 ) -> Result<Box<dyn OcrEngineBackend>, String> {
     match cfg.engine_type {
         OcrEngineType::Ocrs => Ok(Box::new(OcrsBackend::load(model_dir, cfg)?)),
-        OcrEngineType::PaddleCtc | OcrEngineType::MangaOcr | OcrEngineType::Unsupported => Err(
-            format!("モデル {} のOCRエンジン形式はこのバージョンでは非対応です。", cfg.id),
-        ),
+        OcrEngineType::PaddleCtc => {
+            Ok(Box::new(PaddleCtcBackend::from_installed(model_dir, cfg)?))
+        }
+        OcrEngineType::MangaOcr | OcrEngineType::Unsupported => Err(format!(
+            "モデル {} のOCRエンジン形式はこのバージョンでは非対応です。",
+            cfg.id
+        )),
     }
 }
 
@@ -792,6 +796,26 @@ mod tests {
             auto_joined,
             "日本語の文章は空白なしで結合。\n\nEnglish lines still keep spaces cleanly."
         );
+
+        // Modern Korean Hangul is space-delimited: wrapped Hangul lines must preserve an ASCII `' '` under `AutoCjk`.
+        let ko_lines = vec![
+            OcrLineBox {
+                text: "한국어 텍스트".to_string(),
+                min_x: 10.0,
+                max_x: 260.0,
+                min_y: 10.0,
+                max_y: 28.0,
+            },
+            OcrLineBox {
+                text: "인식 테스트".to_string(),
+                min_x: 10.0,
+                max_x: 240.0,
+                min_y: 32.0,
+                max_y: 50.0,
+            },
+        ];
+        let ko_auto_joined = format_ocr_lines_with_mode(&ko_lines, LineJoinMode::AutoCjk);
+        assert_eq!(ko_auto_joined, "한국어 텍스트 인식 테스트");
     }
 
     #[test]

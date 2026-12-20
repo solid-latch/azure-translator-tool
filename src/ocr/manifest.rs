@@ -166,7 +166,7 @@ pub enum OcrEngineType {
 
 impl OcrEngineType {
     pub fn is_supported_in_current_build(self) -> bool {
-        matches!(self, Self::Ocrs | Self::PaddleCtc)
+        matches!(self, Self::Ocrs | Self::PaddleCtc | Self::MangaOcr)
     }
 }
 
@@ -696,6 +696,80 @@ pub fn builtin_ppocr_v5_eslav_entry() -> OcrModelCatalogEntry {
     }
 }
 
+pub fn builtin_manga_ocr_2025_entry() -> OcrModelCatalogEntry {
+    OcrModelCatalogEntry {
+        id: "manga-ocr-2025".to_string(),
+        display_name: "日本語・縦書き/漫画 (manga-ocr 2025)".to_string(),
+        short_label: "日本語(漫画)".to_string(),
+        description: "縦書き・ルビ飛ばし・漫画吹き出し・デザイン文字に強い日本語特化モデル（吹き出し・段落単位の切り取り向け・約140.4MB）"
+            .to_string(),
+        version: "2025.1.0".to_string(),
+        min_app_version: "0.1.0".to_string(),
+        engine_type: OcrEngineType::MangaOcr,
+        preprocess: PreprocessConfig {
+            channel_order: ChannelOrder::Rgb,
+            target_height: Some(224),
+            target_width: Some(224),
+            mean: vec![0.5, 0.5, 0.5],
+            std: vec![0.5, 0.5, 0.5],
+            border_pad_px: 0,
+        },
+        tensors: TensorIoConfig {
+            det_input_name: None,
+            det_output_name: None,
+            rec_input_name: None,
+            rec_output_name: None,
+            encoder_input_name: Some("pixel_values".to_string()),
+            decoder_input_names: vec![
+                "input_ids".to_string(),
+                "encoder_hidden_states".to_string(),
+            ],
+        },
+        decode: DecodeConfig {
+            ctc_blank_index: 0,
+            bos_token_id: Some(2),
+            eos_token_id: Some(3),
+            max_tokens: Some(300),
+            line_join_mode: LineJoinMode::CjkNoSpace,
+        },
+        files: vec![
+            ModelFileSpec {
+                role: ModelFileRole::EncoderOnnx,
+                filename: "encoder_model.onnx".to_string(),
+                url: "https://huggingface.co/l0wgear/manga-ocr-2025-onnx/resolve/e8b27bbd3f424fe3877e0bda704d6a920e4f0a33/encoder_model.onnx"
+                    .to_string(),
+                min_bytes: 20_000_000,
+                approx_bytes: 22_356_885,
+                sha256: Some(
+                    "f87668ae0f62d6f032dac6b213e8c0fea84cd15895ac8cab624cc9a2f49d4a27".to_string(),
+                ),
+            },
+            ModelFileSpec {
+                role: ModelFileRole::DecoderOnnx,
+                filename: "decoder_model.onnx".to_string(),
+                url: "https://huggingface.co/l0wgear/manga-ocr-2025-onnx/resolve/e8b27bbd3f424fe3877e0bda704d6a920e4f0a33/decoder_model.onnx"
+                    .to_string(),
+                min_bytes: 100_000_000,
+                approx_bytes: 118_053_454,
+                sha256: Some(
+                    "6b1fb216d542c4b2a4fa5b9d7ae3522081eb85fb959d2cecd28055af956a8a5e".to_string(),
+                ),
+            },
+            ModelFileSpec {
+                role: ModelFileRole::VocabTxt,
+                filename: "vocab.txt".to_string(),
+                url: "https://huggingface.co/l0wgear/manga-ocr-2025-onnx/resolve/e8b27bbd3f424fe3877e0bda704d6a920e4f0a33/vocab.txt"
+                    .to_string(),
+                min_bytes: 15_000,
+                approx_bytes: 24_072,
+                sha256: Some(
+                    "344fbb6b8bf18c57839e924e2c9365434697e0227fac00b88bb4899b78aa594d".to_string(),
+                ),
+            },
+        ],
+    }
+}
+
 pub fn builtin_models_manifest() -> ModelsManifest {
     ModelsManifest {
         schema_version: 1,
@@ -705,6 +779,7 @@ pub fn builtin_models_manifest() -> ModelsManifest {
             builtin_ppocr_v6_small_entry(),
             builtin_ppocr_v5_korean_entry(),
             builtin_ppocr_v5_eslav_entry(),
+            builtin_manga_ocr_2025_entry(),
         ],
     }
 }
@@ -964,7 +1039,7 @@ mod tests {
                     "short_label": "将来OCR",
                     "version": "1.0.0",
                     "min_app_version": "0.3.0",
-                    "engine_type": "quantum_v99",
+                    "engine_type": "future_vlm_ocr",
                     "files": [
                         {
                             "role": "aux_onnx",
@@ -1015,7 +1090,7 @@ mod tests {
 
         let effective = load_effective_manifest(&tmp.0);
         let ids: Vec<&str> = effective.models.iter().map(|m| m.id.as_str()).collect();
-        // Traversal entries ("../evil", "evil-filename") are rejected; 5 built-ins + 3 valid remote entries remain.
+        // Traversal entries ("../evil", "evil-filename") are rejected; 6 built-ins + 3 valid remote entries remain.
         assert_eq!(
             ids,
             vec![
@@ -1024,6 +1099,7 @@ mod tests {
                 "ppocr-v6-small",
                 "ppocr-v5-korean",
                 "ppocr-v5-eslav",
+                "manga-ocr-2025",
                 "ja-paddle-v4",
                 "ja-manga-ocr",
                 "future-quantum-ocr"
@@ -1041,7 +1117,7 @@ mod tests {
         );
         assert_eq!(en.files[1].sha256, None);
 
-        let paddle = &effective.models[5];
+        let paddle = &effective.models[6];
         assert_eq!(paddle.engine_type, OcrEngineType::PaddleCtc);
         assert!(paddle.engine_type.is_supported_in_current_build());
         assert!(
@@ -1050,11 +1126,15 @@ mod tests {
         );
         assert_eq!(paddle.decode.line_join_mode, LineJoinMode::CjkNoSpace);
 
-        let manga = &effective.models[6];
+        let manga = &effective.models[7];
         assert_eq!(manga.engine_type, OcrEngineType::MangaOcr);
-        assert!(!manga.engine_type.is_supported_in_current_build());
+        assert!(manga.engine_type.is_supported_in_current_build());
+        assert!(
+            !manga.is_supported_and_compatible(),
+            "min_app_version 0.2.0 remote manga_ocr entry must still be blocked on 0.1.0 app build"
+        );
 
-        let unknown = &effective.models[7];
+        let unknown = &effective.models[8];
         assert_eq!(unknown.engine_type, OcrEngineType::Unsupported);
         assert!(!unknown.engine_type.is_supported_in_current_build());
     }
@@ -1063,7 +1143,7 @@ mod tests {
     fn builtin_manifest_registers_en_ocrs_and_ppocr_v6_tiny_and_small_profiles() {
         assert!(OcrEngineType::Ocrs.is_supported_in_current_build());
         assert!(OcrEngineType::PaddleCtc.is_supported_in_current_build());
-        assert!(!OcrEngineType::MangaOcr.is_supported_in_current_build());
+        assert!(OcrEngineType::MangaOcr.is_supported_in_current_build());
         assert!(!OcrEngineType::Unsupported.is_supported_in_current_build());
 
         let mut manifest = builtin_models_manifest();
@@ -1075,7 +1155,8 @@ mod tests {
                 "ppocr-v6-tiny",
                 "ppocr-v6-small",
                 "ppocr-v5-korean",
-                "ppocr-v5-eslav"
+                "ppocr-v5-eslav",
+                "manga-ocr-2025"
             ]
         );
         assert_eq!(DEFAULT_OCR_MODEL_ID, "en-ocrs");
@@ -1142,5 +1223,44 @@ mod tests {
             "eslav inference.yml min_bytes must stay below upstream 4,538-byte payload"
         );
         assert_eq!(eslav.files[2].approx_bytes, 4_540);
+
+        let manga_2025 = &manifest.models[5];
+        assert_eq!(manga_2025.engine_type, OcrEngineType::MangaOcr);
+        assert_eq!(manga_2025.short_label, "日本語(漫画)");
+        assert_eq!(manga_2025.version, "2025.1.0");
+        assert_eq!(manga_2025.preprocess.channel_order, ChannelOrder::Rgb);
+        assert_eq!(manga_2025.preprocess.target_height, Some(224));
+        assert_eq!(manga_2025.preprocess.target_width, Some(224));
+        assert_eq!(manga_2025.preprocess.border_pad_px, 0);
+        assert_eq!(
+            manga_2025.tensors.encoder_input_name.as_deref(),
+            Some("pixel_values")
+        );
+        assert_eq!(
+            manga_2025.tensors.decoder_input_names,
+            vec!["input_ids".to_string(), "encoder_hidden_states".to_string()]
+        );
+        assert_eq!(manga_2025.decode.bos_token_id, Some(2));
+        assert_eq!(manga_2025.decode.eos_token_id, Some(3));
+        assert_eq!(manga_2025.decode.max_tokens, Some(300));
+        assert_eq!(manga_2025.decode.line_join_mode, LineJoinMode::CjkNoSpace);
+        assert_eq!(manga_2025.files.len(), 3);
+        assert_eq!(manga_2025.files[0].role, ModelFileRole::EncoderOnnx);
+        assert_eq!(manga_2025.files[1].role, ModelFileRole::DecoderOnnx);
+        assert_eq!(manga_2025.files[2].role, ModelFileRole::VocabTxt);
+        for spec in &manga_2025.files {
+            assert!(
+                spec.url
+                    .contains("/resolve/e8b27bbd3f424fe3877e0bda704d6a920e4f0a33/"),
+                "manga-ocr-2025 URL `{}` must be pinned to audited commit revision",
+                spec.url
+            );
+            let sha = spec
+                .sha256
+                .as_deref()
+                .expect("manga-ocr-2025 file must specify SHA-256");
+            assert_eq!(sha.len(), 64);
+            assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
     }
 }

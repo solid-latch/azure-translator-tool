@@ -123,6 +123,15 @@ fn validate_staged_part_file(
                     entries.len()
                 ));
             }
+        } else if engine_type == OcrEngineType::MangaOcr && spec.role == ModelFileRole::VocabTxt {
+            let vocab = crate::ocr::engine_manga::parse_manga_ocr_vocab(text)?;
+            if vocab.len() < 100 {
+                return Err(format!(
+                    "{} の語彙エントリ数が不足しています ({} 件 < 最小 100 件)",
+                    spec.filename,
+                    vocab.len()
+                ));
+            }
         }
         Ok(())
     } else {
@@ -901,6 +910,130 @@ mod tests {
         assert_eq!(ok_outcome, DownloadOutcome::Installed);
         assert!(
             inspect_ready_installed_model_in_dir(&models_dir, "test-paddle-dict", Some(&ok_entry))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn downloader_validates_manga_ocr_vocab_before_part_promotion() {
+        let tmp = TempDlDir::new("manga_vocab_check");
+        let models_dir = tmp.0.join("models");
+
+        let enc_onnx = build_synthetic_valid_onnx_bytes(b'E', 8_192);
+        let dec_onnx = build_synthetic_valid_onnx_bytes(b'M', 8_192);
+        let enc_len = enc_onnx.len() as u64;
+        let dec_len = dec_onnx.len() as u64;
+
+        // 25 lines: passes `>= 10` basic parser check but must be rejected by downloader's `< 100` vocab gate
+        let mut short_vocab_lines = vec![
+            "[PAD]".to_string(),
+            "[UNK]".to_string(),
+            "[CLS]".to_string(),
+            "[SEP]".to_string(),
+            "[MASK]".to_string(),
+        ];
+        for i in 0..20 {
+            short_vocab_lines.push(format!("語{i}"));
+        }
+        let truncated_vocab = format!("{}\n", short_vocab_lines.join("\n")).into_bytes();
+
+        let mut full_vocab_lines = short_vocab_lines;
+        for i in 20..120 {
+            full_vocab_lines.push(format!("字{i}"));
+        }
+        let valid_vocab = format!("{}\n", full_vocab_lines.join("\n")).into_bytes();
+
+        let mut srv_bad = LoopbackServerGuard::spawn(
+            vec![
+                ("/encoder_model.onnx".to_string(), enc_onnx.clone(), false),
+                ("/decoder_model.onnx".to_string(), dec_onnx.clone(), false),
+                ("/vocab.txt".to_string(), truncated_vocab, false),
+            ],
+            None,
+        );
+        let bad_base = srv_bad.base_url.clone();
+
+        let make_entry = |base: &str| OcrModelCatalogEntry {
+            id: "test-manga-vocab".to_string(),
+            display_name: "Test Manga Vocab Validation".to_string(),
+            short_label: "日本語(漫画)".to_string(),
+            description: "Loopback MangaOcr vocab check".to_string(),
+            version: "2025.1.0".to_string(),
+            min_app_version: "0.1.0".to_string(),
+            engine_type: OcrEngineType::MangaOcr,
+            preprocess: PreprocessConfig::default(),
+            tensors: TensorIoConfig::default(),
+            decode: DecodeConfig::default(),
+            files: vec![
+                ModelFileSpec {
+                    role: ModelFileRole::EncoderOnnx,
+                    filename: "encoder_model.onnx".to_string(),
+                    url: format!("{base}/encoder_model.onnx"),
+                    min_bytes: 1_024,
+                    approx_bytes: enc_len,
+                    sha256: None,
+                },
+                ModelFileSpec {
+                    role: ModelFileRole::DecoderOnnx,
+                    filename: "decoder_model.onnx".to_string(),
+                    url: format!("{base}/decoder_model.onnx"),
+                    min_bytes: 1_024,
+                    approx_bytes: dec_len,
+                    sha256: None,
+                },
+                ModelFileSpec {
+                    role: ModelFileRole::VocabTxt,
+                    filename: "vocab.txt".to_string(),
+                    url: format!("{base}/vocab.txt"),
+                    min_bytes: 16,
+                    approx_bytes: 1_024,
+                    sha256: None,
+                },
+            ],
+        };
+
+        let bad_outcome = download_and_install_model_sync(
+            make_entry(&bad_base),
+            &models_dir,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        srv_bad.shutdown();
+        match bad_outcome {
+            DownloadOutcome::Failed(msg) => assert!(
+                msg.contains("100"),
+                "Expected vocab minimum-100-entries rejection error, got: {msg}"
+            ),
+            other => panic!("Expected Failed on < 100 vocab entries, got {other:?}"),
+        }
+        let target_dir = models_dir.join("test-manga-vocab");
+        assert!(!target_dir.join("encoder_model.onnx").exists());
+        assert!(!target_dir.join("encoder_model.onnx.part").exists());
+        assert!(!target_dir.join("decoder_model.onnx").exists());
+        assert!(!target_dir.join("decoder_model.onnx.part").exists());
+        assert!(!target_dir.join("vocab.txt").exists());
+        assert!(!target_dir.join("vocab.txt.part").exists());
+
+        let mut srv_ok = LoopbackServerGuard::spawn(
+            vec![
+                ("/encoder_model.onnx".to_string(), enc_onnx, false),
+                ("/decoder_model.onnx".to_string(), dec_onnx, false),
+                ("/vocab.txt".to_string(), valid_vocab, false),
+            ],
+            None,
+        );
+        let ok_base = srv_ok.base_url.clone();
+        let ok_entry = make_entry(&ok_base);
+        let ok_outcome = download_and_install_model_sync(
+            ok_entry.clone(),
+            &models_dir,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        srv_ok.shutdown();
+        assert_eq!(ok_outcome, DownloadOutcome::Installed);
+        assert!(
+            inspect_ready_installed_model_in_dir(&models_dir, "test-manga-vocab", Some(&ok_entry))
                 .is_some()
         );
     }

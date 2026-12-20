@@ -1,5 +1,6 @@
 pub mod dict_loader;
 pub mod downloader;
+pub mod engine_manga;
 pub mod engine_ocrs;
 pub mod engine_paddle;
 pub mod manifest;
@@ -20,6 +21,7 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 pub use crate::ocr::downloader::spawn_ocr_model_download;
+use crate::ocr::engine_manga::MangaOcrBackend;
 use crate::ocr::engine_ocrs::OcrsBackend;
 use crate::ocr::engine_paddle::PaddleCtcBackend;
 pub use crate::ocr::manifest::{
@@ -462,7 +464,10 @@ fn create_backend_for_config(
         OcrEngineType::PaddleCtc => {
             Ok(Box::new(PaddleCtcBackend::from_installed(model_dir, cfg)?))
         }
-        OcrEngineType::MangaOcr | OcrEngineType::Unsupported => Err(format!(
+        OcrEngineType::MangaOcr => {
+            Ok(Box::new(MangaOcrBackend::from_installed(model_dir, cfg)?))
+        }
+        OcrEngineType::Unsupported => Err(format!(
             "モデル {} のOCRエンジン形式はこのバージョンでは非対応です。",
             cfg.id
         )),

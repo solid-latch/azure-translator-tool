@@ -225,6 +225,29 @@ pub fn migrate_legacy_flat_ocrs_models(models_dir: &Path) {
     }
 }
 
+fn has_required_roles_for_engine(
+    engine_type: OcrEngineType,
+    files: &[InstalledFileRecord],
+) -> bool {
+    let has_role = |role: ModelFileRole| files.iter().any(|f| f.role == role);
+    match engine_type {
+        OcrEngineType::Ocrs => {
+            has_role(ModelFileRole::DetectionOnnx) && has_role(ModelFileRole::RecognitionOnnx)
+        }
+        OcrEngineType::PaddleCtc => {
+            has_role(ModelFileRole::DetectionOnnx)
+                && has_role(ModelFileRole::RecognitionOnnx)
+                && has_role(ModelFileRole::DictionaryTxt)
+        }
+        OcrEngineType::MangaOcr => {
+            has_role(ModelFileRole::EncoderOnnx)
+                && has_role(ModelFileRole::DecoderOnnx)
+                && has_role(ModelFileRole::VocabTxt)
+        }
+        OcrEngineType::Unsupported => true,
+    }
+}
+
 fn parse_and_check_installed_files(
     model_dir: &Path,
     expected_id: &str,
@@ -267,18 +290,8 @@ fn parse_and_check_installed_files(
         return None;
     }
 
-    if cfg.engine_type == OcrEngineType::Ocrs {
-        let has_det = cfg
-            .installed_files
-            .iter()
-            .any(|f| f.role == ModelFileRole::DetectionOnnx);
-        let has_rec = cfg
-            .installed_files
-            .iter()
-            .any(|f| f.role == ModelFileRole::RecognitionOnnx);
-        if !has_det || !has_rec {
-            return None;
-        }
+    if !has_required_roles_for_engine(cfg.engine_type, &cfg.installed_files) {
+        return None;
     }
 
     let builtin_en = (expected_id == DEFAULT_OCR_MODEL_ID).then(builtin_en_ocrs_entry);
@@ -550,5 +563,123 @@ mod tests {
         delete_installed_model_dir(&models_dir, "en-ocrs").unwrap();
         assert!(!en_dir.exists());
         assert!(!is_ocr_model_ready(Some(&root.0), DEFAULT_OCR_MODEL_ID));
+    }
+
+    #[test]
+    fn manga_ocr_and_paddle_ctc_installed_readiness_require_complete_file_roles() {
+        let root = TempStorageDir::new("role_completeness");
+        let models_dir = root.0.join("models");
+
+        // 1. MangaOcr requires `EncoderOnnx` + `DecoderOnnx` + `VocabTxt`
+        let manga_dir = models_dir.join("test-manga");
+        write_filled_file(&manga_dir.join("encoder_model.onnx"), 0x11, 256);
+        write_filled_file(&manga_dir.join("decoder_model.onnx"), 0x22, 512);
+        write_filled_file(&manga_dir.join("vocab.txt"), b'a', 128);
+
+        let enc_rec = InstalledFileRecord {
+            role: ModelFileRole::EncoderOnnx,
+            filename: "encoder_model.onnx".to_string(),
+            bytes: 256,
+            sha256: None,
+        };
+        let dec_rec = InstalledFileRecord {
+            role: ModelFileRole::DecoderOnnx,
+            filename: "decoder_model.onnx".to_string(),
+            bytes: 512,
+            sha256: None,
+        };
+        let vocab_rec = InstalledFileRecord {
+            role: ModelFileRole::VocabTxt,
+            filename: "vocab.txt".to_string(),
+            bytes: 128,
+            sha256: None,
+        };
+
+        for incomplete_files in [
+            vec![enc_rec.clone(), dec_rec.clone()],
+            vec![enc_rec.clone(), vocab_rec.clone()],
+            vec![dec_rec.clone(), vocab_rec.clone()],
+        ] {
+            let cfg = InstalledModelConfig {
+                id: "test-manga".to_string(),
+                display_name: "Test Manga OCR".to_string(),
+                short_label: "日本語(漫画)".to_string(),
+                version: "2025.1.0".to_string(),
+                min_app_version: "0.1.0".to_string(),
+                engine_type: OcrEngineType::MangaOcr,
+                installed_files: incomplete_files,
+                ..InstalledModelConfig::default()
+            };
+            write_json_atomic(
+                &manga_dir.join(MODEL_CONFIG_FILENAME),
+                serde_json::to_string_pretty(&cfg).unwrap().as_bytes(),
+            )
+            .unwrap();
+            assert!(
+                inspect_ready_installed_model_in_dir(&models_dir, "test-manga", None).is_none(),
+                "Incomplete MangaOcr file roles must not be marked ready"
+            );
+            assert!(load_ready_model_config_from_model_dir(&manga_dir, "test-manga").is_err());
+        }
+
+        let complete_manga_cfg = InstalledModelConfig {
+            id: "test-manga".to_string(),
+            display_name: "Test Manga OCR".to_string(),
+            short_label: "日本語(漫画)".to_string(),
+            version: "2025.1.0".to_string(),
+            min_app_version: "0.1.0".to_string(),
+            engine_type: OcrEngineType::MangaOcr,
+            installed_files: vec![enc_rec, dec_rec, vocab_rec],
+            ..InstalledModelConfig::default()
+        };
+        write_json_atomic(
+            &manga_dir.join(MODEL_CONFIG_FILENAME),
+            serde_json::to_string_pretty(&complete_manga_cfg)
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        let ready_manga =
+            inspect_ready_installed_model_in_dir(&models_dir, "test-manga", None).unwrap();
+        assert_eq!(ready_manga.total_bytes, 256 + 512 + 128);
+        assert!(load_ready_model_config_from_model_dir(&manga_dir, "test-manga").is_ok());
+
+        // 2. PaddleCtc requires `DetectionOnnx` + `RecognitionOnnx` + `DictionaryTxt`
+        let paddle_dir = models_dir.join("test-paddle");
+        write_filled_file(&paddle_dir.join("det.onnx"), 0x33, 128);
+        write_filled_file(&paddle_dir.join("rec.onnx"), 0x44, 256);
+        write_filled_file(&paddle_dir.join("inference.yml"), b'x', 64);
+
+        let incomplete_paddle_cfg = InstalledModelConfig {
+            id: "test-paddle".to_string(),
+            display_name: "Test Paddle".to_string(),
+            short_label: "Paddle".to_string(),
+            version: "6.0.0".to_string(),
+            min_app_version: "0.1.0".to_string(),
+            engine_type: OcrEngineType::PaddleCtc,
+            installed_files: vec![
+                InstalledFileRecord {
+                    role: ModelFileRole::DetectionOnnx,
+                    filename: "det.onnx".to_string(),
+                    bytes: 128,
+                    sha256: None,
+                },
+                InstalledFileRecord {
+                    role: ModelFileRole::RecognitionOnnx,
+                    filename: "rec.onnx".to_string(),
+                    bytes: 256,
+                    sha256: None,
+                },
+            ],
+            ..InstalledModelConfig::default()
+        };
+        write_json_atomic(
+            &paddle_dir.join(MODEL_CONFIG_FILENAME),
+            serde_json::to_string_pretty(&incomplete_paddle_cfg)
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(inspect_ready_installed_model_in_dir(&models_dir, "test-paddle", None).is_none());
     }
 }

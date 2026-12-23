@@ -32,7 +32,10 @@ use crate::config::{
 };
 use crate::credentials::CredentialStore;
 use crate::history::{DeletedHistoryEntry, HistoryEntryId, HistoryLog};
-use crate::languages::AUTO_LANG_CODE;
+use crate::languages::{
+    AUTO_LANG_CODE, DEFAULT_PRIORITY_LANGS, build_source_dropdown_groups, canonical_lang_code,
+    matches_language_search,
+};
 use crate::ocr::{
     InstalledOcrModel, ModelsManifest, OcrWorkerCommand, OcrWorkerEvent,
     list_ready_installed_models, load_effective_manifest, resolve_models_dir, spawn_ocr_worker,
@@ -229,6 +232,9 @@ pub struct TranslatorApp {
     active_conn_test_id: Option<u64>,
 
     show_settings_modal: bool,
+    pub(super) settings_lang_search_query: String,
+    pub(super) settings_selected_priority_lang: Option<String>,
+    pub(super) settings_selected_available_lang: Option<String>,
     endpoint_draft: String,
     region_draft: String,
     api_key_draft: String,
@@ -380,6 +386,9 @@ impl TranslatorApp {
             active_query_id: None,
             active_conn_test_id: None,
             show_settings_modal: false,
+            settings_lang_search_query: String::new(),
+            settings_selected_priority_lang: None,
+            settings_selected_available_lang: None,
             endpoint_draft,
             region_draft,
             api_key_draft: String::new(),
@@ -430,6 +439,160 @@ impl TranslatorApp {
             self.source_lang = AUTO_LANG_CODE.to_string();
             self.target_lang = self.config.ui_language.clone();
         }
+    }
+
+    pub(super) fn is_default_priority_languages(&self) -> bool {
+        self.config.priority_languages.len() == DEFAULT_PRIORITY_LANGS.len()
+            && self
+                .config
+                .priority_languages
+                .iter()
+                .zip(DEFAULT_PRIORITY_LANGS.iter())
+                .all(|(a, b)| a == b)
+    }
+
+    pub(super) fn settings_add_priority_language(&mut self, code: &str) -> bool {
+        let Some(canon) = canonical_lang_code(code) else {
+            return false;
+        };
+        if self
+            .config
+            .priority_languages
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(canon))
+        {
+            return false;
+        }
+
+        if self
+            .settings_selected_available_lang
+            .as_deref()
+            .and_then(canonical_lang_code)
+            == Some(canon)
+        {
+            let (_, remaining_group) = build_source_dropdown_groups(
+                &self.config.priority_languages,
+                &self.config.ui_language,
+            );
+            let filtered_available: Vec<&'static str> = remaining_group
+                .into_iter()
+                .filter(|info| matches_language_search(info, &self.settings_lang_search_query))
+                .map(|info| info.code)
+                .collect();
+            self.settings_selected_available_lang =
+                if let Some(pos) = filtered_available.iter().position(|&c| c == canon) {
+                    if pos + 1 < filtered_available.len() {
+                        Some(filtered_available[pos + 1].to_string())
+                    } else if pos > 0 {
+                        Some(filtered_available[pos - 1].to_string())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+        }
+
+        self.config.priority_languages.push(canon.to_string());
+        self.settings_selected_priority_lang = Some(canon.to_string());
+        self.save_config();
+        true
+    }
+
+    pub(super) fn settings_remove_priority_language(&mut self, code: &str) -> bool {
+        let target = canonical_lang_code(code).unwrap_or_else(|| code.trim());
+        let Some(idx) = self
+            .config
+            .priority_languages
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(target))
+        else {
+            return false;
+        };
+        let removed = self.config.priority_languages.remove(idx);
+        self.settings_selected_priority_lang = if self.config.priority_languages.is_empty() {
+            None
+        } else {
+            let next_idx = idx.min(self.config.priority_languages.len() - 1);
+            Some(self.config.priority_languages[next_idx].clone())
+        };
+        self.settings_selected_available_lang = Some(removed);
+        self.save_config();
+        true
+    }
+
+    pub(super) fn settings_move_priority_language_up(&mut self) -> bool {
+        let Some(selected) = self.settings_selected_priority_lang.as_deref() else {
+            return false;
+        };
+        let Some(idx) = self
+            .config
+            .priority_languages
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(selected))
+        else {
+            return false;
+        };
+        if idx == 0 {
+            return false;
+        }
+        self.config.priority_languages.swap(idx, idx - 1);
+        let moved_code = self.config.priority_languages[idx - 1].clone();
+        self.settings_selected_priority_lang = Some(moved_code);
+        self.save_config();
+        true
+    }
+
+    pub(super) fn settings_move_priority_language_down(&mut self) -> bool {
+        let Some(selected) = self.settings_selected_priority_lang.as_deref() else {
+            return false;
+        };
+        let Some(idx) = self
+            .config
+            .priority_languages
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(selected))
+        else {
+            return false;
+        };
+        if idx + 1 >= self.config.priority_languages.len() {
+            return false;
+        }
+        self.config.priority_languages.swap(idx, idx + 1);
+        let moved_code = self.config.priority_languages[idx + 1].clone();
+        self.settings_selected_priority_lang = Some(moved_code);
+        self.save_config();
+        true
+    }
+
+    pub(super) fn settings_restore_default_priority_languages(&mut self) -> bool {
+        if self.is_default_priority_languages() {
+            return false;
+        }
+        self.config.priority_languages = DEFAULT_PRIORITY_LANGS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        if let Some(sel_prio) = self.settings_selected_priority_lang.as_deref()
+            && !self
+                .config
+                .priority_languages
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(sel_prio))
+        {
+            self.settings_selected_priority_lang = None;
+        }
+        if let Some(sel_avail) = self.settings_selected_available_lang.as_deref()
+            && self
+                .config
+                .priority_languages
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(sel_avail))
+        {
+            self.settings_selected_available_lang = None;
+        }
+        self.save_config();
+        true
     }
 
     fn save_config(&mut self) {

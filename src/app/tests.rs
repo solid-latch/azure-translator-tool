@@ -479,155 +479,228 @@ fn dictionary_examples_accent_bar_renders_multi_pair_layout_without_id_collision
 }
 
 #[test]
-fn settings_modal_four_section_cards_align_columns_cleanly() {
+fn settings_modal_five_section_cards_align_columns_cleanly() {
     assert!((SETTINGS_LABEL_COL_WIDTH - 144.0).abs() < f32::EPSILON);
 
-    let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(960.0, 1280.0));
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(960.0, 1480.0));
 
     for dark in [true, false] {
-        let ctx = egui::Context::default();
-        let (cmd_tx, _cmd_rx) = mpsc::channel();
-        let (_evt_tx, evt_rx) = mpsc::channel();
-        let (_capture_tx, capture_rx) = mpsc::channel();
-        let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
-        let (ocr_evt_tx, ocr_rx) = mpsc::channel();
-        let cred_store: Arc<dyn CredentialStore> =
-            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+        for modal_width in [520.0_f32, 532.0_f32, 580.0_f32] {
+            let ctx = egui::Context::default();
+            ctx.options_mut(|o| o.warn_on_id_clash = true);
+            let (cmd_tx, _cmd_rx) = mpsc::channel();
+            let (_evt_tx, evt_rx) = mpsc::channel();
+            let (_capture_tx, capture_rx) = mpsc::channel();
+            let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
+            let (ocr_evt_tx, ocr_rx) = mpsc::channel();
+            let cred_store: Arc<dyn CredentialStore> =
+                Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
 
-        let mut cfg = AppConfig {
-            dark_mode: dark,
-            font_size: 15.0,
-            ..AppConfig::default()
-        };
-        cfg.sanitize();
-
-        let mut app = TranslatorApp {
-            endpoint_draft: cfg.azure_endpoint.clone(),
-            region_draft: cfg.azure_region.clone(),
-            config: cfg,
-            config_store: None,
-            quota_store: None,
-            fallback_quota: QuotaUsage::default(),
-            cred_store,
-            loaded_system_fonts: HashMap::new(),
-            loaded_cjk_fallback_fonts: Vec::new(),
-            applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
-            applied_theme_key: None,
-            source_lang: AUTO_LANG_CODE.to_string(),
-            target_lang: "ja".to_string(),
-            query_mode: QueryMode::Auto,
-            input_text: String::new(),
-            ime_preedit_active: false,
-            suppress_ime_enter_until_release: false,
-            result_view: ResultView::Empty,
-            history_log: HistoryLog::new(),
-            hide_source_text: false,
-            list_edit_mode: false,
-            pending_replace_entry_id: None,
-            in_flight_replace_entry_id: None,
-            last_deleted_entry: None,
-            drag_ghost_anchor: None,
-            scroll_history_to_bottom: false,
-            latched_context_words: HashMap::new(),
-            copy_feedback: None,
-            worker_tx: cmd_tx,
-            worker_rx: evt_rx,
-            next_request_id: 1,
-            active_query_id: None,
-            active_conn_test_id: None,
-            show_settings_modal: true,
-            api_key_draft: String::new(),
-            show_api_key: false,
-            has_saved_api_key: true,
-            manual_quota_draft: "12500".to_string(),
-            confirm_quota_reset: false,
-            status_message: String::new(),
-            status_is_error: false,
-            pending_programmatic_resize_frames: 0,
-            tray_handle: None,
-            window_hidden: Arc::new(AtomicBool::new(false)),
-            exit_requested: false,
-            recording_hotkey: None,
-            hotkey_record_hint: None,
-            toggle_hotkey_status: HotkeyRegStatus::Disabled,
-            ocr_hotkey_status: HotkeyRegStatus::Disabled,
-            capture_ctrl: None,
-            capture_rx,
-            ocr_tx,
-            ocr_evt_tx,
-            ocr_rx,
-            ocr_in_flight: false,
-            ocr_models_dir: PathBuf::from("models"),
-            ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
-            installed_ocr_models: Vec::new(),
-            active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
-            ocr_manifest_url_draft: String::new(),
-            ocr_manifest_fetch_in_flight: false,
-            active_ocr_download: None,
-            ctrl_v_down_latched: false,
-        };
-
-        let mut run_modal_pass = |font_size: f32| {
-            app.config.font_size = font_size;
-            app.sync_fonts_and_visuals(&ctx);
-            let mut metrics = SettingsModalLayoutMetrics::default();
-            let raw_input = egui::RawInput {
-                screen_rect: Some(screen_rect),
-                ..Default::default()
+            let mut cfg = AppConfig {
+                dark_mode: dark,
+                font_size: 15.0,
+                ..AppConfig::default()
             };
-            let _ = ctx.run(raw_input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.set_width(532.0);
-                    metrics = app.render_settings_modal_contents(ctx, ui);
+            cfg.sanitize();
+
+            let mut app = TranslatorApp {
+                endpoint_draft: cfg.azure_endpoint.clone(),
+                region_draft: cfg.azure_region.clone(),
+                config: cfg,
+                config_store: None,
+                quota_store: None,
+                fallback_quota: QuotaUsage::default(),
+                cred_store,
+                loaded_system_fonts: HashMap::new(),
+                loaded_cjk_fallback_fonts: Vec::new(),
+                applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+                applied_theme_key: None,
+                source_lang: AUTO_LANG_CODE.to_string(),
+                target_lang: "ja".to_string(),
+                query_mode: QueryMode::Auto,
+                input_text: String::new(),
+                ime_preedit_active: false,
+                suppress_ime_enter_until_release: false,
+                result_view: ResultView::Empty,
+                history_log: HistoryLog::new(),
+                hide_source_text: false,
+                list_edit_mode: false,
+                pending_replace_entry_id: None,
+                in_flight_replace_entry_id: None,
+                last_deleted_entry: None,
+                drag_ghost_anchor: None,
+                scroll_history_to_bottom: false,
+                latched_context_words: HashMap::new(),
+                copy_feedback: None,
+                worker_tx: cmd_tx,
+                worker_rx: evt_rx,
+                next_request_id: 1,
+                active_query_id: None,
+                active_conn_test_id: None,
+                show_settings_modal: true,
+                settings_lang_search_query: String::new(),
+                settings_selected_priority_lang: Some("ja".to_string()),
+                settings_selected_available_lang: Some("sv".to_string()),
+                api_key_draft: String::new(),
+                show_api_key: false,
+                has_saved_api_key: true,
+                manual_quota_draft: "12500".to_string(),
+                confirm_quota_reset: false,
+                status_message: String::new(),
+                status_is_error: false,
+                pending_programmatic_resize_frames: 0,
+                tray_handle: None,
+                window_hidden: Arc::new(AtomicBool::new(false)),
+                exit_requested: false,
+                recording_hotkey: None,
+                hotkey_record_hint: None,
+                toggle_hotkey_status: HotkeyRegStatus::Disabled,
+                ocr_hotkey_status: HotkeyRegStatus::Disabled,
+                capture_ctrl: None,
+                capture_rx,
+                ocr_tx,
+                ocr_evt_tx,
+                ocr_rx,
+                ocr_in_flight: false,
+                ocr_models_dir: PathBuf::from("models"),
+                ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
+                installed_ocr_models: Vec::new(),
+                active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
+                ocr_manifest_url_draft: String::new(),
+                ocr_manifest_fetch_in_flight: false,
+                active_ocr_download: None,
+                ctrl_v_down_latched: false,
+            };
+
+            let mut run_modal_pass = |font_size: f32| {
+                app.config.font_size = font_size;
+                app.sync_fonts_and_visuals(&ctx);
+                let mut metrics = SettingsModalLayoutMetrics::default();
+                let raw_input = egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw_input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_min_width(modal_width);
+                        ui.set_max_width(modal_width);
+                        metrics = app.render_settings_modal_contents(ctx, ui);
+                    });
                 });
-            });
-            metrics
-        };
+                metrics
+            };
 
-        // Warm-up + measure at default 15.0 px and max 22.0 px body font size
-        let _ = run_modal_pass(15.0);
-        let m15 = run_modal_pass(15.0);
-        let m22 = run_modal_pass(22.0);
+            // Warm-up + measure at default 15.0 px and max 22.0 px body font size
+            let _ = run_modal_pass(15.0);
+            let m15 = run_modal_pass(15.0);
+            let m22 = run_modal_pass(22.0);
 
-        assert_eq!(m15.card_rects.len(), 4);
-        assert_eq!(m22.card_rects.len(), 4);
+            assert_eq!(m15.card_rects.len(), 5);
+            assert_eq!(m22.card_rects.len(), 5);
 
-        // Verify 12.0 px inter-card spacing between all 4 elevated section cards
-        assert!(((m15.card_rects[1].min.y - m15.card_rects[0].max.y) - 12.0).abs() < 0.5);
-        assert!(((m15.card_rects[2].min.y - m15.card_rects[1].max.y) - 12.0).abs() < 0.5);
-        assert!(((m15.card_rects[3].min.y - m15.card_rects[2].max.y) - 12.0).abs() < 0.5);
+            for m in [&m15, &m22] {
+                // Verify 12.0 px inter-card spacing between all 5 elevated section cards
+                for pair in m.card_rects.windows(2) {
+                    assert!(
+                        ((pair[1].min.y - pair[0].max.y) - 12.0).abs() < 0.5,
+                        "Expected 12.0px spacing between cards at width={modal_width}, got {} ({pair:?})",
+                        pair[1].min.y - pair[0].max.y
+                    );
+                }
 
-        // Verify unified Column-2 left X alignment across all 4 section cards
-        assert!(
-            (m15.col2_left_x[0] - m15.col2_left_x[1]).abs() < 1.0
-                && (m15.col2_left_x[1] - m15.col2_left_x[2]).abs() < 1.0
-                && (m15.col2_left_x[2] - m15.col2_left_x[3]).abs() < 1.0,
-            "Column 2 left edges misaligned across 4 cards: {:?}",
-            m15.col2_left_x
-        );
+                // Verify unified Column-2 left X alignment across all 5 section cards
+                for idx in 1..5 {
+                    assert!(
+                        (m.col2_left_x[0] - m.col2_left_x[idx]).abs() < 1.0,
+                        "Column 2 left edges misaligned across 5 cards at width={modal_width}: {:?}",
+                        m.col2_left_x
+                    );
+                }
 
-        // Verify Endpoint input, Region input, and API key [表示]/[隠す] button align flush on right edge
-        assert!(
-            (m15.endpoint_rect.max.x - m15.region_rect.max.x).abs() < 1.0,
-            "Endpoint and Region right edges differ: {:?} vs {:?}",
-            m15.endpoint_rect,
-            m15.region_rect
-        );
-        assert!(
-            (m15.endpoint_rect.max.x - m15.api_toggle_btn_rect.max.x).abs() < 1.0,
-            "Endpoint right edge and API toggle button right edge differ: {:?} vs {:?}",
-            m15.endpoint_rect,
-            m15.api_toggle_btn_rect
-        );
+                // Verify zero horizontal overflow and clean 3-column geometry in Card #2 ("翻訳・言語設定")
+                let card2 = m.card_rects[1];
+                let inner_left = card2.min.x + 15.0;
+                let inner_right = card2.max.x - 15.0;
+                for (name, r) in [
+                    ("fallback_combo", m.fallback_combo_rect),
+                    ("restore_defaults_btn", m.restore_defaults_btn_rect),
+                    ("priority_list_frame", m.priority_list_frame_rect),
+                    ("center_actions_col", m.center_actions_col_rect),
+                    ("available_list_frame", m.available_list_frame_rect),
+                    ("lang_search_input", m.lang_search_input_rect),
+                    ("lang_search_clear_btn", m.lang_search_clear_btn_rect),
+                    ("add_lang_btn", m.add_lang_btn_rect),
+                    ("remove_lang_btn", m.remove_lang_btn_rect),
+                    ("move_up_btn", m.move_up_btn_rect),
+                    ("move_down_btn", m.move_down_btn_rect),
+                ] {
+                    assert!(
+                        r.width() >= 20.0 && r.height() >= 20.0,
+                        "Invalid Card #2 widget rect {name} at width={modal_width}: {r:?}"
+                    );
+                    assert!(
+                        r.min.x >= inner_left - 1.0 && r.max.x <= inner_right + 1.0,
+                        "Card #2 widget {name} ({r:?}) overflowed card inner bounds [{inner_left}, {inner_right}] at width={modal_width}"
+                    );
+                }
 
-        // Verify pinned modal font metrics keep the font-size slider stationary when font_size changes 15 -> 22 px
-        assert!(
-            (m15.font_slider_rect.min.y - m22.font_slider_rect.min.y).abs() < 1.0
-                && (m15.font_slider_rect.height() - m22.font_slider_rect.height()).abs() < 1.0,
-            "Font-size slider shifted when body font_size changed 15->22: {:?} vs {:?}",
-            m15.font_slider_rect,
-            m22.font_slider_rect
-        );
+                assert!(
+                    m.restore_defaults_btn_rect.width() >= 103.5,
+                    "Restore Defaults button must reserve >= 104px for English localization: {:?}",
+                    m.restore_defaults_btn_rect
+                );
+                assert!(
+                    m.priority_list_frame_rect.max.x <= m.add_lang_btn_rect.min.x - 4.0
+                        && m.add_lang_btn_rect.max.x <= m.available_list_frame_rect.min.x - 4.0,
+                    "3-column In/Out customizer columns collided at width={modal_width}: left={:?}, center_btn={:?}, right={:?}",
+                    m.priority_list_frame_rect,
+                    m.add_lang_btn_rect,
+                    m.available_list_frame_rect
+                );
+                assert!(
+                    (m.priority_list_frame_rect.min.y - m.available_list_frame_rect.min.y).abs()
+                        < 0.5
+                        && (m.priority_list_frame_rect.max.y - m.available_list_frame_rect.max.y)
+                            .abs()
+                            < 0.5,
+                    "Left and Right list boxes misaligned vertically: {:?} vs {:?}",
+                    m.priority_list_frame_rect,
+                    m.available_list_frame_rect
+                );
+                assert!(
+                    m.lang_search_input_rect.max.x <= m.lang_search_clear_btn_rect.min.x + 0.5
+                        && m.lang_search_clear_btn_rect.max.x
+                            <= m.available_list_frame_rect.max.x + 1.0,
+                    "Search input ({:?}) and clear button ({:?}) collided or overflowed right pane ({:?})",
+                    m.lang_search_input_rect,
+                    m.lang_search_clear_btn_rect,
+                    m.available_list_frame_rect
+                );
+
+                // Verify Endpoint input, Region input, and API key [表示]/[隠す] button align flush on right edge
+                assert!(
+                    (m.endpoint_rect.max.x - m.region_rect.max.x).abs() < 1.0,
+                    "Endpoint and Region right edges differ: {:?} vs {:?}",
+                    m.endpoint_rect,
+                    m.region_rect
+                );
+                assert!(
+                    (m.endpoint_rect.max.x - m.api_toggle_btn_rect.max.x).abs() < 1.0,
+                    "Endpoint right edge and API toggle button right edge differ: {:?} vs {:?}",
+                    m.endpoint_rect,
+                    m.api_toggle_btn_rect
+                );
+            }
+
+            // Verify pinned modal font metrics keep the font-size slider stationary when font_size changes 15 -> 22 px
+            assert!(
+                (m15.font_slider_rect.min.y - m22.font_slider_rect.min.y).abs() < 1.0
+                    && (m15.font_slider_rect.height() - m22.font_slider_rect.height()).abs() < 1.0,
+                "Font-size slider shifted when body font_size changed 15->22: {:?} vs {:?}",
+                m15.font_slider_rect,
+                m22.font_slider_rect
+            );
+        }
     }
 }
 
@@ -835,6 +908,9 @@ fn ocr_result_replaces_input_text_and_respects_ocr_auto_translate_flag() {
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        settings_lang_search_query: String::new(),
+        settings_selected_priority_lang: None,
+        settings_selected_available_lang: None,
         api_key_draft: String::new(),
         show_api_key: false,
         has_saved_api_key: true,
@@ -1052,6 +1128,9 @@ fn ocr_auto_copy_and_ocr_only_mode_populate_clipboard_and_history_without_azure_
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        settings_lang_search_query: String::new(),
+        settings_selected_priority_lang: None,
+        settings_selected_available_lang: None,
         api_key_draft: String::new(),
         show_api_key: false,
         has_saved_api_key: true,
@@ -1601,6 +1680,9 @@ fn list_edit_mode_delete_and_in_place_redo_via_ocr_only_and_re_ocr() {
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        settings_lang_search_query: String::new(),
+        settings_selected_priority_lang: None,
+        settings_selected_available_lang: None,
         api_key_draft: String::new(),
         show_api_key: false,
         has_saved_api_key: true,
@@ -1841,6 +1923,9 @@ fn list_edit_mode_in_place_redo_via_azure_translation_and_error_recovery() {
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        settings_lang_search_query: String::new(),
+        settings_selected_priority_lang: None,
+        settings_selected_available_lang: None,
         api_key_draft: String::new(),
         show_api_key: false,
         has_saved_api_key: true,
@@ -3248,4 +3333,352 @@ fn dictionary_with_fallback_recovers_from_http_400_unsupported_pair_with_zero_do
     assert!(seen_paths[0].contains("/dictionary/lookup"));
     assert!(seen_paths[1].contains("/translate"));
     assert!(seen_paths[2].contains("/dictionary/lookup"));
+}
+
+#[test]
+fn settings_language_management_persists_fallback_and_priority_lists_without_transient_leak() {
+    use crate::languages::{NONE_LANG_CODE, build_target_dropdown_groups};
+    use crate::routing::{ExecutionPlan, InitialRoute, RoutingParams, plan_request};
+    use std::sync::atomic::AtomicU64;
+
+    static SETTINGS_LANG_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = SETTINGS_LANG_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_settings_lang_mgmt_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir).unwrap();
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            ui_language: "ja".to_string(),
+            pair_locked: false,
+            ..AppConfig::default()
+        },
+        Some(store.clone()),
+        None,
+        Arc::clone(&cred_store),
+        None,
+        None,
+    );
+
+    // Temporarily pick a custom unlocked pair in this open session (`fr -> de`) and verify
+    // that editing & saving Settings NEVER overwrites the active session's `[source_lang, target_lang]`.
+    app.source_lang = "fr".to_string();
+    app.target_lang = "de".to_string();
+
+    // 1. Update `fallback_target_lang` to `"es"` and `"none"` -> persists to config.json,
+    // updates `RoutingParams` fold-back routing, and leaves unlocked `[fr, de]` untouched.
+    app.config.fallback_target_lang = "es".to_string();
+    app.save_config();
+    assert_eq!(app.source_lang, "fr");
+    assert_eq!(app.target_lang, "de");
+    let disk_es = store.load().unwrap();
+    assert_eq!(disk_es.fallback_target_lang, "es");
+    assert_eq!(disk_es.source_lang, "auto");
+    assert_eq!(disk_es.target_lang, "ja");
+
+    let params_es = RoutingParams {
+        source_lang: "auto".to_string(),
+        target_lang: "ja".to_string(),
+        ui_language: app.config.ui_language.clone(),
+        fallback_target_lang: app.config.fallback_target_lang.clone(),
+        mode: QueryMode::Auto,
+    };
+    assert_eq!(
+        plan_request("おつかれ", &params_es),
+        InitialRoute::Ready(ExecutionPlan::Translate {
+            from: Some("ja".to_string()),
+            to: "es".to_string(),
+        })
+    );
+
+    app.config.fallback_target_lang = NONE_LANG_CODE.to_string();
+    app.save_config();
+    assert_eq!(app.source_lang, "fr");
+    assert_eq!(app.target_lang, "de");
+    assert_eq!(store.load().unwrap().fallback_target_lang, "none");
+
+    let params_none = RoutingParams {
+        fallback_target_lang: app.config.fallback_target_lang.clone(),
+        ..params_es
+    };
+    assert_eq!(
+        plan_request("おつかれ", &params_none),
+        InitialRoute::Ready(ExecutionPlan::Translate {
+            from: Some("ja".to_string()),
+            to: "ja".to_string(),
+        })
+    );
+
+    // 2. Add `"sv"`, reorder Up / Down, and verify live reflection in Source & Target dropdown groups.
+    assert!(!app.settings_restore_default_priority_languages());
+    app.settings_lang_search_query = "スウェ".to_string();
+    app.settings_selected_available_lang = Some("sv".to_string());
+    assert!(app.settings_add_priority_language("sv"));
+    assert!(!app.settings_add_priority_language("SV")); // duplicate rejected
+    assert_eq!(app.config.priority_languages.len(), 11);
+    assert_eq!(app.config.priority_languages.last().unwrap(), "sv");
+    assert_eq!(app.settings_selected_priority_lang.as_deref(), Some("sv"));
+    assert_eq!(app.settings_selected_available_lang, None);
+
+    // Move `"sv"` up twice (`index 10 -> 9 -> 8`), then down once (`index 8 -> 9`)
+    assert!(!app.settings_move_priority_language_down()); // already at bottom
+    assert!(app.settings_move_priority_language_up());
+    assert!(app.settings_move_priority_language_up());
+    assert_eq!(app.config.priority_languages[8], "sv");
+    assert!(app.settings_move_priority_language_down());
+    assert_eq!(app.config.priority_languages[9], "sv");
+    assert_eq!(store.load().unwrap().priority_languages[9], "sv");
+
+    let (src_prio, src_rem) =
+        build_source_dropdown_groups(&app.config.priority_languages, &app.config.ui_language);
+    assert_eq!(src_prio.len(), 11);
+    assert_eq!(src_prio[9].code, "sv");
+    assert!(!src_rem.iter().any(|l| l.code == "sv"));
+
+    let (top_tgt, tgt_prio, tgt_rem) =
+        build_target_dropdown_groups(&app.config.ui_language, &app.config.priority_languages);
+    assert_eq!(top_tgt.code, "ja");
+    assert_eq!(tgt_prio.len(), 10); // excludes `ja`
+    assert!(tgt_prio.iter().any(|l| l.code == "sv"));
+    assert!(!tgt_rem.iter().any(|l| l.code == "sv"));
+
+    // Verify transient editor fields NEVER leak into serialized `config.json`.
+    let raw_json = fs::read_to_string(store.config_path()).unwrap();
+    assert!(!raw_json.contains("settings_lang_search"));
+    assert!(!raw_json.contains("selected_priority"));
+    assert!(!raw_json.contains("selected_available"));
+    assert!(!raw_json.contains("スウェ"));
+
+    // 3. Remove all priority languages down to `[]` -> confirm `[]` persists on reload without resetting!
+    while let Some(first_code) = app.config.priority_languages.first().cloned() {
+        assert!(app.settings_remove_priority_language(&first_code));
+    }
+    assert!(app.config.priority_languages.is_empty());
+    assert_eq!(app.settings_selected_priority_lang, None);
+
+    let reloaded_empty = store.load().unwrap();
+    assert!(
+        reloaded_empty.priority_languages.is_empty(),
+        "Cleared priority_languages ([]) must persist empty without resetting to defaults"
+    );
+    let (empty_src_prio, empty_src_rem) = build_source_dropdown_groups(
+        &reloaded_empty.priority_languages,
+        &reloaded_empty.ui_language,
+    );
+    assert!(empty_src_prio.is_empty());
+    assert_eq!(
+        empty_src_rem.len(),
+        crate::languages::SUPPORTED_LANGUAGES.len()
+    );
+
+    // 4. Drive real `egui` UI interactions in the Settings modal:
+    //    - Render empty `priority_languages` (`"（上位表示なし）"`) + unmatched query (`"（該当する言語がありません）"`).
+    //    - Click `"×"` clear button -> clears `settings_lang_search_query`.
+    //    - Click `"← 追加"` button -> adds selected available language `"sv"`.
+    //    - Click `"初期値に戻す"` button -> restores `DEFAULT_PRIORITY_LANGS` and persists!
+    app.show_settings_modal = true;
+    app.settings_lang_search_query = "zzzz_no_match".to_string();
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(960.0, 1480.0));
+    let run_ui_frame = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let mut metrics = SettingsModalLayoutMetrics::default();
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_min_width(520.0);
+                    ui.set_max_width(520.0);
+                    metrics = app.render_settings_modal_contents(ctx, ui);
+                });
+            },
+        );
+        metrics
+    };
+    let click_at = |app: &mut TranslatorApp, pos: Pos2| {
+        let _ = run_ui_frame(
+            app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run_ui_frame(
+            app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        )
+    };
+
+    let _ = run_ui_frame(&mut app, Vec::new());
+    let m_empty = run_ui_frame(&mut app, Vec::new());
+    let clear_pos = m_empty.lang_search_clear_btn_rect.center();
+    let _ = click_at(&mut app, clear_pos);
+    assert!(
+        app.settings_lang_search_query.is_empty(),
+        "Clicking × clear button must empty settings_lang_search_query"
+    );
+
+    app.settings_selected_available_lang = Some("sv".to_string());
+    let m_ready_add = run_ui_frame(&mut app, Vec::new());
+    let _ = click_at(&mut app, m_ready_add.add_lang_btn_rect.center());
+    assert_eq!(app.config.priority_languages, vec!["sv".to_string()]);
+    assert_eq!(store.load().unwrap().priority_languages, vec!["sv".to_string()]);
+
+    let m_ready_restore = run_ui_frame(&mut app, Vec::new());
+    let _ = click_at(&mut app, m_ready_restore.restore_defaults_btn_rect.center());
+    let expected_defaults: Vec<String> = DEFAULT_PRIORITY_LANGS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    assert_eq!(app.config.priority_languages, expected_defaults);
+    assert_eq!(store.load().unwrap().priority_languages, expected_defaults);
+    assert_eq!(app.source_lang, "fr");
+    assert_eq!(app.target_lang, "de");
+}
+
+#[test]
+fn settings_modal_window_and_priority_action_buttons_operate_through_egui_frames() {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            priority_languages: vec!["en".to_string(), "ja".to_string(), "fr".to_string()],
+            ..AppConfig::default()
+        },
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    app.show_settings_modal = true;
+
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1024.0, 1200.0));
+
+    // Verify full `render_settings_modal` (`egui::Window` with updated 5-card title) renders cleanly without ID clash.
+    for _ in 0..2 {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..Default::default()
+            },
+            |ctx| {
+                app.render_settings_modal(ctx);
+            },
+        );
+    }
+    assert!(app.show_settings_modal);
+
+    // Exercise `[↑ 上へ]`, `[↓ 下へ]`, and `[除外 →]` buttons via real pointer clicks at 580.0 px default width.
+    let ctx_contents = egui::Context::default();
+    ctx_contents.options_mut(|o| o.warn_on_id_clash = true);
+    let run_frame = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let mut metrics = SettingsModalLayoutMetrics::default();
+        let _ = ctx_contents.run(
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_min_width(580.0);
+                    ui.set_max_width(580.0);
+                    metrics = app.render_settings_modal_contents(ctx, ui);
+                });
+            },
+        );
+        metrics
+    };
+    let click_btn = |app: &mut TranslatorApp, pos: Pos2| {
+        let _ = run_frame(
+            app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(app, Vec::new())
+    };
+
+    app.settings_selected_priority_lang = Some("fr".to_string());
+    let _ = run_frame(&mut app, Vec::new());
+    let m0 = run_frame(&mut app, Vec::new());
+
+    // Click `[↑ 上へ]` -> `["en", "fr", "ja"]`
+    let m1 = click_btn(&mut app, m0.move_up_btn_rect.center());
+    assert_eq!(
+        app.config.priority_languages,
+        vec!["en".to_string(), "fr".to_string(), "ja".to_string()]
+    );
+
+    // Click `[↓ 下へ]` -> `["en", "ja", "fr"]`
+    let m2 = click_btn(&mut app, m1.move_down_btn_rect.center());
+    assert_eq!(
+        app.config.priority_languages,
+        vec!["en".to_string(), "ja".to_string(), "fr".to_string()]
+    );
+
+    // Click `[除外 →]` -> removes `"fr"`, leaving `["en", "ja"]` and highlighting `"fr"` in available list
+    let _ = click_btn(&mut app, m2.remove_lang_btn_rect.center());
+    assert_eq!(
+        app.config.priority_languages,
+        vec!["en".to_string(), "ja".to_string()]
+    );
+    assert_eq!(app.settings_selected_priority_lang.as_deref(), Some("ja"));
+    assert_eq!(app.settings_selected_available_lang.as_deref(), Some("fr"));
 }

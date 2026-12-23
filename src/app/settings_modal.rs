@@ -7,6 +7,10 @@ use crate::config::{
     FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, HotkeyBinding, OCR_DELAY_SECS_MAX,
     OCR_DELAY_SECS_MIN,
 };
+use crate::languages::{
+    LanguageInfo, NONE_LANG_CODE, build_source_dropdown_groups, build_target_dropdown_groups,
+    language_display_name, matches_language_search,
+};
 use crate::ocr::{OcrModelCatalogEntry, is_newer_version, open_models_root_directory};
 use crate::quota::format_chars_with_commas;
 use crate::tray::HotkeyRegStatus;
@@ -34,16 +38,18 @@ impl TranslatorApp {
             .inner_margin(egui::Margin::symmetric(14, 12));
 
         let mut open = self.show_settings_modal;
-        egui::Window::new("設定 (外観 / 常駐・ホットキー・OCR / Azure API / F0 クォータ)")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(580.0)
-            .min_width(520.0)
-            .frame(window_frame)
-            .show(ctx, |ui| {
-                let _ = self.render_settings_modal_contents(ctx, ui);
-            });
+        egui::Window::new(
+            "設定 (外観 / 翻訳・言語 / 常駐・ホットキー・OCR / Azure API / F0 クォータ)",
+        )
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(580.0)
+        .min_width(520.0)
+        .frame(window_frame)
+        .show(ctx, |ui| {
+            let _ = self.render_settings_modal_contents(ctx, ui);
+        });
 
         if !open {
             self.confirm_quota_reset = false;
@@ -361,7 +367,733 @@ impl TranslatorApp {
 
                         ui.add_space(12.0);
 
-                        // Card 2: System Tray Residency, Global Hotkeys & OCR Settings
+                        // Card 2: Translation & Language Management
+                        let card_lang_rect = render_settings_section_card(
+                            ui,
+                            dark,
+                            primary_reading_fg,
+                            secondary_reading_fg,
+                            "翻訳・言語設定",
+                            None,
+                            |ui| {
+                                ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
+                                let ui_lang = self.config.ui_language.clone();
+
+                                egui::Grid::new("settings_translation_lang_grid")
+                                    .num_columns(2)
+                                    .spacing([SETTINGS_GRID_COL_GAP, SETTINGS_GRID_ROW_GAP])
+                                    .show(ui, |ui| {
+                                        render_settings_grid_label(
+                                            ui,
+                                            "母国語入力時の翻訳先",
+                                            secondary_reading_fg,
+                                        );
+                                        let fb_row = ui.horizontal(|ui| {
+                                            let (_, fb_priority_group, fb_remaining_group) =
+                                                build_target_dropdown_groups(
+                                                    &ui_lang,
+                                                    &self.config.priority_languages,
+                                                );
+                                            let mut next_fallback =
+                                                self.config.fallback_target_lang.clone();
+                                            let combo_resp = egui::ComboBox::from_id_salt(
+                                                "settings_fallback_target_lang",
+                                            )
+                                            .width(185.0)
+                                            .truncate()
+                                            .height(320.0)
+                                            .selected_text(language_display_name(
+                                                &next_fallback,
+                                                &ui_lang,
+                                            ))
+                                            .show_ui(ui, |ui| {
+                                                ui.set_min_width(230.0);
+                                                ui.selectable_value(
+                                                    &mut next_fallback,
+                                                    NONE_LANG_CODE.to_string(),
+                                                    language_display_name(NONE_LANG_CODE, &ui_lang),
+                                                );
+                                                if !fb_priority_group.is_empty() {
+                                                    ui.separator();
+                                                    for info in &fb_priority_group {
+                                                        ui.selectable_value(
+                                                            &mut next_fallback,
+                                                            info.code.to_string(),
+                                                            language_display_name(
+                                                                info.code, &ui_lang,
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                                if !fb_remaining_group.is_empty() {
+                                                    ui.separator();
+                                                    for info in &fb_remaining_group {
+                                                        ui.selectable_value(
+                                                            &mut next_fallback,
+                                                            info.code.to_string(),
+                                                            language_display_name(
+                                                                info.code, &ui_lang,
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                            })
+                                            .response;
+                                            #[cfg(test)]
+                                            {
+                                                metrics.fallback_combo_rect = combo_resp.rect;
+                                            }
+                                            if next_fallback != self.config.fallback_target_lang {
+                                                self.config.fallback_target_lang = next_fallback;
+                                                self.save_config();
+                                            }
+                                            combo_resp.on_hover_text(
+                                                "「自動 → アプリ設定言語」の基本状態で母国語を入力した際、自動的に折り返して翻訳する第2言語を設定します。",
+                                            );
+                                        });
+                                        metrics.col2_left_x[1] = fb_row.response.rect.min.x;
+                                        ui.end_row();
+                                    });
+
+                                ui.label(
+                                    RichText::new(
+                                        "※「翻訳元: 自動 → 翻訳先: アプリ設定言語」の基本状態で母国語が検出された時のみ適用されます。",
+                                    )
+                                    .small()
+                                    .color(ui.visuals().weak_text_color()),
+                                );
+
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("プルダウン上位表示言語")
+                                            .strong()
+                                            .color(primary_reading_fg),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "({}件)",
+                                            self.config.priority_languages.len()
+                                        ))
+                                        .small()
+                                        .color(ui.visuals().weak_text_color()),
+                                    );
+                                    ui.with_layout(
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            let can_restore =
+                                                !self.is_default_priority_languages();
+                                            let restore_tooltip =
+                                                "上位表示言語リストを初期設定の主要10言語に戻します。";
+                                            let restore_resp = ui
+                                                .add_enabled(
+                                                    can_restore,
+                                                    egui::Button::new("初期値に戻す")
+                                                        .min_size(egui::vec2(104.0, 26.0)),
+                                                )
+                                                .on_hover_text(restore_tooltip)
+                                                .on_disabled_hover_text(restore_tooltip);
+                                            #[cfg(test)]
+                                            {
+                                                metrics.restore_defaults_btn_rect =
+                                                    restore_resp.rect;
+                                            }
+                                            if restore_resp.clicked() {
+                                                let _ = self
+                                                    .settings_restore_default_priority_languages();
+                                            }
+                                        },
+                                    );
+                                });
+
+                                let (priority_group, remaining_group) =
+                                    build_source_dropdown_groups(
+                                        &self.config.priority_languages,
+                                        &ui_lang,
+                                    );
+                                let filtered_available: Vec<&'static LanguageInfo> =
+                                    remaining_group
+                                        .into_iter()
+                                        .filter(|info| {
+                                            matches_language_search(
+                                                info,
+                                                &self.settings_lang_search_query,
+                                            )
+                                        })
+                                        .collect();
+
+                                if let Some(sel_prio) =
+                                    self.settings_selected_priority_lang.as_deref()
+                                    && !priority_group
+                                        .iter()
+                                        .any(|info| info.code.eq_ignore_ascii_case(sel_prio))
+                                {
+                                    self.settings_selected_priority_lang = None;
+                                }
+                                if let Some(sel_avail) =
+                                    self.settings_selected_available_lang.as_deref()
+                                    && priority_group
+                                        .iter()
+                                        .any(|info| info.code.eq_ignore_ascii_case(sel_avail))
+                                {
+                                    self.settings_selected_available_lang = None;
+                                }
+
+                                let selected_priority_idx = self
+                                    .settings_selected_priority_lang
+                                    .as_deref()
+                                    .and_then(|sel| {
+                                        priority_group.iter().position(|info| {
+                                            info.code.eq_ignore_ascii_case(sel)
+                                        })
+                                    });
+                                let selected_available_code = self
+                                    .settings_selected_available_lang
+                                    .as_deref()
+                                    .and_then(|sel| {
+                                        filtered_available
+                                            .iter()
+                                            .find(|info| info.code.eq_ignore_ascii_case(sel))
+                                            .map(|info| info.code)
+                                    });
+
+                                let total_w = ui.available_width();
+                                let center_col_w = 86.0_f32;
+                                let col_gap = 8.0_f32;
+                                let pane_w = ((total_w - center_col_w - col_gap * 2.0) * 0.5)
+                                    .floor()
+                                    .max(150.0);
+                                let top_strip_h = 28.0_f32;
+                                let strip_gap_y = 6.0_f32;
+                                let list_h = 188.0_f32;
+                                let list_margin_xy = 6_i8;
+                                let list_frame_pad = (f32::from(list_margin_xy) + 1.0) * 2.0;
+                                let inner_scroll_w = (pane_w - list_frame_pad).max(80.0);
+                                let list_outer_h = list_h + list_frame_pad;
+                                let col_total_h = top_strip_h + strip_gap_y + list_outer_h;
+
+                                let list_box_fill = if dark {
+                                    Color32::from_rgb(20, 25, 34)
+                                } else {
+                                    Color32::from_rgb(248, 250, 252)
+                                };
+                                let list_box_stroke = Stroke::new(
+                                    1.0_f32,
+                                    if dark {
+                                        Color32::from_rgb(44, 52, 68)
+                                    } else {
+                                        Color32::from_rgb(215, 223, 234)
+                                    },
+                                );
+
+                                let mut pending_add_code: Option<String> = None;
+                                let mut pending_remove_code: Option<String> = None;
+                                let mut pending_move_up = false;
+                                let mut pending_move_down = false;
+
+                                ui.horizontal(|ui| {
+                                    ui.style_mut().spacing.item_spacing =
+                                        egui::vec2(col_gap, 0.0);
+
+                                    // Left Column: In-List (上位に表示する言語)
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(pane_w, col_total_h),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_min_width(pane_w);
+                                            ui.set_max_width(pane_w);
+                                            ui.style_mut().spacing.item_spacing.y = strip_gap_y;
+
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(pane_w, top_strip_h),
+                                                Layout::left_to_right(Align::Center),
+                                                |ui| {
+                                                    ui.set_min_size(egui::vec2(
+                                                        pane_w,
+                                                        top_strip_h,
+                                                    ));
+                                                    ui.set_max_size(egui::vec2(
+                                                        pane_w,
+                                                        top_strip_h,
+                                                    ));
+                                                    ui.label(
+                                                        RichText::new("上位に表示（上から順）")
+                                                            .size(12.0)
+                                                            .color(secondary_reading_fg),
+                                                    );
+                                                },
+                                            );
+
+                                            let prio_frame_resp = egui::Frame::new()
+                                                .fill(list_box_fill)
+                                                .stroke(list_box_stroke)
+                                                .corner_radius(egui::CornerRadius::same(6))
+                                                .inner_margin(egui::Margin::symmetric(
+                                                    list_margin_xy,
+                                                    list_margin_xy,
+                                                ))
+                                                .show(ui, |ui| {
+                                                    ui.set_min_width(inner_scroll_w);
+                                                    ui.set_max_width(inner_scroll_w);
+                                                    ScrollArea::vertical()
+                                                        .id_salt("settings_priority_langs_scroll")
+                                                        .max_height(list_h)
+                                                        .min_scrolled_height(list_h)
+                                                        .auto_shrink([false, false])
+                                                        .show(ui, |ui| {
+                                                            ui.style_mut().wrap_mode = Some(
+                                                                egui::TextWrapMode::Truncate,
+                                                            );
+                                                            ui.style_mut()
+                                                                .spacing
+                                                                .item_spacing
+                                                                .y = 2.0;
+                                                            ui.style_mut()
+                                                                .spacing
+                                                                .button_padding =
+                                                                egui::vec2(6.0, 3.0);
+                                                            ui.style_mut()
+                                                                .spacing
+                                                                .interact_size
+                                                                .y = 22.0;
+
+                                                            if priority_group.is_empty() {
+                                                                ui.allocate_ui_with_layout(
+                                                                    egui::vec2(
+                                                                        ui.available_width(),
+                                                                        (list_h - 8.0).max(40.0),
+                                                                    ),
+                                                                    Layout::centered_and_justified(
+                                                                        egui::Direction::TopDown,
+                                                                    ),
+                                                                    |ui| {
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                "（上位表示なし）",
+                                                                            )
+                                                                            .small()
+                                                                            .color(
+                                                                                ui.visuals()
+                                                                                    .weak_text_color(),
+                                                                            ),
+                                                                        );
+                                                                    },
+                                                                );
+                                                            } else {
+                                                                ui.with_layout(
+                                                                    Layout::top_down_justified(
+                                                                        Align::Min,
+                                                                    ),
+                                                                    |ui| {
+                                                                        for (idx, info) in
+                                                                            priority_group
+                                                                                .iter()
+                                                                                .enumerate()
+                                                                        {
+                                                                            let is_selected =
+                                                                                selected_priority_idx
+                                                                                    == Some(idx);
+                                                                            let disp_name =
+                                                                                language_display_name(
+                                                                                    info.code,
+                                                                                    &ui_lang,
+                                                                                );
+                                                                            let row_label =
+                                                                                format!(
+                                                                                    "{}. {}",
+                                                                                    idx + 1,
+                                                                                    disp_name
+                                                                                );
+                                                                            let resp = ui
+                                                                                .selectable_label(
+                                                                                    is_selected,
+                                                                                    row_label,
+                                                                                )
+                                                                                .on_hover_text(
+                                                                                    format!(
+                                                                                        "{} ({})",
+                                                                                        disp_name,
+                                                                                        info.code
+                                                                                    ),
+                                                                                );
+                                                                            if resp
+                                                                                .double_clicked()
+                                                                            {
+                                                                                pending_remove_code =
+                                                                                    Some(
+                                                                                        info.code
+                                                                                            .to_string(),
+                                                                                    );
+                                                                            } else if resp
+                                                                                .clicked()
+                                                                            {
+                                                                                self.settings_selected_priority_lang =
+                                                                                    Some(
+                                                                                        info.code
+                                                                                            .to_string(),
+                                                                                    );
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                );
+                                                            }
+                                                        });
+                                                });
+                                            #[cfg(test)]
+                                            {
+                                                metrics.priority_list_frame_rect =
+                                                    prio_frame_resp.response.rect;
+                                            }
+                                            let _ = prio_frame_resp;
+                                        },
+                                    );
+
+                                    // Center Column: Action Buttons
+                                    let center_col_resp = ui.allocate_ui_with_layout(
+                                        egui::vec2(center_col_w, col_total_h),
+                                        Layout::top_down(Align::Center),
+                                        |ui| {
+                                            ui.set_min_size(egui::vec2(
+                                                center_col_w,
+                                                col_total_h,
+                                            ));
+                                            ui.set_max_width(center_col_w);
+                                            ui.style_mut().spacing.button_padding =
+                                                egui::vec2(6.0, 4.0);
+                                            ui.style_mut().spacing.item_spacing.y = 0.0;
+
+                                            let btn_stack_h =
+                                                26.0 * 4.0 + 6.0 + 14.0 + 6.0;
+                                            let top_pad = top_strip_h
+                                                + strip_gap_y
+                                                + ((list_outer_h - btn_stack_h) * 0.5).max(0.0);
+                                            ui.add_space(top_pad);
+                                            ui.style_mut().spacing.item_spacing.y = 6.0;
+
+                                            let add_tooltip = "選択した対応言語を上位リストの末尾に追加します（ダブルクリックでも追加可能）";
+                                            let add_resp = ui
+                                                .add_enabled(
+                                                    selected_available_code.is_some(),
+                                                    egui::Button::new("← 追加").min_size(
+                                                        egui::vec2(center_col_w, 26.0),
+                                                    ),
+                                                )
+                                                .on_hover_text(add_tooltip)
+                                                .on_disabled_hover_text(add_tooltip);
+                                            #[cfg(test)]
+                                            {
+                                                metrics.add_lang_btn_rect = add_resp.rect;
+                                            }
+                                            if add_resp.clicked()
+                                                && let Some(code) = selected_available_code
+                                            {
+                                                pending_add_code = Some(code.to_string());
+                                            }
+
+                                            let remove_tooltip = "選択した言語を上位リストから外し、通常の名前順リストへ戻します（ダブルクリックでも除外可能）";
+                                            let remove_resp = ui
+                                                .add_enabled(
+                                                    selected_priority_idx.is_some(),
+                                                    egui::Button::new("除外 →").min_size(
+                                                        egui::vec2(center_col_w, 26.0),
+                                                    ),
+                                                )
+                                                .on_hover_text(remove_tooltip)
+                                                .on_disabled_hover_text(remove_tooltip);
+                                            #[cfg(test)]
+                                            {
+                                                metrics.remove_lang_btn_rect = remove_resp.rect;
+                                            }
+                                            if remove_resp.clicked()
+                                                && let Some(idx) = selected_priority_idx
+                                            {
+                                                pending_remove_code =
+                                                    Some(priority_group[idx].code.to_string());
+                                            }
+
+                                            ui.add_space(8.0);
+
+                                            let can_move_up = selected_priority_idx
+                                                .is_some_and(|idx| idx > 0);
+                                            let up_tooltip =
+                                                "選択した上位言語の表示順を1つ上へ移動します";
+                                            let up_resp = ui
+                                                .add_enabled(
+                                                    can_move_up,
+                                                    egui::Button::new("↑ 上へ").min_size(
+                                                        egui::vec2(center_col_w, 26.0),
+                                                    ),
+                                                )
+                                                .on_hover_text(up_tooltip)
+                                                .on_disabled_hover_text(up_tooltip);
+                                            #[cfg(test)]
+                                            {
+                                                metrics.move_up_btn_rect = up_resp.rect;
+                                            }
+                                            if up_resp.clicked() {
+                                                pending_move_up = true;
+                                            }
+
+                                            let can_move_down = selected_priority_idx
+                                                .is_some_and(|idx| {
+                                                    idx + 1 < priority_group.len()
+                                                });
+                                            let down_tooltip =
+                                                "選択した上位言語の表示順を1つ下へ移動します";
+                                            let down_resp = ui
+                                                .add_enabled(
+                                                    can_move_down,
+                                                    egui::Button::new("↓ 下へ").min_size(
+                                                        egui::vec2(center_col_w, 26.0),
+                                                    ),
+                                                )
+                                                .on_hover_text(down_tooltip)
+                                                .on_disabled_hover_text(down_tooltip);
+                                            #[cfg(test)]
+                                            {
+                                                metrics.move_down_btn_rect = down_resp.rect;
+                                            }
+                                            if down_resp.clicked() {
+                                                pending_move_down = true;
+                                            }
+                                        },
+                                    );
+                                    #[cfg(test)]
+                                    {
+                                        metrics.center_actions_col_rect =
+                                            center_col_resp.response.rect;
+                                    }
+                                    let _ = center_col_resp;
+
+                                    // Right Column: Out-List (その他の対応言語 + Search Filter)
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(pane_w, col_total_h),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_min_width(pane_w);
+                                            ui.set_max_width(pane_w);
+                                            ui.style_mut().spacing.item_spacing.y = strip_gap_y;
+
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(pane_w, top_strip_h),
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.set_min_size(egui::vec2(
+                                                        pane_w,
+                                                        top_strip_h,
+                                                    ));
+                                                    ui.set_max_size(egui::vec2(
+                                                        pane_w,
+                                                        top_strip_h,
+                                                    ));
+                                                    let clear_btn_size = 24.0_f32;
+                                                    let search_gap = 4.0_f32;
+                                                    ui.style_mut().spacing.item_spacing.x =
+                                                        search_gap;
+
+                                                    let has_query = !self
+                                                        .settings_lang_search_query
+                                                        .is_empty();
+                                                    let clear_resp = ui
+                                                        .scope(|ui| {
+                                                            ui.style_mut()
+                                                                .spacing
+                                                                .button_padding =
+                                                                egui::vec2(4.0, 2.0);
+                                                            ui.style_mut()
+                                                                .spacing
+                                                                .interact_size = egui::vec2(
+                                                                clear_btn_size,
+                                                                clear_btn_size,
+                                                            );
+                                                            ui.add_enabled(
+                                                                has_query,
+                                                                egui::Button::new("×").min_size(
+                                                                    egui::vec2(
+                                                                        clear_btn_size,
+                                                                        clear_btn_size,
+                                                                    ),
+                                                                ),
+                                                            )
+                                                        })
+                                                        .inner
+                                                        .on_hover_text("検索キーワードをクリア")
+                                                        .on_disabled_hover_text(
+                                                            "検索キーワードをクリア",
+                                                        );
+                                                    #[cfg(test)]
+                                                    {
+                                                        metrics.lang_search_clear_btn_rect =
+                                                            clear_resp.rect;
+                                                    }
+                                                    if clear_resp.clicked() {
+                                                        self.settings_lang_search_query.clear();
+                                                    }
+
+                                                    let remaining_w =
+                                                        ui.available_width().max(40.0);
+                                                    let search_margin =
+                                                        egui::Margin::symmetric(6, 4);
+                                                    let search_inner_w =
+                                                        (remaining_w - 12.0).max(28.0);
+                                                    let search_resp = ui.add(
+                                                        egui::TextEdit::singleline(
+                                                            &mut self.settings_lang_search_query,
+                                                        )
+                                                        .id_salt("settings_lang_search_input")
+                                                        .margin(search_margin)
+                                                        .hint_text("言語名・よみ・コード検索")
+                                                        .desired_width(search_inner_w),
+                                                    );
+                                                    #[cfg(test)]
+                                                    {
+                                                        metrics.lang_search_input_rect =
+                                                            search_resp.rect.expand2(
+                                                                egui::vec2(6.0, 4.0),
+                                                            );
+                                                    }
+                                                    let _ = search_resp;
+                                                },
+                                            );
+
+                                            let avail_frame_resp = egui::Frame::new()
+                                                .fill(list_box_fill)
+                                                .stroke(list_box_stroke)
+                                                .corner_radius(egui::CornerRadius::same(6))
+                                                .inner_margin(egui::Margin::symmetric(
+                                                    list_margin_xy,
+                                                    list_margin_xy,
+                                                ))
+                                                .show(ui, |ui| {
+                                                    ui.set_min_width(inner_scroll_w);
+                                                    ui.set_max_width(inner_scroll_w);
+                                                    ScrollArea::vertical()
+                                                        .id_salt("settings_available_langs_scroll")
+                                                        .max_height(list_h)
+                                                        .min_scrolled_height(list_h)
+                                                        .auto_shrink([false, false])
+                                                        .show(ui, |ui| {
+                                                            ui.style_mut().wrap_mode = Some(
+                                                                egui::TextWrapMode::Truncate,
+                                                            );
+                                                            ui.style_mut()
+                                                                .spacing
+                                                                .item_spacing
+                                                                .y = 2.0;
+                                                            ui.style_mut()
+                                                                .spacing
+                                                                .button_padding =
+                                                                egui::vec2(6.0, 3.0);
+                                                            ui.style_mut()
+                                                                .spacing
+                                                                .interact_size
+                                                                .y = 22.0;
+
+                                                            if filtered_available.is_empty() {
+                                                                ui.allocate_ui_with_layout(
+                                                                    egui::vec2(
+                                                                        ui.available_width(),
+                                                                        (list_h - 8.0).max(40.0),
+                                                                    ),
+                                                                    Layout::centered_and_justified(
+                                                                        egui::Direction::TopDown,
+                                                                    ),
+                                                                    |ui| {
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                "（該当する言語がありません）",
+                                                                            )
+                                                                            .small()
+                                                                            .color(
+                                                                                ui.visuals()
+                                                                                    .weak_text_color(),
+                                                                            ),
+                                                                        );
+                                                                    },
+                                                                );
+                                                            } else {
+                                                                ui.with_layout(
+                                                                    Layout::top_down_justified(
+                                                                        Align::Min,
+                                                                    ),
+                                                                    |ui| {
+                                                                        for info in
+                                                                            &filtered_available
+                                                                        {
+                                                                            let is_selected =
+                                                                                selected_available_code
+                                                                                    == Some(
+                                                                                        info.code,
+                                                                                    );
+                                                                            let disp_name =
+                                                                                language_display_name(
+                                                                                    info.code,
+                                                                                    &ui_lang,
+                                                                                );
+                                                                            let resp = ui
+                                                                                .selectable_label(
+                                                                                    is_selected,
+                                                                                    disp_name,
+                                                                                )
+                                                                                .on_hover_text(
+                                                                                    format!(
+                                                                                        "{} ({})",
+                                                                                        disp_name,
+                                                                                        info.code
+                                                                                    ),
+                                                                                );
+                                                                            if resp
+                                                                                .double_clicked()
+                                                                            {
+                                                                                pending_add_code =
+                                                                                    Some(
+                                                                                        info.code
+                                                                                            .to_string(),
+                                                                                    );
+                                                                            } else if resp
+                                                                                .clicked()
+                                                                            {
+                                                                                self.settings_selected_available_lang =
+                                                                                    Some(
+                                                                                        info.code
+                                                                                            .to_string(),
+                                                                                    );
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                );
+                                                            }
+                                                        });
+                                                });
+                                            #[cfg(test)]
+                                            {
+                                                metrics.available_list_frame_rect =
+                                                    avail_frame_resp.response.rect;
+                                            }
+                                            let _ = avail_frame_resp;
+                                        },
+                                    );
+                                });
+
+                                if let Some(code) = pending_add_code {
+                                    let _ = self.settings_add_priority_language(&code);
+                                } else if let Some(code) = pending_remove_code {
+                                    let _ = self.settings_remove_priority_language(&code);
+                                } else if pending_move_up {
+                                    let _ = self.settings_move_priority_language_up();
+                                } else if pending_move_down {
+                                    let _ = self.settings_move_priority_language_down();
+                                }
+                            },
+                        );
+                        metrics.card_rects.push(card_lang_rect);
+
+                        ui.add_space(12.0);
+
+                        // Card 3: System Tray Residency, Global Hotkeys & OCR Settings
                         let card_tray_rect = render_settings_section_card(
                             ui,
                             dark,
@@ -396,7 +1128,7 @@ impl TranslatorApp {
                                                 self.save_config();
                                             }
                                         });
-                                        metrics.col2_left_x[1] = tray_row1.response.rect.min.x;
+                                        metrics.col2_left_x[2] = tray_row1.response.rect.min.x;
                                         ui.end_row();
 
                                         render_settings_grid_label(
@@ -852,7 +1584,7 @@ impl TranslatorApp {
 
                         ui.add_space(12.0);
 
-                        // Card 3: Azure API Credentials
+                        // Card 4: Azure API Credentials
                         let card2_rect = render_settings_section_card(
                             ui,
                             dark,
@@ -886,7 +1618,7 @@ impl TranslatorApp {
                                         );
                                         let ep_outer_rect =
                                             ep_resp.rect.expand2(egui::vec2(8.0, 6.0));
-                                        metrics.col2_left_x[2] = ep_outer_rect.min.x;
+                                        metrics.col2_left_x[3] = ep_outer_rect.min.x;
                                         metrics.endpoint_rect = ep_outer_rect;
                                         if ep_resp.lost_focus() {
                                             self.config.azure_endpoint =
@@ -1264,7 +1996,7 @@ impl TranslatorApp {
                                                 }
                                             }
                                         });
-                                        metrics.col2_left_x[3] = override_row.response.rect.min.x;
+                                        metrics.col2_left_x[4] = override_row.response.rect.min.x;
                                         ui.end_row();
                                     });
                             },
@@ -1281,22 +2013,66 @@ impl TranslatorApp {
 #[derive(Debug, Clone)]
 pub(super) struct SettingsModalLayoutMetrics {
     pub(super) card_rects: Vec<Rect>,
-    pub(super) col2_left_x: [f32; 4],
+    pub(super) col2_left_x: [f32; 5],
     pub(super) endpoint_rect: Rect,
     pub(super) region_rect: Rect,
     pub(super) api_toggle_btn_rect: Rect,
     pub(super) font_slider_rect: Rect,
+    #[cfg(test)]
+    pub(super) fallback_combo_rect: Rect,
+    #[cfg(test)]
+    pub(super) restore_defaults_btn_rect: Rect,
+    #[cfg(test)]
+    pub(super) priority_list_frame_rect: Rect,
+    #[cfg(test)]
+    pub(super) center_actions_col_rect: Rect,
+    #[cfg(test)]
+    pub(super) available_list_frame_rect: Rect,
+    #[cfg(test)]
+    pub(super) lang_search_input_rect: Rect,
+    #[cfg(test)]
+    pub(super) lang_search_clear_btn_rect: Rect,
+    #[cfg(test)]
+    pub(super) add_lang_btn_rect: Rect,
+    #[cfg(test)]
+    pub(super) remove_lang_btn_rect: Rect,
+    #[cfg(test)]
+    pub(super) move_up_btn_rect: Rect,
+    #[cfg(test)]
+    pub(super) move_down_btn_rect: Rect,
 }
 
 impl Default for SettingsModalLayoutMetrics {
     fn default() -> Self {
         Self {
             card_rects: Vec::new(),
-            col2_left_x: [0.0; 4],
+            col2_left_x: [0.0; 5],
             endpoint_rect: Rect::NOTHING,
             region_rect: Rect::NOTHING,
             api_toggle_btn_rect: Rect::NOTHING,
             font_slider_rect: Rect::NOTHING,
+            #[cfg(test)]
+            fallback_combo_rect: Rect::NOTHING,
+            #[cfg(test)]
+            restore_defaults_btn_rect: Rect::NOTHING,
+            #[cfg(test)]
+            priority_list_frame_rect: Rect::NOTHING,
+            #[cfg(test)]
+            center_actions_col_rect: Rect::NOTHING,
+            #[cfg(test)]
+            available_list_frame_rect: Rect::NOTHING,
+            #[cfg(test)]
+            lang_search_input_rect: Rect::NOTHING,
+            #[cfg(test)]
+            lang_search_clear_btn_rect: Rect::NOTHING,
+            #[cfg(test)]
+            add_lang_btn_rect: Rect::NOTHING,
+            #[cfg(test)]
+            remove_lang_btn_rect: Rect::NOTHING,
+            #[cfg(test)]
+            move_up_btn_rect: Rect::NOTHING,
+            #[cfg(test)]
+            move_down_btn_rect: Rect::NOTHING,
         }
     }
 }

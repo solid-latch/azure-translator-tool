@@ -1118,6 +1118,41 @@ pub fn build_target_dropdown_groups(
     (top_ui_lang, priority_group, remaining_group)
 }
 
+fn katakana_to_hiragana_lower(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if ('\u{30A1}'..='\u{30F6}').contains(&c) {
+            if let Some(h) = char::from_u32(c as u32 - 0x60) {
+                out.push(h);
+            } else {
+                out.push(c);
+            }
+        } else if c.is_ascii_uppercase() {
+            out.push(c.to_ascii_lowercase());
+        } else {
+            for lc in c.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    out
+}
+
+pub fn matches_language_search(info: &LanguageInfo, raw_query: &str) -> bool {
+    let q = raw_query.trim();
+    if q.is_empty() {
+        return true;
+    }
+    let q_norm = katakana_to_hiragana_lower(q);
+    let q_lower = q.to_lowercase();
+
+    info.code.to_ascii_lowercase().contains(&q_lower)
+        || info.name_en.to_ascii_lowercase().contains(&q_lower)
+        || info.name_ja.to_lowercase().contains(&q_lower)
+        || katakana_to_hiragana_lower(info.name_ja).contains(&q_norm)
+        || info.sort_key_ja.contains(&q_norm)
+}
+
 pub fn is_japanese_kana_char(c: char) -> bool {
     ('\u{3040}'..='\u{309F}').contains(&c)
         || ('\u{30A0}'..='\u{30FF}').contains(&c)
@@ -1389,5 +1424,55 @@ mod tests {
         assert!(script_may_match_language("Καλημέρα", "el"));
         assert!(script_may_match_language("नमस्ते", "hi"));
         assert!(script_may_match_language("สวัสดี", "th"));
+    }
+
+    #[test]
+    fn matches_language_search_supports_code_english_japanese_and_kana_readings() {
+        let en = find_language("en").expect("en exists");
+        let sv = find_language("sv").expect("sv exists");
+        let ko = find_language("ko").expect("ko exists");
+        let zh_hant = find_language("zh-Hant").expect("zh-Hant exists");
+
+        // Empty and whitespace queries match all supported languages
+        for blank in ["", "   ", "\t\n "] {
+            assert!(
+                SUPPORTED_LANGUAGES
+                    .iter()
+                    .all(|info| matches_language_search(info, blank)),
+                "Blank query {blank:?} must match every language"
+            );
+        }
+
+        // BCP-47 code matching (case-insensitive, trimmed)
+        assert!(matches_language_search(sv, "sv"));
+        assert!(matches_language_search(sv, "  SV "));
+        assert!(matches_language_search(zh_hant, "ZH-HANT"));
+        assert!(!matches_language_search(en, "zh-hant"));
+
+        // English name matching (case-insensitive)
+        assert!(matches_language_search(sv, "swed"));
+        assert!(matches_language_search(sv, "SWEDISH"));
+        assert!(matches_language_search(zh_hant, "traditional"));
+
+        // Japanese Kanji / Katakana name matching
+        assert!(matches_language_search(en, "英語"));
+        assert!(matches_language_search(sv, "スウェ"));
+        assert!(matches_language_search(zh_hant, "繁体字"));
+
+        // Hiragana reading & Katakana-to-Hiragana normalized reading matching
+        assert!(matches_language_search(en, "えいご"));
+        assert!(matches_language_search(en, "エイゴ"));
+        assert!(matches_language_search(sv, "すうぇーでん"));
+        assert!(matches_language_search(sv, "すうぇ"));
+        assert!(matches_language_search(ko, "かんこく"));
+        assert!(matches_language_search(ko, "カンコク"));
+        assert!(matches_language_search(zh_hant, "はんたいじ"));
+
+        // Non-matching query
+        assert!(
+            SUPPORTED_LANGUAGES
+                .iter()
+                .all(|info| !matches_language_search(info, "zzzz_nonexistent_lang"))
+        );
     }
 }

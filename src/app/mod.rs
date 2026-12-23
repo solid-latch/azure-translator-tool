@@ -1,0 +1,903 @@
+mod worker;
+mod lifecycle;
+mod toolbar;
+mod input_pane;
+mod result_pane;
+mod history_ui;
+mod settings_modal;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{
+    self, Align, Color32, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Id, Key,
+    Layout, Pos2, Rect, RichText, Sense, Stroke, TextFormat, TextStyle, Ui, UiBuilder, Vec2,
+    Visuals,
+};
+
+use crate::alignment::SentenceCard;
+use crate::azure::{DictionaryExample, DictionaryLookupItem};
+use crate::capture::{CaptureController, CaptureOutcomeEvent};
+use crate::config::{
+    AppConfig, ConfigStore, FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, SPLIT_RATIO_MAX,
+    SPLIT_RATIO_MIN, SplitOrientation,
+};
+use crate::credentials::CredentialStore;
+use crate::history::{DeletedHistoryEntry, HistoryEntryId, HistoryLog};
+use crate::ocr::{
+    InstalledOcrModel, ModelsManifest, OcrWorkerCommand, OcrWorkerEvent,
+    list_ready_installed_models, load_effective_manifest, resolve_models_dir, spawn_ocr_worker,
+};
+use crate::quota::{QuotaStore, QuotaUsage, format_chars_with_commas};
+use crate::routing::{LanguageDirection, QueryMode};
+use crate::tray::{HotkeyRegStatus, TrayHandle};
+
+use worker::{WorkerCommand, WorkerEvent, spawn_azure_worker};
+
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+#[cfg(test)]
+use crate::alignment::build_sentence_cards;
+#[cfg(test)]
+use crate::config::HotkeyBinding;
+#[cfg(test)]
+use crate::history::{
+    DictionarySummaryGroup, HistoryEntryKind, extract_entry_redo_input_text,
+    format_entry_primary_text,
+};
+#[cfg(test)]
+use crate::ocr::OcrModelCatalogEntry;
+#[cfg(test)]
+use history_ui::{DraggedHistoryRow, render_dictionary_summary_card};
+#[cfg(test)]
+use input_pane::{
+    SubmitTrigger, TestInputPaneMetrics, evaluate_ime_safe_submit,
+    filter_input_ime_and_enter_events,
+};
+#[cfg(test)]
+use result_pane::{
+    TestResultPaneMetrics, render_dictionary_examples_list, render_ocr_only_card,
+    render_sentence_card,
+};
+#[cfg(test)]
+use settings_modal::SettingsModalLayoutMetrics;
+
+const SPLITTER_THICKNESS: f32 = 10.0;
+const INPUT_TEXT_EDIT_ID: &str = "primary_source_input_text_edit";
+const COPY_FEEDBACK_DURATION: Duration = Duration::from_millis(1200);
+const SETTINGS_LABEL_COL_WIDTH: f32 = 144.0;
+const SETTINGS_GRID_COL_GAP: f32 = 12.0;
+const SETTINGS_GRID_ROW_GAP: f32 = 10.0;
+const SETTINGS_API_TOGGLE_BTN_WIDTH: f32 = 54.0;
+const INPUT_HEADER_OCR_COMBO_WIDTH: f32 = 88.0;
+
+const CJK_FALLBACK_FONT_GROUPS: &[(&str, &[&str])] = &[
+    ("fallback_zh_cn", &["msyh.ttc", "simsun.ttc"]),
+    ("fallback_zh_tw", &["msjh.ttc", "mingliu.ttc"]),
+    ("fallback_ko_kr", &["malgun.ttf"]),
+];
+
+pub fn reading_palette(dark_mode: bool) -> (Color32, Color32, Color32) {
+    if dark_mode {
+        (
+            Color32::from_rgb(243, 246, 252),
+            Color32::from_rgb(243, 246, 252),
+            Color32::from_rgb(186, 198, 216),
+        )
+    } else {
+        (
+            Color32::from_rgb(15, 23, 42),
+            Color32::from_rgb(15, 23, 42),
+            Color32::from_rgb(71, 85, 105),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyTargetId {
+    AllTranslations,
+    SentenceCard(usize),
+    OcrOnlyCard,
+    DictionaryCandidate(usize),
+    HistoryEntry(HistoryEntryId),
+    HistorySentenceCard(HistoryEntryId, usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeySlot {
+    ToggleWindow,
+    OcrCapture,
+}
+
+struct DictionaryViewState {
+    raw_input: String,
+    from_lang: String,
+    to_lang: String,
+    lookup: DictionaryLookupItem,
+    expanded_targets: HashSet<String>,
+    examples_cache: HashMap<String, Vec<DictionaryExample>>,
+    loading_examples_for: HashSet<String>,
+}
+
+enum ResultView {
+    Empty,
+    Translation {
+        source_lang_badge: String,
+        target_lang: String,
+        cards: Vec<SentenceCard>,
+        fallback_from_dictionary: bool,
+    },
+    OcrOnly {
+        extracted_text: String,
+        source_label: String,
+    },
+    Dictionary(Box<DictionaryViewState>),
+}
+
+enum DeferredUiAction {
+    RetranslateSentence(String),
+    LookupWordInDictionary(String),
+    SetInputText(String),
+    ToggleExample {
+        normalized_source: String,
+        normalized_target: String,
+        from_lang: String,
+        to_lang: String,
+    },
+}
+
+struct ActiveOcrDownloadState {
+    model_id: String,
+    display_name: String,
+    file_index: usize,
+    file_count: usize,
+    filename: String,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+impl ActiveOcrDownloadState {
+    fn progress_bar_and_label(&self) -> (f32, String) {
+        let dl_mb = self.downloaded_bytes as f64 / (1024.0 * 1024.0);
+        let idx = self.file_index.max(1);
+        let count = self.file_count.max(1);
+        if let Some(total) = self.total_bytes.filter(|&t| t > 0) {
+            let tot_mb = total as f64 / (1024.0 * 1024.0);
+            let frac = (self.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0);
+            let pct = (frac * 100.0).round() as u32;
+            (
+                frac,
+                format!("{idx}/{count}: {dl_mb:.1} / {tot_mb:.1} MB ({pct}%)"),
+            )
+        } else if self.filename.is_empty() {
+            (0.0, "ダウンロードを準備中...".to_string())
+        } else {
+            (0.0, format!("{idx}/{count}: {dl_mb:.1} MB"))
+        }
+    }
+}
+
+pub struct TranslatorApp {
+    config: AppConfig,
+    config_store: Option<ConfigStore>,
+    quota_store: Option<QuotaStore>,
+    fallback_quota: QuotaUsage,
+    cred_store: Arc<dyn CredentialStore>,
+
+    loaded_system_fonts: HashMap<String, Arc<FontData>>,
+    loaded_cjk_fallback_fonts: Vec<(String, Arc<FontData>)>,
+    applied_font_key: Option<(String, bool)>,
+    applied_theme_key: Option<(bool, i32)>,
+
+    direction: LanguageDirection,
+    query_mode: QueryMode,
+    input_text: String,
+    ime_preedit_active: bool,
+    suppress_ime_enter_until_release: bool,
+
+    result_view: ResultView,
+    history_log: HistoryLog,
+    hide_source_text: bool,
+    list_edit_mode: bool,
+    pending_replace_entry_id: Option<HistoryEntryId>,
+    in_flight_replace_entry_id: Option<HistoryEntryId>,
+    last_deleted_entry: Option<DeletedHistoryEntry>,
+    drag_ghost_anchor: Option<(HistoryEntryId, Vec2, f32)>,
+    scroll_history_to_bottom: bool,
+    latched_context_words: HashMap<(Option<HistoryEntryId>, usize), String>,
+    copy_feedback: Option<(CopyTargetId, Instant)>,
+
+    worker_tx: Sender<WorkerCommand>,
+    worker_rx: Receiver<WorkerEvent>,
+    next_request_id: u64,
+    active_query_id: Option<u64>,
+    active_conn_test_id: Option<u64>,
+
+    show_settings_modal: bool,
+    endpoint_draft: String,
+    region_draft: String,
+    api_key_draft: String,
+    show_api_key: bool,
+    has_saved_api_key: bool,
+    manual_quota_draft: String,
+    confirm_quota_reset: bool,
+
+    status_message: String,
+    status_is_error: bool,
+    pending_programmatic_resize_frames: u8,
+
+    tray_handle: Option<TrayHandle>,
+    window_hidden: Arc<AtomicBool>,
+    exit_requested: bool,
+    recording_hotkey: Option<HotkeySlot>,
+    hotkey_record_hint: Option<(HotkeySlot, String)>,
+    toggle_hotkey_status: HotkeyRegStatus,
+    ocr_hotkey_status: HotkeyRegStatus,
+
+    capture_ctrl: Option<Arc<CaptureController>>,
+    capture_rx: Receiver<CaptureOutcomeEvent>,
+    ocr_tx: Sender<OcrWorkerCommand>,
+    ocr_evt_tx: Sender<OcrWorkerEvent>,
+    ocr_rx: Receiver<OcrWorkerEvent>,
+    ocr_in_flight: bool,
+    ocr_models_dir: PathBuf,
+    ocr_manifest: ModelsManifest,
+    installed_ocr_models: Vec<InstalledOcrModel>,
+    active_ocr_model_id_shared: Arc<Mutex<String>>,
+    ocr_manifest_url_draft: String,
+    ocr_manifest_fetch_in_flight: bool,
+    active_ocr_download: Option<ActiveOcrDownloadState>,
+    ctrl_v_down_latched: bool,
+}
+
+impl TranslatorApp {
+    pub fn new(
+        ctx: &egui::Context,
+        config: AppConfig,
+        config_store: Option<ConfigStore>,
+        quota_store: Option<QuotaStore>,
+        cred_store: Arc<dyn CredentialStore>,
+        startup_warning: Option<String>,
+        tray_handle: Option<TrayHandle>,
+    ) -> Self {
+        let loaded_system_fonts = load_windows_candidate_fonts();
+        let loaded_cjk_fallback_fonts = load_windows_cjk_fallback_fonts();
+        let window_hidden = Arc::new(AtomicBool::new(false));
+        let (worker_tx, worker_rx) = spawn_azure_worker(Arc::clone(&window_hidden));
+        let (ocr_tx, ocr_evt_tx, ocr_rx) = spawn_ocr_worker(Arc::clone(&window_hidden));
+
+        let sanitized_config = config.sanitized();
+        let app_dir_override = config_store.as_ref().map(|s| s.dir().to_path_buf());
+        let ocr_models_dir = resolve_models_dir(app_dir_override.as_deref())
+            .unwrap_or_else(|_| PathBuf::from("models"));
+        let ocr_manifest = load_effective_manifest(&ocr_models_dir);
+        let installed_ocr_models = list_ready_installed_models(&ocr_models_dir, &ocr_manifest);
+        let active_ocr_model_id_shared =
+            Arc::new(Mutex::new(sanitized_config.active_ocr_model_id.clone()));
+
+        let (capture_tx, capture_rx) = mpsc::channel();
+        let capture_ctrl = tray_handle.as_ref().map(|tray| {
+            let ctrl = CaptureController::new(
+                tray.main_hwnd_raw(),
+                tray.helper_hwnd_arc(),
+                Arc::clone(&window_hidden),
+                tray.exit_requested_arc(),
+                app_dir_override.clone(),
+                Arc::clone(&active_ocr_model_id_shared),
+                ctx.clone(),
+                capture_tx,
+            );
+            tray.attach_capture_controller(Arc::clone(&ctrl));
+            ctrl
+        });
+
+        let has_saved_api_key = cred_store.get_api_key().ok().flatten().is_some();
+
+        let initial_direction = sanitized_config.language_direction;
+        let endpoint_draft = sanitized_config.azure_endpoint.clone();
+        let region_draft = sanitized_config.azure_region.clone();
+        let ocr_manifest_url_draft = sanitized_config.ocr_manifest_url.clone();
+        let initial_used = quota_store
+            .as_ref()
+            .map(|q| q.usage().used_chars)
+            .unwrap_or(0);
+
+        let (status_message, status_is_error) = if let Some(warn) = startup_warning {
+            (warn, true)
+        } else if sanitized_config.ocr_only_mode {
+            (
+                "OCRのみモード（ローカル抽出・API消費なし）".to_string(),
+                false,
+            )
+        } else if has_saved_api_key {
+            (
+                "準備完了（Azure Translator v3.0 / Windows資格情報マネージャー連携済み）"
+                    .to_string(),
+                false,
+            )
+        } else {
+            (
+                "APIキー未設定（設定から登録、または「OCRのみ」で利用可能）".to_string(),
+                false,
+            )
+        };
+
+        let mut app = Self {
+            config: sanitized_config,
+            config_store,
+            quota_store,
+            fallback_quota: QuotaUsage::default(),
+            cred_store,
+            loaded_system_fonts,
+            loaded_cjk_fallback_fonts,
+            applied_font_key: None,
+            applied_theme_key: None,
+            direction: initial_direction,
+            query_mode: QueryMode::Auto,
+            input_text: String::new(),
+            ime_preedit_active: false,
+            suppress_ime_enter_until_release: false,
+            result_view: ResultView::Empty,
+            history_log: HistoryLog::new(),
+            hide_source_text: false,
+            list_edit_mode: false,
+            pending_replace_entry_id: None,
+            in_flight_replace_entry_id: None,
+            last_deleted_entry: None,
+            drag_ghost_anchor: None,
+            scroll_history_to_bottom: false,
+            latched_context_words: HashMap::new(),
+            copy_feedback: None,
+            worker_tx,
+            worker_rx,
+            next_request_id: 1,
+            active_query_id: None,
+            active_conn_test_id: None,
+            show_settings_modal: false,
+            endpoint_draft,
+            region_draft,
+            api_key_draft: String::new(),
+            show_api_key: false,
+            has_saved_api_key,
+            manual_quota_draft: initial_used.to_string(),
+            confirm_quota_reset: false,
+            status_message,
+            status_is_error,
+            pending_programmatic_resize_frames: 0,
+            tray_handle,
+            window_hidden,
+            exit_requested: false,
+            recording_hotkey: None,
+            hotkey_record_hint: None,
+            toggle_hotkey_status: HotkeyRegStatus::Disabled,
+            ocr_hotkey_status: HotkeyRegStatus::Disabled,
+            capture_ctrl,
+            capture_rx,
+            ocr_tx,
+            ocr_evt_tx,
+            ocr_rx,
+            ocr_in_flight: false,
+            ocr_models_dir,
+            ocr_manifest,
+            installed_ocr_models,
+            active_ocr_model_id_shared,
+            ocr_manifest_url_draft,
+            ocr_manifest_fetch_in_flight: false,
+            active_ocr_download: None,
+            ctrl_v_down_latched: false,
+        };
+
+        app.refresh_ocr_model_status();
+        app.refresh_fallback_hotkey_statuses();
+        app.sync_tray_state();
+        app.sync_fonts_and_visuals(ctx);
+        app
+    }
+
+    fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.status_message = msg.into();
+        self.status_is_error = is_error;
+    }
+
+    fn save_config(&mut self) {
+        self.config.sanitize();
+        self.refresh_fallback_hotkey_statuses();
+        self.sync_tray_state();
+        if let Some(store) = &self.config_store
+            && let Err(err) = store.save(&self.config)
+        {
+            self.set_status(err, true);
+        }
+    }
+
+    fn sync_fonts_and_visuals(&mut self, ctx: &egui::Context) {
+        let desired_font_key = (
+            self.config.font_family.clone(),
+            self.config.unify_latin_font,
+        );
+        if self.applied_font_key.as_ref() != Some(&desired_font_key) {
+            let mut defs = FontDefinitions::default();
+            if let Some(font_data) = self
+                .loaded_system_fonts
+                .get(&self.config.font_family)
+                .or_else(|| self.loaded_system_fonts.values().next())
+            {
+                let font_key_name = "selected_jp_font".to_string();
+                defs.font_data
+                    .insert(font_key_name.clone(), Arc::clone(font_data));
+
+                if let Some(prop_list) = defs.families.get_mut(&FontFamily::Proportional) {
+                    if self.config.unify_latin_font {
+                        prop_list.insert(0, font_key_name.clone());
+                    } else {
+                        let insert_pos = usize::from(!prop_list.is_empty());
+                        prop_list.insert(insert_pos, font_key_name.clone());
+                    }
+                }
+                if let Some(mono_list) = defs.families.get_mut(&FontFamily::Monospace) {
+                    mono_list.push(font_key_name);
+                }
+            }
+
+            // Append optional Windows CJK fallback fonts (Simplified Chinese, Traditional Chinese, Korean)
+            // strictly AFTER `"selected_jp_font"` so primary UI typography metrics never shift.
+            for (fallback_key, fallback_data) in &self.loaded_cjk_fallback_fonts {
+                defs.font_data
+                    .insert(fallback_key.clone(), Arc::clone(fallback_data));
+                if let Some(prop_list) = defs.families.get_mut(&FontFamily::Proportional) {
+                    prop_list.push(fallback_key.clone());
+                }
+                if let Some(mono_list) = defs.families.get_mut(&FontFamily::Monospace) {
+                    mono_list.push(fallback_key.clone());
+                }
+            }
+
+            ctx.set_fonts(defs);
+            self.applied_font_key = Some(desired_font_key);
+        }
+
+        let size_tenths = (self.config.font_size * 10.0).round() as i32;
+        let desired_theme_key = (self.config.dark_mode, size_tenths);
+        if self.applied_theme_key != Some(desired_theme_key) {
+            let mut visuals = if self.config.dark_mode {
+                let mut v = Visuals::dark();
+                v.extreme_bg_color = Color32::from_rgb(13, 17, 23);
+                v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(226, 232, 240);
+                v.widgets.inactive.fg_stroke.color = Color32::from_rgb(232, 238, 246);
+                v.widgets.hovered.fg_stroke.color = Color32::from_rgb(248, 250, 252);
+                v.widgets.active.fg_stroke.color = Color32::WHITE;
+                v.selection.bg_fill = Color32::from_rgb(37, 99, 235);
+                v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+                v
+            } else {
+                let mut v = Visuals::light();
+                v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(30, 41, 59);
+                v.widgets.inactive.fg_stroke.color = Color32::from_rgb(15, 23, 42);
+                v.selection.bg_fill = Color32::from_rgb(191, 219, 254);
+                v.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(15, 23, 42));
+                v
+            };
+            visuals.interact_cursor = Some(CursorIcon::PointingHand);
+            ctx.set_visuals(visuals);
+
+            let base = self.config.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
+            ctx.all_styles_mut(|style| {
+                style
+                    .text_styles
+                    .insert(TextStyle::Body, FontId::proportional(base));
+                style.text_styles.insert(
+                    TextStyle::Button,
+                    FontId::proportional((base - 0.5).max(11.5)),
+                );
+                style.text_styles.insert(
+                    TextStyle::Monospace,
+                    FontId::monospace((base - 1.0).max(11.0)),
+                );
+                style
+                    .text_styles
+                    .insert(TextStyle::Heading, FontId::proportional(base + 3.0));
+                style.text_styles.insert(
+                    TextStyle::Small,
+                    FontId::proportional((base - 2.5).max(10.5)),
+                );
+            });
+
+            self.applied_theme_key = Some(desired_theme_key);
+        }
+    }
+
+    fn switch_orientation(&mut self, ctx: &egui::Context, target: SplitOrientation) {
+        if self.config.split_orientation == target {
+            return;
+        }
+        if let Some(inner_rect) = ctx.input(|i| i.viewport().inner_rect) {
+            let sz = [inner_rect.width(), inner_rect.height()];
+            match self.config.split_orientation {
+                SplitOrientation::LeftRight => self.config.saved_lr_size = sz,
+                SplitOrientation::TopBottom => self.config.saved_tb_size = sz,
+            }
+        }
+        self.config.split_orientation = target;
+        if self.config.auto_resize_window {
+            let next_sz = match target {
+                SplitOrientation::LeftRight => self.config.saved_lr_size,
+                SplitOrientation::TopBottom => self.config.saved_tb_size,
+            };
+            self.pending_programmatic_resize_frames = 4;
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                next_sz[0], next_sz[1],
+            )));
+        }
+        self.save_config();
+    }
+
+    fn track_viewport_size(&mut self, ctx: &egui::Context) {
+        if self.pending_programmatic_resize_frames > 0 {
+            self.pending_programmatic_resize_frames -= 1;
+            return;
+        }
+        if let Some(inner_rect) = ctx.input(|i| i.viewport().inner_rect) {
+            let w = inner_rect.width();
+            let h = inner_rect.height();
+            if w >= 420.0 && h >= 360.0 {
+                match self.config.split_orientation {
+                    SplitOrientation::LeftRight => self.config.saved_lr_size = [w, h],
+                    SplitOrientation::TopBottom => self.config.saved_tb_size = [w, h],
+                }
+            }
+        }
+    }
+
+    fn highlight_palette(&self) -> (Color32, Color32) {
+        if self.config.dark_mode {
+            (
+                Color32::from_rgb(217, 119, 6),
+                Color32::from_rgb(255, 251, 235),
+            )
+        } else {
+            (
+                Color32::from_rgb(254, 240, 138),
+                Color32::from_rgb(15, 23, 42),
+            )
+        }
+    }
+}
+
+impl eframe::App for TranslatorApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_tray_events(ctx);
+        self.poll_capture_events(ctx);
+        self.poll_ocr_events(ctx);
+
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if !self.is_exit_requested() && self.config.close_to_tray {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_window_to_tray(ctx);
+            } else if let Some(tray) = &self.tray_handle {
+                tray.mark_exit_requested();
+            }
+        }
+
+        if !egui::DragAndDrop::has_any_payload(ctx) {
+            self.drag_ghost_anchor = None;
+        }
+
+        if self.recording_hotkey.is_some() {
+            ctx.input_mut(|i| {
+                self.handle_hotkey_recording_input(&mut i.events);
+            });
+        } else if !self.show_settings_modal && !egui::DragAndDrop::has_any_payload(ctx) {
+            if self.pending_replace_entry_id.is_some()
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+            {
+                self.pending_replace_entry_id = None;
+                self.set_status("ロウの差し替え待機を解除しました。", false);
+            } else if self.config.history_retain_mode
+                && self.list_edit_mode
+                && self.last_deleted_entry.is_some()
+                && !ctx.wants_keyboard_input()
+                && !ctx.memory(|m| m.has_focus(Id::new(INPUT_TEXT_EDIT_ID)))
+                && ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::CTRL, Key::Z)
+                        || i.consume_key(egui::Modifiers::COMMAND, Key::Z)
+                })
+            {
+                let _ = self.restore_last_deleted_history_entry();
+            }
+        }
+
+        self.poll_clipboard_image_paste(ctx);
+        self.expire_copy_feedback();
+        self.poll_worker_events();
+        self.sync_fonts_and_visuals(ctx);
+        self.track_viewport_size(ctx);
+
+        egui::TopBottomPanel::top("top_toolbar_panel")
+            .frame(
+                egui::Frame::side_top_panel(&ctx.style())
+                    .inner_margin(egui::Margin::symmetric(8, 4)),
+            )
+            .show(ctx, |ui| {
+                self.render_top_toolbar(ctx, ui);
+            });
+
+        egui::TopBottomPanel::bottom("bottom_status_bar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let usage = self.current_quota_usage();
+                let pct = usage.usage_percentage();
+                let quota_color = if usage.used_chars >= usage.monthly_limit_chars {
+                    Color32::from_rgb(239, 68, 68)
+                } else if pct >= 85.0 {
+                    Color32::from_rgb(245, 158, 11)
+                } else {
+                    ui.visuals().text_color()
+                };
+
+                ui.label(
+                    RichText::new(format!(
+                        "F0 月次消費 ({} UTC): {} / 2,000,000 文字 ({:.2}%)",
+                        usage.period_utc_ym,
+                        format_chars_with_commas(usage.used_chars),
+                        pct
+                    ))
+                    .color(quota_color)
+                    .strong(),
+                );
+
+                ui.separator();
+
+                let msg_color = if self.status_is_error {
+                    Color32::from_rgb(239, 68, 68)
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(&self.status_message).color(msg_color))
+                        .truncate(),
+                );
+            });
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let full_rect = ui.available_rect_before_wrap();
+            let ratio = self.config.active_split_ratio();
+
+            match self.config.split_orientation {
+                SplitOrientation::LeftRight => {
+                    let usable_w = (full_rect.width() - SPLITTER_THICKNESS).max(20.0);
+                    let left_w = (usable_w * ratio).round();
+                    let left_rect = Rect::from_min_max(
+                        full_rect.min,
+                        Pos2::new(full_rect.min.x + left_w, full_rect.max.y),
+                    );
+                    let splitter_rect = Rect::from_min_max(
+                        Pos2::new(left_rect.max.x, full_rect.min.y),
+                        Pos2::new(left_rect.max.x + SPLITTER_THICKNESS, full_rect.max.y),
+                    );
+                    let right_rect = Rect::from_min_max(
+                        Pos2::new(splitter_rect.max.x, full_rect.min.y),
+                        full_rect.max,
+                    );
+
+                    let mut left_ui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(left_rect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    self.render_input_pane(ctx, &mut left_ui);
+
+                    let splitter_resp = ui.interact(
+                        splitter_rect,
+                        Id::new("central_lr_splitter"),
+                        Sense::click_and_drag(),
+                    );
+                    if splitter_resp.hovered() || splitter_resp.dragged() {
+                        ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                    }
+                    if splitter_resp.double_clicked() {
+                        self.config.set_active_split_ratio(0.50);
+                        self.save_config();
+                    } else if splitter_resp.dragged()
+                        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+                    {
+                        let new_ratio = ((pos.x - full_rect.min.x - SPLITTER_THICKNESS * 0.5)
+                            / usable_w)
+                            .clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX);
+                        self.config.set_active_split_ratio(new_ratio);
+                    }
+                    if splitter_resp.drag_stopped() {
+                        self.save_config();
+                    }
+                    paint_splitter_handle(ui, splitter_rect, true, &splitter_resp);
+
+                    let mut right_ui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(right_rect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    self.render_result_pane(ctx, &mut right_ui);
+                }
+
+                SplitOrientation::TopBottom => {
+                    let usable_h = (full_rect.height() - SPLITTER_THICKNESS).max(20.0);
+                    let top_h = (usable_h * ratio).round();
+                    let top_rect = Rect::from_min_max(
+                        full_rect.min,
+                        Pos2::new(full_rect.max.x, full_rect.min.y + top_h),
+                    );
+                    let splitter_rect = Rect::from_min_max(
+                        Pos2::new(full_rect.min.x, top_rect.max.y),
+                        Pos2::new(full_rect.max.x, top_rect.max.y + SPLITTER_THICKNESS),
+                    );
+                    let bottom_rect = Rect::from_min_max(
+                        Pos2::new(full_rect.min.x, splitter_rect.max.y),
+                        full_rect.max,
+                    );
+
+                    let mut top_ui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(top_rect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    self.render_input_pane(ctx, &mut top_ui);
+
+                    let splitter_resp = ui.interact(
+                        splitter_rect,
+                        Id::new("central_tb_splitter"),
+                        Sense::click_and_drag(),
+                    );
+                    if splitter_resp.hovered() || splitter_resp.dragged() {
+                        ctx.set_cursor_icon(CursorIcon::ResizeVertical);
+                    }
+                    if splitter_resp.double_clicked() {
+                        self.config.set_active_split_ratio(0.50);
+                        self.save_config();
+                    } else if splitter_resp.dragged()
+                        && let Some(pos) = ctx.input(|i| i.pointer.interact_pos())
+                    {
+                        let new_ratio = ((pos.y - full_rect.min.y - SPLITTER_THICKNESS * 0.5)
+                            / usable_h)
+                            .clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX);
+                        self.config.set_active_split_ratio(new_ratio);
+                    }
+                    if splitter_resp.drag_stopped() {
+                        self.save_config();
+                    }
+                    paint_splitter_handle(ui, splitter_rect, false, &splitter_resp);
+
+                    let mut bottom_ui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(bottom_rect)
+                            .layout(Layout::top_down(Align::Min)),
+                    );
+                    self.render_result_pane(ctx, &mut bottom_ui);
+                }
+            }
+        });
+
+        self.render_settings_modal(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_config();
+        if let Some(tray) = &mut self.tray_handle {
+            tray.shutdown();
+        }
+    }
+}
+
+fn paint_splitter_handle(ui: &mut Ui, rect: Rect, vertical_bar: bool, resp: &egui::Response) {
+    let active = resp.hovered() || resp.dragged();
+    let line_color = if active {
+        ui.visuals().selection.bg_fill
+    } else {
+        ui.visuals().widgets.noninteractive.bg_stroke.color
+    };
+    let thickness: f32 = if active { 2.0 } else { 1.0 };
+    let center = rect.center();
+    if vertical_bar {
+        ui.painter().line_segment(
+            [
+                Pos2::new(center.x, rect.min.y + 4.0),
+                Pos2::new(center.x, rect.max.y - 4.0),
+            ],
+            Stroke::new(thickness, line_color),
+        );
+    } else {
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.min.x + 4.0, center.y),
+                Pos2::new(rect.max.x - 4.0, center.y),
+            ],
+            Stroke::new(thickness, line_color),
+        );
+    }
+}
+
+fn render_sentence_label(
+    ui: &mut Ui,
+    text: &str,
+    fg_color: Color32,
+    font_size: f32,
+    selectable: bool,
+) -> (egui::Response, Arc<egui::Galley>) {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = ui.available_width().max(40.0);
+    job.append(
+        text,
+        0.0,
+        TextFormat {
+            font_id: FontId::proportional(font_size),
+            color: fg_color,
+            ..Default::default()
+        },
+    );
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let resp = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(selectable));
+    (resp, galley)
+}
+
+fn paint_subtle_card_divider(ui: &mut Ui, dark: bool) {
+    let width = ui.available_width().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), Sense::hover());
+    let div_color = if dark {
+        Color32::from_rgba_unmultiplied(148, 163, 184, 36)
+    } else {
+        Color32::from_rgba_unmultiplied(100, 116, 139, 36)
+    };
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.min.x, rect.center().y),
+            Pos2::new(rect.max.x, rect.center().y),
+        ],
+        Stroke::new(1.0_f32, div_color),
+    );
+}
+
+
+fn load_windows_candidate_fonts() -> HashMap<String, Arc<FontData>> {
+    let fonts_dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+
+    let mut loaded = HashMap::new();
+    for (family_label, filename) in FONT_CANDIDATES {
+        let full_path = fonts_dir.join(filename);
+        if let Ok(bytes) = fs::read(&full_path) {
+            loaded.insert(
+                (*family_label).to_string(),
+                Arc::new(FontData::from_owned(bytes)),
+            );
+        }
+    }
+    loaded
+}
+
+fn load_windows_cjk_fallback_fonts() -> Vec<(String, Arc<FontData>)> {
+    let fonts_dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+
+    let mut loaded = Vec::with_capacity(CJK_FALLBACK_FONT_GROUPS.len());
+    for (key, candidates) in CJK_FALLBACK_FONT_GROUPS {
+        for filename in *candidates {
+            let full_path = fonts_dir.join(filename);
+            if let Ok(bytes) = fs::read(&full_path) {
+                loaded.push(((*key).to_string(), Arc::new(FontData::from_owned(bytes))));
+                break;
+            }
+        }
+    }
+    loaded
+}

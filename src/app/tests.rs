@@ -1,0 +1,2836 @@
+use super::*;
+use eframe::egui::Modifiers;
+
+fn enter_key_event(modifiers: Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key: Key::Enter,
+        physical_key: Some(Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[test]
+fn japanese_ime_enter_guard_blocks_submission_during_ime_events() {
+    // Bare Enter with focus and zero IME events -> BareEnter submission
+    let normal_events = vec![enter_key_event(Modifiers::NONE)];
+    assert_eq!(
+        evaluate_ime_safe_submit(&normal_events, true, true, false),
+        SubmitTrigger::BareEnter
+    );
+
+    // Bare Enter when an Ime(Commit) or Ime(Preedit) event exists in frame -> BLOCKED
+    let ime_commit_frame = vec![
+        egui::Event::Ime(egui::ImeEvent::Commit("変換確定".to_string())),
+        enter_key_event(Modifiers::NONE),
+    ];
+    assert_eq!(
+        evaluate_ime_safe_submit(&ime_commit_frame, true, true, false),
+        SubmitTrigger::None
+    );
+
+    // Bare Enter while preedit was active -> BLOCKED
+    assert_eq!(
+        evaluate_ime_safe_submit(&normal_events, true, true, true),
+        SubmitTrigger::None
+    );
+
+    // Shift+Enter -> inserts newline (SubmitTrigger::None)
+    let shift_enter = vec![enter_key_event(Modifiers::SHIFT)];
+    assert_eq!(
+        evaluate_ime_safe_submit(&shift_enter, true, true, false),
+        SubmitTrigger::None
+    );
+
+    // Ctrl+Enter -> ALWAYS submits regardless of enter_to_submit checkbox
+    let ctrl_enter = vec![enter_key_event(Modifiers::CTRL)];
+    assert_eq!(
+        evaluate_ime_safe_submit(&ctrl_enter, false, false, false),
+        SubmitTrigger::CtrlEnter
+    );
+}
+
+#[test]
+fn sentence_card_copy_icon_button_receives_hover_and_primary_click_with_context_menus() {
+    let cards = build_sentence_cards("Cats sleep.", "猫は眠る。", None);
+    assert_eq!(cards.len(), 1);
+    let card = &cards[0];
+
+    let ctx = egui::Context::default();
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 360.0));
+    let mut latched_words = HashMap::new();
+
+    let mut run_card_frame = |events: Vec<egui::Event>| {
+        let raw_input = egui::RawInput {
+            screen_rect: Some(screen_rect),
+            events,
+            ..Default::default()
+        };
+        let mut copy_rect = Rect::NOTHING;
+        let mut copy_hovered = false;
+        let mut copy_clicked = false;
+        let mut copy_feedback = None;
+        let mut deferred = None;
+        let mut status = None;
+
+        let _ = ctx.run(raw_input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let pointer_pos =
+                    ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+                let resp = render_sentence_card(
+                    ui,
+                    ctx,
+                    card,
+                    None,
+                    false,
+                    true,
+                    false,
+                    15.0,
+                    pointer_pos,
+                    &mut latched_words,
+                    &mut copy_feedback,
+                    &mut deferred,
+                    &mut status,
+                );
+                copy_rect = resp.rect;
+                copy_hovered = resp.hovered();
+                copy_clicked = resp.clicked();
+            });
+        });
+
+        (copy_rect, copy_hovered, copy_clicked, copy_feedback, status)
+    };
+
+    // Pass 1: Initial layout pass establishes widget rects in egui memory.
+    let (copy_rect, _, _, _, _) = run_card_frame(Vec::new());
+    assert!(
+        (copy_rect.width() - 30.0).abs() < 1e-3 && (copy_rect.height() - 26.0).abs() < 1e-3,
+        "Unexpected copy button rect: {copy_rect:?}"
+    );
+    let target_pos = copy_rect.center();
+
+    // Pass 2: Move pointer over copy_icon_button and press Primary mouse button.
+    let (_, hovered_on_press, clicked_on_press, _, _) = run_card_frame(vec![
+        egui::Event::PointerMoved(target_pos),
+        egui::Event::PointerButton {
+            pos: target_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    assert!(
+        hovered_on_press,
+        "Expected copy_icon_button to be hovered (unoccluded by outer Frame)"
+    );
+    assert!(!clicked_on_press);
+
+    // Pass 3: Release Primary mouse button over copy_icon_button -> must fire clicked()!
+    let (_, hovered_on_release, clicked_on_release, copy_feedback, status) =
+        run_card_frame(vec![
+            egui::Event::PointerMoved(target_pos),
+            egui::Event::PointerButton {
+                pos: target_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+    assert!(hovered_on_release);
+    assert!(
+        clicked_on_release,
+        "Expected primary click on Sentence Card copy_icon_button to succeed"
+    );
+    assert_eq!(copy_feedback, Some(CopyTargetId::SentenceCard(0)));
+    assert_eq!(status.as_deref(), Some("#1 の訳文をコピーしました。"));
+}
+
+#[test]
+fn dark_and_light_reading_palettes_maintain_high_contrast() {
+    let (dark_editor, dark_primary, dark_secondary) = reading_palette(true);
+    assert_eq!(dark_editor, Color32::from_rgb(243, 246, 252));
+    assert_eq!(dark_primary, Color32::from_rgb(243, 246, 252));
+    assert_eq!(dark_secondary, Color32::from_rgb(186, 198, 216));
+    assert!(dark_editor.r() >= 235 && dark_editor.g() >= 235 && dark_editor.b() >= 235);
+    assert!(dark_primary.r() >= 235 && dark_primary.g() >= 235 && dark_primary.b() >= 235);
+    assert!(
+        dark_secondary.r() >= 175 && dark_secondary.g() >= 175 && dark_secondary.b() >= 175
+    );
+
+    let (light_editor, light_primary, light_secondary) = reading_palette(false);
+    assert_eq!(light_editor, Color32::from_rgb(15, 23, 42));
+    assert_eq!(light_primary, Color32::from_rgb(15, 23, 42));
+    assert_eq!(light_secondary, Color32::from_rgb(71, 85, 105));
+    assert!(light_primary.r() <= 30 && light_primary.g() <= 30 && light_primary.b() <= 50);
+    assert!(light_secondary.r() <= 90 && light_secondary.g() <= 95);
+}
+
+#[test]
+fn ime_confirmation_enter_never_inserts_newline_in_multiline_text_edit() {
+    fn key_enter(pressed: bool, repeat: bool, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed,
+            repeat,
+            modifiers,
+        }
+    }
+
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 360.0));
+    let input_id = Id::new(INPUT_TEXT_EDIT_ID);
+
+    for enter_to_submit in [true, false] {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let mut ime_preedit_active = false;
+        let mut suppress_ime_enter_until_release = false;
+
+        let run_editor_frame = |ctx: &egui::Context,
+                                text: &mut String,
+                                enter_to_submit: bool,
+                                ime_preedit_active: &mut bool,
+                                suppress_until_release: &mut bool,
+                                events: Vec<egui::Event>| {
+            let mut trigger = SubmitTrigger::None;
+            let raw_input = egui::RawInput {
+                screen_rect: Some(screen_rect),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw_input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let has_focus = ctx.memory(|m| m.has_focus(input_id));
+                    trigger = ctx.input_mut(|i| {
+                        filter_input_ime_and_enter_events(
+                            &mut i.events,
+                            enter_to_submit,
+                            has_focus,
+                            ime_preedit_active,
+                            suppress_until_release,
+                        )
+                    });
+                    ui.add(
+                        egui::TextEdit::multiline(text)
+                            .id(input_id)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+            });
+            trigger
+        };
+
+        // Initial layout + focus acquisition on TextEdit::multiline
+        let _ = run_editor_frame(
+            &ctx,
+            &mut text,
+            enter_to_submit,
+            &mut ime_preedit_active,
+            &mut suppress_ime_enter_until_release,
+            Vec::new(),
+        );
+        ctx.memory_mut(|m| m.request_focus(input_id));
+
+        // Case A: Windows sends standalone Ime(Enabled) on focus, then Preedit("じっき"),
+        // then same-frame [Key(Enter, pressed: true), Ime(Disabled), Ime(Commit("実機")), Ime(Disabled), Key(Enter, pressed: false)].
+        let trig_enabled = run_editor_frame(
+            &ctx,
+            &mut text,
+            enter_to_submit,
+            &mut ime_preedit_active,
+            &mut suppress_ime_enter_until_release,
+            vec![egui::Event::Ime(egui::ImeEvent::Enabled)],
+        );
+        assert_eq!(trig_enabled, SubmitTrigger::None);
+        assert!(!ime_preedit_active);
+
+        let trig_preedit_a = run_editor_frame(
+            &ctx,
+            &mut text,
+            enter_to_submit,
+            &mut ime_preedit_active,
+            &mut suppress_ime_enter_until_release,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit(
+                "じっき".to_string(),
+            ))],
+        );
+        assert_eq!(trig_preedit_a, SubmitTrigger::None);
+        assert!(ime_preedit_active);
+
+        let trig_commit_a = run_editor_frame(
+            &ctx,
+            &mut text,
+            enter_to_submit,
+            &mut ime_preedit_active,
+            &mut suppress_ime_enter_until_release,
+            vec![
+                key_enter(true, false, Modifiers::NONE),
+                egui::Event::Ime(egui::ImeEvent::Disabled),
+                egui::Event::Ime(egui::ImeEvent::Commit("実機".to_string())),
+                egui::Event::Ime(egui::ImeEvent::Disabled),
+                key_enter(false, false, Modifiers::NONE),
+            ],
+        );
+        assert_eq!(trig_commit_a, SubmitTrigger::None);
+        assert_eq!(
+            text, "実機",
+            "Same-frame IME confirmation Enter inserted newline when enter_to_submit={enter_to_submit}"
+        );
+        assert!(!ime_preedit_active);
+        assert!(!suppress_ime_enter_until_release);
+
+        // Case B: Split-frame IME confirmation + held auto-repeat Enter across frames
+        let _ = run_editor_frame(
+            &ctx,
+            &mut text,
+            enter_to_submit,
+            &mut ime_preedit_active,
+            &mut suppress_ime_enter_until_release,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit(
+                "かくにん".to_string(),
+            ))],
+        );
+        assert!(ime_preedit_active);
+
+        // Frame 2: VK_PROCESSKEY Key(Enter, pressed: true) arrives one frame BEFORE Ime(Commit)
+        let trig_split_press = run_editor_frame(
+            &ctx,
+            &mut text,
+            enter_to_submit,
+            &mut ime_preedit_active,
+            &mut suppress_ime_enter_until_release,
+            vec![key_enter(true, false, Modifiers::NONE)],
+        );
+        assert_eq!(trig_split_press, SubmitTrigger::None);
+        assert!(suppress_ime_enter_until_release);
+
+        // Frame 3: Ime(Commit("確認")) + Ime(Disabled) (key still held down -> suppress_ime_enter_until_release stays true)
+        let trig_split_commit = run_editor_frame(
+            &ctx,
+            &mut text,
+            enter_to_submit,
+            &mut ime_preedit_active,
+            &mut suppress_ime_enter_until_release,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Commit("確認".to_string())),
+                egui::Event::Ime(egui::ImeEvent::Disabled),
+            ],
+        );
+        assert_eq!(trig_split_commit, SubmitTrigger::None);
+        assert_eq!(text, "実機確認");
+        assert!(suppress_ime_enter_until_release);
+
+        // Frame 4: Held auto-repeat Key(Enter, repeat: true) followed by Key(Enter, pressed: false)
+        let trig_repeat_release = run_editor_frame(
+            &ctx,
+            &mut text,
+            enter_to_submit,
+            &mut ime_preedit_active,
+            &mut suppress_ime_enter_until_release,
+            vec![
+                key_enter(true, true, Modifiers::NONE),
+                key_enter(false, false, Modifiers::NONE),
+            ],
+        );
+        assert_eq!(trig_repeat_release, SubmitTrigger::None);
+        assert_eq!(
+            text, "実機確認",
+            "Split-frame/repeat IME Enter inserted newline when enter_to_submit={enter_to_submit}"
+        );
+        assert!(!suppress_ime_enter_until_release);
+
+        // Case C: Normal English/post-commit bare Enter after standalone Ime(Enabled)
+        let _ = run_editor_frame(
+            &ctx,
+            &mut text,
+            enter_to_submit,
+            &mut ime_preedit_active,
+            &mut suppress_ime_enter_until_release,
+            vec![egui::Event::Ime(egui::ImeEvent::Enabled)],
+        );
+        let trig_normal_enter = run_editor_frame(
+            &ctx,
+            &mut text,
+            enter_to_submit,
+            &mut ime_preedit_active,
+            &mut suppress_ime_enter_until_release,
+            vec![
+                key_enter(true, false, Modifiers::NONE),
+                key_enter(false, false, Modifiers::NONE),
+            ],
+        );
+        if enter_to_submit {
+            assert_eq!(trig_normal_enter, SubmitTrigger::BareEnter);
+            assert_eq!(text, "実機確認");
+        } else {
+            assert_eq!(trig_normal_enter, SubmitTrigger::None);
+            assert_eq!(text, "実機確認\n");
+        }
+
+        // Case D: Shift+Enter ALWAYS inserts '\n' without submitting
+        let expected_after_shift = format!("{text}\n");
+        let trig_shift_enter = run_editor_frame(
+            &ctx,
+            &mut text,
+            enter_to_submit,
+            &mut ime_preedit_active,
+            &mut suppress_ime_enter_until_release,
+            vec![
+                key_enter(true, false, Modifiers::SHIFT),
+                key_enter(false, false, Modifiers::SHIFT),
+            ],
+        );
+        assert_eq!(trig_shift_enter, SubmitTrigger::None);
+        assert_eq!(text, expected_after_shift);
+    }
+}
+
+#[test]
+fn dictionary_examples_accent_bar_renders_multi_pair_layout_without_id_collisions() {
+    let examples = vec![
+        DictionaryExample {
+            source_prefix: "You can ".to_string(),
+            source_term: "override".to_string(),
+            source_suffix: " the default setting.".to_string(),
+            target_prefix: "既定の設定を".to_string(),
+            target_term: "上書き".to_string(),
+            target_suffix: "できます。".to_string(),
+        },
+        DictionaryExample {
+            source_prefix: "Manual ".to_string(),
+            source_term: "override".to_string(),
+            source_suffix: " is available during emergencies.".to_string(),
+            target_prefix: "緊急時には手動での".to_string(),
+            target_term: "上書き".to_string(),
+            target_suffix: "操作が可能です。".to_string(),
+        },
+        DictionaryExample {
+            source_prefix: "When multiple configuration layers exist, local policies "
+                .to_string(),
+            source_term: "override".to_string(),
+            source_suffix:
+                " inherited global defaults across every active workspace environment."
+                    .to_string(),
+            target_prefix: "複数の設定レイヤーが存在する場合、ローカルポリシーは全体の既定値を"
+                .to_string(),
+            target_term: "上書き".to_string(),
+            target_suffix: "してすべてのアクティブな環境に適用されます。".to_string(),
+        },
+    ];
+
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(380.0, 480.0));
+
+    for dark in [true, false] {
+        let ctx = egui::Context::default();
+        let (_, primary_fg, secondary_fg) = reading_palette(dark);
+        let (hl_bg, hl_fg) = if dark {
+            (
+                Color32::from_rgb(217, 119, 6),
+                Color32::from_rgb(255, 251, 235),
+            )
+        } else {
+            (
+                Color32::from_rgb(254, 240, 138),
+                Color32::from_rgb(15, 23, 42),
+            )
+        };
+
+        let mut last_rects = Vec::new();
+        for _pass in 0..2 {
+            let raw_input = egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw_input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    paint_subtle_card_divider(ui, dark);
+                    ui.add_space(8.0);
+                    last_rects = render_dictionary_examples_list(
+                        ui,
+                        0,
+                        &examples,
+                        dark,
+                        14.5,
+                        primary_fg,
+                        secondary_fg,
+                        hl_bg,
+                        hl_fg,
+                    );
+                });
+            });
+        }
+
+        assert_eq!(last_rects.len(), 3);
+        for (idx, r) in last_rects.iter().enumerate() {
+            assert!(
+                r.width() > 100.0 && r.height() > 20.0,
+                "Invalid example pair #{idx} rect in dark={dark}: {r:?}"
+            );
+        }
+        // Verify exact 11.0 px inter-pair spacing rhythm and multi-line expansion on pair #3
+        assert!(((last_rects[1].min.y - last_rects[0].max.y) - 11.0).abs() < 0.5);
+        assert!(((last_rects[2].min.y - last_rects[1].max.y) - 11.0).abs() < 0.5);
+        assert!(
+            last_rects[2].height() >= last_rects[0].height(),
+            "Multi-line wrapped example pair must expand vertically"
+        );
+    }
+}
+
+#[test]
+fn settings_modal_four_section_cards_align_columns_cleanly() {
+    assert!((SETTINGS_LABEL_COL_WIDTH - 144.0).abs() < f32::EPSILON);
+
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(960.0, 1280.0));
+
+    for dark in [true, false] {
+        let ctx = egui::Context::default();
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let (_evt_tx, evt_rx) = mpsc::channel();
+        let (_capture_tx, capture_rx) = mpsc::channel();
+        let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
+        let (ocr_evt_tx, ocr_rx) = mpsc::channel();
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+        let mut cfg = AppConfig {
+            dark_mode: dark,
+            font_size: 15.0,
+            ..AppConfig::default()
+        };
+        cfg.sanitize();
+
+        let mut app = TranslatorApp {
+            endpoint_draft: cfg.azure_endpoint.clone(),
+            region_draft: cfg.azure_region.clone(),
+            config: cfg,
+            config_store: None,
+            quota_store: None,
+            fallback_quota: QuotaUsage::default(),
+            cred_store,
+            loaded_system_fonts: HashMap::new(),
+            loaded_cjk_fallback_fonts: Vec::new(),
+            applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+            applied_theme_key: None,
+            direction: LanguageDirection::AutoJaEn,
+            query_mode: QueryMode::Auto,
+            input_text: String::new(),
+            ime_preedit_active: false,
+            suppress_ime_enter_until_release: false,
+            result_view: ResultView::Empty,
+            history_log: HistoryLog::new(),
+            hide_source_text: false,
+            list_edit_mode: false,
+            pending_replace_entry_id: None,
+            in_flight_replace_entry_id: None,
+            last_deleted_entry: None,
+            drag_ghost_anchor: None,
+            scroll_history_to_bottom: false,
+            latched_context_words: HashMap::new(),
+            copy_feedback: None,
+            worker_tx: cmd_tx,
+            worker_rx: evt_rx,
+            next_request_id: 1,
+            active_query_id: None,
+            active_conn_test_id: None,
+            show_settings_modal: true,
+            api_key_draft: String::new(),
+            show_api_key: false,
+            has_saved_api_key: true,
+            manual_quota_draft: "12500".to_string(),
+            confirm_quota_reset: false,
+            status_message: String::new(),
+            status_is_error: false,
+            pending_programmatic_resize_frames: 0,
+            tray_handle: None,
+            window_hidden: Arc::new(AtomicBool::new(false)),
+            exit_requested: false,
+            recording_hotkey: None,
+            hotkey_record_hint: None,
+            toggle_hotkey_status: HotkeyRegStatus::Disabled,
+            ocr_hotkey_status: HotkeyRegStatus::Disabled,
+            capture_ctrl: None,
+            capture_rx,
+            ocr_tx,
+            ocr_evt_tx,
+            ocr_rx,
+            ocr_in_flight: false,
+            ocr_models_dir: PathBuf::from("models"),
+            ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
+            installed_ocr_models: Vec::new(),
+            active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
+            ocr_manifest_url_draft: String::new(),
+            ocr_manifest_fetch_in_flight: false,
+            active_ocr_download: None,
+            ctrl_v_down_latched: false,
+        };
+
+        let mut run_modal_pass = |font_size: f32| {
+            app.config.font_size = font_size;
+            app.sync_fonts_and_visuals(&ctx);
+            let mut metrics = SettingsModalLayoutMetrics::default();
+            let raw_input = egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw_input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(532.0);
+                    metrics = app.render_settings_modal_contents(ctx, ui);
+                });
+            });
+            metrics
+        };
+
+        // Warm-up + measure at default 15.0 px and max 22.0 px body font size
+        let _ = run_modal_pass(15.0);
+        let m15 = run_modal_pass(15.0);
+        let m22 = run_modal_pass(22.0);
+
+        assert_eq!(m15.card_rects.len(), 4);
+        assert_eq!(m22.card_rects.len(), 4);
+
+        // Verify 12.0 px inter-card spacing between all 4 elevated section cards
+        assert!(((m15.card_rects[1].min.y - m15.card_rects[0].max.y) - 12.0).abs() < 0.5);
+        assert!(((m15.card_rects[2].min.y - m15.card_rects[1].max.y) - 12.0).abs() < 0.5);
+        assert!(((m15.card_rects[3].min.y - m15.card_rects[2].max.y) - 12.0).abs() < 0.5);
+
+        // Verify unified Column-2 left X alignment across all 4 section cards
+        assert!(
+            (m15.col2_left_x[0] - m15.col2_left_x[1]).abs() < 1.0
+                && (m15.col2_left_x[1] - m15.col2_left_x[2]).abs() < 1.0
+                && (m15.col2_left_x[2] - m15.col2_left_x[3]).abs() < 1.0,
+            "Column 2 left edges misaligned across 4 cards: {:?}",
+            m15.col2_left_x
+        );
+
+        // Verify Endpoint input, Region input, and API key [表示]/[隠す] button align flush on right edge
+        assert!(
+            (m15.endpoint_rect.max.x - m15.region_rect.max.x).abs() < 1.0,
+            "Endpoint and Region right edges differ: {:?} vs {:?}",
+            m15.endpoint_rect,
+            m15.region_rect
+        );
+        assert!(
+            (m15.endpoint_rect.max.x - m15.api_toggle_btn_rect.max.x).abs() < 1.0,
+            "Endpoint right edge and API toggle button right edge differ: {:?} vs {:?}",
+            m15.endpoint_rect,
+            m15.api_toggle_btn_rect
+        );
+
+        // Verify pinned modal font metrics keep the font-size slider stationary when font_size changes 15 -> 22 px
+        assert!(
+            (m15.font_slider_rect.min.y - m22.font_slider_rect.min.y).abs() < 1.0
+                && (m15.font_slider_rect.height() - m22.font_slider_rect.height()).abs() < 1.0,
+            "Font-size slider shifted when body font_size changed 15->22: {:?} vs {:?}",
+            m15.font_slider_rect,
+            m22.font_slider_rect
+        );
+    }
+}
+
+#[test]
+fn hotkey_recording_captures_modified_keys_rejects_bare_keys_and_clears() {
+    let ctx = egui::Context::default();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig::default(),
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    let key_press = |key: Key, modifiers: egui::Modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+
+    // 1. Bare Key::S without modifiers is rejected with guidance message; stays in recording mode.
+    app.recording_hotkey = Some(HotkeySlot::ToggleWindow);
+    let mut events = vec![key_press(Key::S, egui::Modifiers::NONE)];
+    app.handle_hotkey_recording_input(&mut events);
+    assert!(events.is_empty());
+    assert_eq!(app.recording_hotkey, Some(HotkeySlot::ToggleWindow));
+    assert_eq!(app.config.toggle_window_hotkey, HotkeyBinding::default());
+    assert!(
+        app.hotkey_record_hint
+            .as_ref()
+            .is_some_and(|(slot, msg)| *slot == HotkeySlot::ToggleWindow
+                && msg.contains("Ctrl / Alt / Shift"))
+    );
+
+    // 2. Alt + Shift + Key::S records HotkeyBinding { enabled: true, alt: true, shift: true, vk: Some(0x53), .. }.
+    let alt_shift = egui::Modifiers {
+        alt: true,
+        shift: true,
+        ..egui::Modifiers::NONE
+    };
+    let mut events = vec![key_press(Key::S, alt_shift)];
+    app.handle_hotkey_recording_input(&mut events);
+    assert_eq!(app.recording_hotkey, None);
+    assert!(app.hotkey_record_hint.is_none());
+    assert_eq!(
+        app.config.toggle_window_hotkey,
+        HotkeyBinding {
+            enabled: true,
+            ctrl: false,
+            alt: true,
+            shift: true,
+            win: false,
+            vk: Some(0x53),
+        }
+    );
+    assert_eq!(
+        app.config.toggle_window_hotkey.format_display(),
+        "Alt + Shift + S"
+    );
+
+    // 3. Duplicate combo against the other slot is rejected and stays in recording mode.
+    app.recording_hotkey = Some(HotkeySlot::OcrCapture);
+    let mut events = vec![key_press(Key::S, alt_shift)];
+    app.handle_hotkey_recording_input(&mut events);
+    assert_eq!(app.recording_hotkey, Some(HotkeySlot::OcrCapture));
+    assert_eq!(app.config.ocr_capture_hotkey, HotkeyBinding::default());
+    assert!(
+        app.hotkey_record_hint
+            .as_ref()
+            .is_some_and(|(slot, msg)| *slot == HotkeySlot::OcrCapture && msg.contains("同じ"))
+    );
+
+    // 4. Key::Escape cancels recording without mutating existing binding.
+    app.recording_hotkey = Some(HotkeySlot::ToggleWindow);
+    let mut events = vec![key_press(Key::Escape, egui::Modifiers::NONE)];
+    app.handle_hotkey_recording_input(&mut events);
+    assert_eq!(app.recording_hotkey, None);
+    assert_eq!(
+        app.config.toggle_window_hotkey.format_display(),
+        "Alt + Shift + S"
+    );
+
+    // 5. Key::Backspace without modifiers clears assigned binding back to 未設定.
+    app.recording_hotkey = Some(HotkeySlot::ToggleWindow);
+    let mut events = vec![key_press(Key::Backspace, egui::Modifiers::NONE)];
+    app.handle_hotkey_recording_input(&mut events);
+    assert_eq!(app.recording_hotkey, None);
+    assert_eq!(app.config.toggle_window_hotkey, HotkeyBinding::default());
+    assert_eq!(app.config.toggle_window_hotkey.format_display(), "未設定");
+}
+
+#[test]
+fn close_to_tray_intercepts_window_close_and_wake_resyncs_visibility() {
+    let ctx = egui::Context::default();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig::default(),
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    assert!(app.config.close_to_tray);
+
+    let mut frame = eframe::Frame::_new_kittest();
+
+    // Simulate user clicking window 'X' (`ViewportEvent::Close`) while `close_to_tray == true`
+    let mut close_input = egui::RawInput::default();
+    close_input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+
+    let close_output = ctx.run(close_input, |ctx| {
+        eframe::App::update(&mut app, ctx, &mut frame);
+    });
+    let root_cmds = &close_output.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(root_cmds.contains(&egui::ViewportCommand::CancelClose));
+    assert!(root_cmds.contains(&egui::ViewportCommand::Visible(false)));
+    assert!(app.window_hidden.load(Ordering::SeqCst));
+
+    // Simulate waking window from tray/hotkey: must re-sync Visible(true), Minimized(false), and Focus
+    let wake_output = ctx.run(egui::RawInput::default(), |ctx| {
+        app.emit_wake_and_focus_viewport_cmds(ctx);
+    });
+    let wake_cmds = &wake_output.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(wake_cmds.contains(&egui::ViewportCommand::Visible(true)));
+    assert!(wake_cmds.contains(&egui::ViewportCommand::Minimized(false)));
+    assert!(wake_cmds.contains(&egui::ViewportCommand::Focus));
+    assert!(!app.window_hidden.load(Ordering::SeqCst));
+
+    // When `close_to_tray == false`, clicking 'X' must NOT emit `CancelClose`
+    app.config.close_to_tray = false;
+    let mut direct_exit_input = egui::RawInput::default();
+    direct_exit_input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let exit_output = ctx.run(direct_exit_input, |ctx| {
+        eframe::App::update(&mut app, ctx, &mut frame);
+    });
+    let exit_cmds = &exit_output.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(!exit_cmds.contains(&egui::ViewportCommand::CancelClose));
+}
+
+#[test]
+fn ocr_result_replaces_input_text_and_respects_ocr_auto_translate_flag() {
+    let ctx = egui::Context::default();
+    let (worker_tx, worker_cmd_rx) = mpsc::channel();
+    let (_worker_evt_tx, worker_rx) = mpsc::channel();
+    let (_capture_tx, capture_rx) = mpsc::channel();
+    let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
+    let (ocr_evt_tx, ocr_rx) = mpsc::channel();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let cfg = AppConfig::default();
+    assert!(!cfg.ocr_auto_translate);
+
+    let mut app = TranslatorApp {
+        endpoint_draft: cfg.azure_endpoint.clone(),
+        region_draft: cfg.azure_region.clone(),
+        config: cfg,
+        config_store: None,
+        quota_store: None,
+        fallback_quota: QuotaUsage::default(),
+        cred_store,
+        loaded_system_fonts: HashMap::new(),
+        loaded_cjk_fallback_fonts: Vec::new(),
+        applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+        applied_theme_key: None,
+        direction: LanguageDirection::AutoJaEn,
+        query_mode: QueryMode::Auto,
+        input_text: "Previous text that must be overwritten".to_string(),
+        ime_preedit_active: false,
+        suppress_ime_enter_until_release: false,
+        result_view: ResultView::Empty,
+        history_log: HistoryLog::new(),
+        hide_source_text: false,
+        list_edit_mode: false,
+        pending_replace_entry_id: None,
+        in_flight_replace_entry_id: None,
+        last_deleted_entry: None,
+        drag_ghost_anchor: None,
+        scroll_history_to_bottom: false,
+        latched_context_words: HashMap::new(),
+        copy_feedback: None,
+        worker_tx,
+        worker_rx,
+        next_request_id: 1,
+        active_query_id: None,
+        active_conn_test_id: None,
+        show_settings_modal: false,
+        api_key_draft: String::new(),
+        show_api_key: false,
+        has_saved_api_key: true,
+        manual_quota_draft: "0".to_string(),
+        confirm_quota_reset: false,
+        status_message: String::new(),
+        status_is_error: false,
+        pending_programmatic_resize_frames: 0,
+        tray_handle: None,
+        window_hidden: Arc::new(AtomicBool::new(true)),
+        exit_requested: false,
+        recording_hotkey: None,
+        hotkey_record_hint: None,
+        toggle_hotkey_status: HotkeyRegStatus::Disabled,
+        ocr_hotkey_status: HotkeyRegStatus::Disabled,
+        capture_ctrl: None,
+        capture_rx,
+        ocr_tx,
+        ocr_evt_tx,
+        ocr_rx,
+        ocr_in_flight: false,
+        ocr_models_dir: PathBuf::from("models"),
+        ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
+        installed_ocr_models: Vec::new(),
+        active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
+        ocr_manifest_url_draft: String::new(),
+        ocr_manifest_fetch_in_flight: false,
+        active_ocr_download: None,
+        ctrl_v_down_latched: false,
+    };
+
+    // 1. Non-empty OCR text replaces existing `input_text` (3-A), wakes viewport, and stops
+    // without dispatching any Azure API worker command when `ocr_auto_translate == false` (5-B).
+    let out1 = ctx.run(egui::RawInput::default(), |ctx| {
+        app.apply_ocr_inference_result(
+            ctx,
+            "トレイメニュー",
+            Ok("Recognized English paragraph from screen.".to_string()),
+        );
+    });
+    assert_eq!(app.input_text, "Recognized English paragraph from screen.");
+    assert!(!app.window_hidden.load(Ordering::SeqCst));
+    let root_cmds = &out1.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(root_cmds.contains(&egui::ViewportCommand::Visible(true)));
+    assert!(root_cmds.contains(&egui::ViewportCommand::Focus));
+    assert!(
+        worker_cmd_rx.try_recv().is_err(),
+        "ocr_auto_translate == false must dispatch zero Azure API requests (0 F0 chars)"
+    );
+    assert!(!app.status_is_error);
+    assert!(app.status_message.contains("OCR完了"));
+
+    // 2. Empty/whitespace OCR result leaves existing `input_text` untouched and consumes 0 F0 quota.
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.apply_ocr_inference_result(ctx, "トレイメニュー", Ok("   \n\t  ".to_string()));
+    });
+    assert_eq!(app.input_text, "Recognized English paragraph from screen.");
+    assert!(worker_cmd_rx.try_recv().is_err());
+    assert!(!app.status_is_error);
+    assert_eq!(
+        app.status_message,
+        "画像内にテキストが検出されませんでした。"
+    );
+
+    // 3. When `ocr_auto_translate == true`, non-empty OCR text overwrites `input_text` and dispatches query.
+    app.config.ocr_auto_translate = true;
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.apply_ocr_inference_result(
+            ctx,
+            "ホットキー",
+            Ok("Auto translate this sentence.".to_string()),
+        );
+    });
+    assert_eq!(app.input_text, "Auto translate this sentence.");
+    match worker_cmd_rx.try_recv() {
+        Ok(WorkerCommand::ExecuteQuery { input_text, .. }) => {
+            assert_eq!(input_text, "Auto translate this sentence.");
+        }
+        other => panic!(
+            "Expected ExecuteQuery worker command, got {}",
+            other.is_ok()
+        ),
+    }
+}
+
+#[test]
+fn startup_without_api_key_does_not_force_settings_modal_and_ocr_only_clears_gear_attention() {
+    let ctx = egui::Context::default();
+
+    // 1. No saved API key + default config (`ocr_only_mode == false`):
+    // Settings modal stays closed (`false`), status guides user, and gear shows attention badge.
+    let empty_store_1: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::new());
+    let mut app_default = TranslatorApp::new(
+        &ctx,
+        AppConfig::default(),
+        None,
+        None,
+        empty_store_1,
+        None,
+        None,
+    );
+    assert!(!app_default.has_saved_api_key);
+    assert!(!app_default.show_settings_modal);
+    assert_eq!(
+        app_default.status_message,
+        "APIキー未設定（設定から登録、または「OCRのみ」で利用可能）"
+    );
+    assert!(app_default.settings_gear_needs_attention());
+
+    // Enabling `ocr_only_mode` dynamically suppresses the Settings gear warning badge.
+    app_default.config.ocr_only_mode = true;
+    assert!(!app_default.settings_gear_needs_attention());
+
+    // 2. No saved API key + `ocr_only_mode == true` at startup:
+    let empty_store_2: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::new());
+    let app_ocr_only = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            ocr_only_mode: true,
+            ..AppConfig::default()
+        },
+        None,
+        None,
+        empty_store_2,
+        None,
+        None,
+    );
+    assert!(!app_ocr_only.show_settings_modal);
+    assert!(!app_ocr_only.settings_gear_needs_attention());
+    assert_eq!(
+        app_ocr_only.status_message,
+        "OCRのみモード（ローカル抽出・API消費なし）"
+    );
+
+    // 3. No saved API key + `ocr_only_mode == false` + `ocr_auto_translate == true` + `ocr_auto_copy == true`:
+    // OCR completion must NOT force `show_settings_modal = true`, still copies text, and skips auto-translate cleanly.
+    app_default.config.ocr_only_mode = false;
+    app_default.config.ocr_auto_translate = true;
+    app_default.config.ocr_auto_copy = true;
+    let out = ctx.run(egui::RawInput::default(), |ctx| {
+        app_default.apply_ocr_inference_result(
+            ctx,
+            "ホットキー",
+            Ok("No-key extracted sentence.".to_string()),
+        );
+    });
+    assert!(!app_default.show_settings_modal);
+    assert_eq!(app_default.input_text, "No-key extracted sentence.");
+    assert!(
+        out.platform_output
+            .commands
+            .contains(&egui::OutputCommand::CopyText(
+                "No-key extracted sentence.".to_string()
+            ))
+    );
+    assert_eq!(
+        app_default.status_message,
+        "OCR抽出完了（APIキー未設定のため自動翻訳をスキップしました）・コピー済"
+    );
+}
+
+#[test]
+fn ocr_auto_copy_and_ocr_only_mode_populate_clipboard_and_history_without_azure_calls() {
+    let ctx = egui::Context::default();
+    let (worker_tx, worker_cmd_rx) = mpsc::channel();
+    let (_worker_evt_tx, worker_rx) = mpsc::channel();
+    let (_capture_tx, capture_rx) = mpsc::channel();
+    let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
+    let (ocr_evt_tx, ocr_rx) = mpsc::channel();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let cfg = AppConfig {
+        ocr_auto_copy: true,
+        ocr_only_mode: true,
+        ocr_auto_translate: true,
+        history_retain_mode: true,
+        ..AppConfig::default()
+    };
+
+    let mut app = TranslatorApp {
+        endpoint_draft: cfg.azure_endpoint.clone(),
+        region_draft: cfg.azure_region.clone(),
+        config: cfg,
+        config_store: None,
+        quota_store: None,
+        fallback_quota: QuotaUsage::default(),
+        cred_store,
+        loaded_system_fonts: HashMap::new(),
+        loaded_cjk_fallback_fonts: Vec::new(),
+        applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+        applied_theme_key: None,
+        direction: LanguageDirection::AutoJaEn,
+        query_mode: QueryMode::Auto,
+        input_text: String::new(),
+        ime_preedit_active: false,
+        suppress_ime_enter_until_release: false,
+        result_view: ResultView::Empty,
+        history_log: HistoryLog::new(),
+        hide_source_text: false,
+        list_edit_mode: false,
+        pending_replace_entry_id: None,
+        in_flight_replace_entry_id: None,
+        last_deleted_entry: None,
+        drag_ghost_anchor: None,
+        scroll_history_to_bottom: false,
+        latched_context_words: HashMap::new(),
+        copy_feedback: None,
+        worker_tx,
+        worker_rx,
+        next_request_id: 1,
+        active_query_id: None,
+        active_conn_test_id: None,
+        show_settings_modal: false,
+        api_key_draft: String::new(),
+        show_api_key: false,
+        has_saved_api_key: true,
+        manual_quota_draft: "0".to_string(),
+        confirm_quota_reset: false,
+        status_message: String::new(),
+        status_is_error: false,
+        pending_programmatic_resize_frames: 0,
+        tray_handle: None,
+        window_hidden: Arc::new(AtomicBool::new(false)),
+        exit_requested: false,
+        recording_hotkey: None,
+        hotkey_record_hint: None,
+        toggle_hotkey_status: HotkeyRegStatus::Disabled,
+        ocr_hotkey_status: HotkeyRegStatus::Disabled,
+        capture_ctrl: None,
+        capture_rx,
+        ocr_tx,
+        ocr_evt_tx,
+        ocr_rx,
+        ocr_in_flight: false,
+        ocr_models_dir: PathBuf::from("models"),
+        ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
+        installed_ocr_models: Vec::new(),
+        active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
+        ocr_manifest_url_draft: String::new(),
+        ocr_manifest_fetch_in_flight: false,
+        active_ocr_download: None,
+        ctrl_v_down_latched: false,
+    };
+
+    let out1 = ctx.run(egui::RawInput::default(), |ctx| {
+        app.apply_ocr_inference_result(
+            ctx,
+            "トレイメニュー",
+            Ok("First OCR paragraph.".to_string()),
+        );
+    });
+    assert_eq!(app.input_text, "First OCR paragraph.");
+    assert!(
+        out1.platform_output
+            .commands
+            .contains(&egui::OutputCommand::CopyText(
+                "First OCR paragraph.".to_string()
+            ))
+    );
+    assert!(!app.show_settings_modal);
+    assert!(worker_cmd_rx.try_recv().is_err());
+    assert_eq!(app.history_log.len(), 1);
+    assert!(app.scroll_history_to_bottom);
+    assert!(matches!(
+        &app.result_view,
+        ResultView::OcrOnly { extracted_text, source_label }
+            if extracted_text == "First OCR paragraph." && source_label == "トレイメニュー"
+    ));
+
+    let out2 = ctx.run(egui::RawInput::default(), |ctx| {
+        app.apply_ocr_inference_result(
+            ctx,
+            "ホットキー",
+            Ok("Second OCR paragraph.".to_string()),
+        );
+    });
+    assert_eq!(app.input_text, "Second OCR paragraph.");
+    assert!(
+        out2.platform_output
+            .commands
+            .contains(&egui::OutputCommand::CopyText(
+                "Second OCR paragraph.".to_string()
+            ))
+    );
+    assert!(worker_cmd_rx.try_recv().is_err());
+    assert_eq!(app.history_log.len(), 2);
+    assert_eq!(
+        app.history_log.format_all_for_copy(false),
+        "First OCR paragraph.\n\nSecond OCR paragraph."
+    );
+
+    // Direct query invocation is also suppressed while `ocr_only_mode == true`.
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.start_query(ctx, false);
+    });
+    assert!(worker_cmd_rx.try_recv().is_err());
+}
+
+#[test]
+fn history_retain_mode_renders_multiple_entries_with_hide_source_and_zero_id_collisions() {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            split_orientation: SplitOrientation::TopBottom,
+            ..AppConfig::default()
+        },
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    // Seed active One-Shot Translation into empty `history_log` on `false -> true` retain toggle.
+    app.result_view = ResultView::Translation {
+        source_lang_badge: "EN".to_string(),
+        target_lang: "JA".to_string(),
+        cards: vec![SentenceCard {
+            index: 0,
+            source_text: "First source sentence.".to_string(),
+            translated_text: "1番目の訳文。".to_string(),
+        }],
+        fallback_from_dictionary: false,
+    };
+    app.set_history_retain_mode(true);
+    assert!(app.config.history_retain_mode);
+    assert_eq!(app.history_log.len(), 1);
+    let id1 = app.history_log.entries()[0].id;
+
+    // Append a second Translation entry (also having `card.index == 0`), an OcrOnly entry, and a DictionarySummary entry.
+    let id2 = app.history_log.push(HistoryEntryKind::Translation {
+        source_lang_badge: "EN".to_string(),
+        target_lang: "JA".to_string(),
+        cards: vec![SentenceCard {
+            index: 0,
+            source_text: "Second source sentence.".to_string(),
+            translated_text: "2番目の訳文。".to_string(),
+        }],
+        fallback_from_dictionary: false,
+    });
+    let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Raw OCR line stays visible.".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    let id4 = app.history_log.push(HistoryEntryKind::DictionarySummary {
+        source_lang_badge: "EN".to_string(),
+        target_lang: "JA".to_string(),
+        headword: "override".to_string(),
+        groups: vec![DictionarySummaryGroup {
+            pos_label: "NOUN".to_string(),
+            terms: vec!["上書き".to_string()],
+        }],
+    });
+    assert_eq!([id1, id2, id3, id4], [1, 2, 3, 4]);
+    app.scroll_history_to_bottom = true;
+
+    // Verify compact minimum viewport width (420.0 x 360.0 in TopBottom orientation) renders full App cleanly.
+    let mut frame = eframe::Frame::_new_kittest();
+    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+    for hide_src in [false, true] {
+        app.hide_source_text = hide_src;
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(min_viewport),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                eframe::App::update(&mut app, ctx, &mut frame);
+            });
+        }
+    }
+    assert!(!app.scroll_history_to_bottom);
+
+    // Render all 4 entries directly to measure heights across `hide_source_text = false` vs `true`
+    // and verify primary clicks hit Entry #2's copy button (`card.index == 0`) with zero ID collision against Entry #1 (`card.index == 0`).
+    let test_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 720.0));
+    let mut latched = HashMap::new();
+
+    let mut run_entries_pass = |hide_source: bool, events: Vec<egui::Event>| {
+        let mut trans1_h = 0.0_f32;
+        let mut trans2_copy_rect = Rect::NOTHING;
+        let mut ocr_h = 0.0_f32;
+        let mut dict_h = 0.0_f32;
+        let mut copy_feedback = None;
+        let mut deferred = None;
+        let mut status = None;
+
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(test_rect),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let ptr = ctx
+                        .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
+                    for entry in app.history_log.entries() {
+                        let row_resp = ui.push_id(("history_entry", entry.id), |ui| {
+                            match &entry.kind {
+                                HistoryEntryKind::Translation { cards, .. } => {
+                                    let r = render_sentence_card(
+                                        ui,
+                                        ctx,
+                                        &cards[0],
+                                        Some(entry.id),
+                                        hide_source,
+                                        true,
+                                        false,
+                                        15.0,
+                                        ptr,
+                                        &mut latched,
+                                        &mut copy_feedback,
+                                        &mut deferred,
+                                        &mut status,
+                                    );
+                                    if entry.id == id2 {
+                                        trans2_copy_rect = r.rect;
+                                    }
+                                }
+                                HistoryEntryKind::OcrOnly {
+                                    extracted_text,
+                                    source_label,
+                                } => {
+                                    let _ = render_ocr_only_card(
+                                        ui,
+                                        ctx,
+                                        extracted_text,
+                                        source_label,
+                                        Some(entry.id),
+                                        true,
+                                        false,
+                                        15.0,
+                                        &mut copy_feedback,
+                                        &mut deferred,
+                                        &mut status,
+                                    );
+                                }
+                                HistoryEntryKind::DictionarySummary {
+                                    source_lang_badge,
+                                    target_lang,
+                                    headword,
+                                    groups,
+                                } => {
+                                    let _ = render_dictionary_summary_card(
+                                        ui,
+                                        ctx,
+                                        entry,
+                                        source_lang_badge,
+                                        target_lang,
+                                        headword,
+                                        groups,
+                                        true,
+                                        false,
+                                        15.0,
+                                        &mut copy_feedback,
+                                        &mut status,
+                                    );
+                                }
+                            }
+                        });
+                        if entry.id == id1 {
+                            trans1_h = row_resp.response.rect.height();
+                        } else if entry.id == id3 {
+                            ocr_h = row_resp.response.rect.height();
+                        } else if entry.id == id4 {
+                            dict_h = row_resp.response.rect.height();
+                        }
+                    }
+                });
+            },
+        );
+        (
+            trans1_h,
+            trans2_copy_rect,
+            ocr_h,
+            dict_h,
+            copy_feedback,
+            out,
+        )
+    };
+
+    let (t1_full_h, _, ocr_full_h, dict_full_h, _, _) =
+        run_entries_pass(false, Vec::new());
+    let (t1_hidden_h, _, ocr_hidden_h, dict_hidden_h, _, _) =
+        run_entries_pass(true, Vec::new());
+
+    assert!(
+        t1_hidden_h < t1_full_h - 8.0,
+        "Translation card should shrink when hide_source_text=true ({t1_hidden_h} vs {t1_full_h})"
+    );
+    assert!(
+        (ocr_hidden_h - ocr_full_h).abs() < 0.5,
+        "OcrOnly card must remain visible when hide_source_text=true"
+    );
+    assert!(
+        (dict_hidden_h - dict_full_h).abs() < 0.5,
+        "DictionarySummary card must remain visible when hide_source_text=true"
+    );
+
+    // Re-establish `hide_source = false` widget rects in egui memory, then click Entry #2's
+    // SentenceCard(index=0) copy button -> must copy Entry #2 (NOT Entry #1).
+    let (_, copy2_rect, _, _, _, _) = run_entries_pass(false, Vec::new());
+    let target = copy2_rect.center();
+    let _ = run_entries_pass(
+        false,
+        vec![
+            egui::Event::PointerMoved(target),
+            egui::Event::PointerButton {
+                pos: target,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let (_, _, _, _, feedback, release_out) = run_entries_pass(
+        false,
+        vec![
+            egui::Event::PointerMoved(target),
+            egui::Event::PointerButton {
+                pos: target,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(feedback, Some(CopyTargetId::HistorySentenceCard(id2, 0)));
+    assert!(
+        release_out
+            .platform_output
+            .commands
+            .contains(&egui::OutputCommand::CopyText("2番目の訳文。".to_string()))
+    );
+
+    // Clear-All empties `history_log` and resets `result_view` to `Empty`.
+    app.clear_all_outputs();
+    assert!(app.history_log.is_empty());
+    assert!(matches!(app.result_view, ResultView::Empty));
+    assert_eq!(app.status_message, "出力履歴をクリアしました。");
+}
+
+fn read_test_result_pane_metrics(ctx: &egui::Context) -> TestResultPaneMetrics {
+    ctx.data(|d| {
+        d.get_temp::<TestResultPaneMetrics>(Id::new("test_result_pane_metrics"))
+            .unwrap_or_default()
+    })
+}
+
+#[test]
+fn list_edit_mode_toggle_visibility_and_auto_reset_lifecycle() {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            split_orientation: SplitOrientation::TopBottom,
+            history_retain_mode: false,
+            ..AppConfig::default()
+        },
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+    let mut run_app_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(min_viewport),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(app, ctx, &mut frame);
+            },
+        );
+        read_test_result_pane_metrics(&ctx)
+    };
+
+    // 1. When `history_retain_mode == false`, `"編集"` pill is completely absent.
+    let _ = run_app_pass(&mut app, Vec::new());
+    let m_no_retain = run_app_pass(&mut app, Vec::new());
+    assert!(
+        m_no_retain.edit_pill_rect.is_none(),
+        "Edit pill must be hidden when history_retain_mode == false"
+    );
+
+    // 2. Enable `history_retain_mode = true` and populate entries: `"編集"` pill appears and
+    // fits cleanly on a single row within the 420.0 px minimum viewport width without overlap.
+    app.set_history_retain_mode(true);
+    let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Sample row 1".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    let _ = run_app_pass(&mut app, Vec::new());
+    let m_retain = run_app_pass(&mut app, Vec::new());
+    let edit_rect = m_retain
+        .edit_pill_rect
+        .expect("Edit pill must appear when history_retain_mode == true");
+
+    assert!(m_retain.retain_pill_rect.min.x >= 0.0);
+    assert!(m_retain.retain_pill_rect.max.x <= m_retain.hide_source_pill_rect.min.x + 0.5);
+    assert!(m_retain.hide_source_pill_rect.max.x <= edit_rect.min.x + 0.5);
+    assert!(
+        edit_rect.max.x < m_retain.copy_all_rect.min.x,
+        "Edit pill ({edit_rect:?}) overlapped Copy-All ({:?}) at 420px width",
+        m_retain.copy_all_rect
+    );
+    assert!(m_retain.copy_all_rect.max.x <= m_retain.clear_all_rect.min.x + 0.5);
+    assert!(
+        m_retain.clear_all_rect.max.x <= 420.0,
+        "Clear-All overflowed 420px viewport: {:?}",
+        m_retain.clear_all_rect
+    );
+    assert!((edit_rect.center().y - m_retain.retain_pill_rect.center().y).abs() < 0.5);
+    assert!((edit_rect.center().y - m_retain.clear_all_rect.center().y).abs() < 0.5);
+
+    // 3. Click `"編集"` pill on -> verify session-only (zero persistence in serialized AppConfig).
+    let edit_center = edit_rect.center();
+    let _ = run_app_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(edit_center),
+            egui::Event::PointerButton {
+                pos: edit_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_app_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(edit_center),
+            egui::Event::PointerButton {
+                pos: edit_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(app.list_edit_mode);
+    app.toggle_redo_history_entry(&ctx, id1);
+    assert_eq!(app.pending_replace_entry_id, Some(id1));
+
+    let serialized_cfg =
+        serde_json::to_string(&app.config).expect("AppConfig serialization must succeed");
+    assert!(!serialized_cfg.contains("list_edit_mode"));
+    assert!(!serialized_cfg.contains("pending_replace"));
+
+    // 4. Escape key cancels `pending_replace_entry_id` without exiting `list_edit_mode`.
+    let _ = run_app_pass(
+        &mut app,
+        vec![egui::Event::Key {
+            key: Key::Escape,
+            physical_key: Some(Key::Escape),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert!(app.list_edit_mode);
+    assert_eq!(app.pending_replace_entry_id, None);
+    assert_eq!(app.status_message, "ロウの差し替え待機を解除しました。");
+
+    // 5. Toggling `"編集"` off resets `list_edit_mode` and `pending_replace_entry_id`.
+    app.toggle_redo_history_entry(&ctx, id1);
+    assert_eq!(app.pending_replace_entry_id, Some(id1));
+    app.set_list_edit_mode(false);
+    assert!(!app.list_edit_mode);
+    assert_eq!(app.pending_replace_entry_id, None);
+
+    // 6. Toggling `"履歴保持"` off resets `list_edit_mode` and `pending_replace_entry_id`.
+    app.set_list_edit_mode(true);
+    app.toggle_redo_history_entry(&ctx, id1);
+    assert!(app.list_edit_mode);
+    assert_eq!(app.pending_replace_entry_id, Some(id1));
+    app.set_history_retain_mode(false);
+    assert!(!app.list_edit_mode);
+    assert_eq!(app.pending_replace_entry_id, None);
+
+    // 7. Clicking Clear-All (`clear_all_outputs`) resets `list_edit_mode` and `pending_replace_entry_id`.
+    app.set_history_retain_mode(true);
+    app.set_list_edit_mode(true);
+    app.toggle_redo_history_entry(&ctx, id1);
+    app.clear_all_outputs();
+    assert!(!app.list_edit_mode);
+    assert_eq!(app.pending_replace_entry_id, None);
+    assert!(app.history_log.is_empty());
+}
+
+#[test]
+fn list_edit_mode_delete_and_in_place_redo_via_ocr_only_and_re_ocr() {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+    let (worker_tx, worker_cmd_rx) = mpsc::channel();
+    let (_worker_evt_tx, worker_rx) = mpsc::channel();
+    let (_capture_tx, capture_rx) = mpsc::channel();
+    let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
+    let (ocr_evt_tx, ocr_rx) = mpsc::channel();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let cfg = AppConfig {
+        split_orientation: SplitOrientation::TopBottom,
+        ocr_only_mode: true,
+        history_retain_mode: true,
+        ..AppConfig::default()
+    };
+
+    let mut app = TranslatorApp {
+        endpoint_draft: cfg.azure_endpoint.clone(),
+        region_draft: cfg.azure_region.clone(),
+        config: cfg,
+        config_store: None,
+        quota_store: None,
+        fallback_quota: QuotaUsage::default(),
+        cred_store,
+        loaded_system_fonts: HashMap::new(),
+        loaded_cjk_fallback_fonts: Vec::new(),
+        applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+        applied_theme_key: None,
+        direction: LanguageDirection::AutoJaEn,
+        query_mode: QueryMode::Auto,
+        input_text: String::new(),
+        ime_preedit_active: false,
+        suppress_ime_enter_until_release: false,
+        result_view: ResultView::Empty,
+        history_log: HistoryLog::new(),
+        hide_source_text: false,
+        list_edit_mode: true,
+        pending_replace_entry_id: None,
+        in_flight_replace_entry_id: None,
+        last_deleted_entry: None,
+        drag_ghost_anchor: None,
+        scroll_history_to_bottom: false,
+        latched_context_words: HashMap::new(),
+        copy_feedback: None,
+        worker_tx,
+        worker_rx,
+        next_request_id: 1,
+        active_query_id: None,
+        active_conn_test_id: None,
+        show_settings_modal: false,
+        api_key_draft: String::new(),
+        show_api_key: false,
+        has_saved_api_key: true,
+        manual_quota_draft: "0".to_string(),
+        confirm_quota_reset: false,
+        status_message: String::new(),
+        status_is_error: false,
+        pending_programmatic_resize_frames: 0,
+        tray_handle: None,
+        window_hidden: Arc::new(AtomicBool::new(false)),
+        exit_requested: false,
+        recording_hotkey: None,
+        hotkey_record_hint: None,
+        toggle_hotkey_status: HotkeyRegStatus::Disabled,
+        ocr_hotkey_status: HotkeyRegStatus::Disabled,
+        capture_ctrl: None,
+        capture_rx,
+        ocr_tx,
+        ocr_evt_tx,
+        ocr_rx,
+        ocr_in_flight: false,
+        ocr_models_dir: PathBuf::from("models"),
+        ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
+        installed_ocr_models: Vec::new(),
+        active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
+        ocr_manifest_url_draft: String::new(),
+        ocr_manifest_fetch_in_flight: false,
+        active_ocr_download: None,
+        ctrl_v_down_latched: false,
+    };
+
+    let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Row 1 text".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Row 2 typo".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Row 3 text".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 640.0));
+    let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(app, ctx, &mut frame);
+            },
+        );
+        read_test_result_pane_metrics(&ctx)
+    };
+
+    // 1. Click Redo button on `row2` -> loads `row2` text into `input_text` and arms `id2`.
+    let metrics = run_pass(&mut app, Vec::new());
+    assert_eq!(metrics.editable_rows.len(), 3);
+    let redo2_center = metrics.editable_rows[1].redo_rect.center();
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(redo2_center),
+            egui::Event::PointerButton {
+                pos: redo2_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(redo2_center),
+            egui::Event::PointerButton {
+                pos: redo2_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(app.pending_replace_entry_id, Some(id2));
+    assert_eq!(app.input_text, "Row 2 typo");
+
+    // 2. Edit text and commit via `Ctrl+Enter` in `OCRのみ` mode -> zero Azure API calls,
+    // preserves `[id1, id2, id3]` order and `id2`, and does not scroll to bottom.
+    app.input_text = "Row 2 fixed locally".to_string();
+    let _ = run_pass(&mut app, Vec::new());
+    let _ = run_pass(
+        &mut app,
+        vec![enter_key_event(Modifiers::CTRL)],
+    );
+    assert_eq!(app.pending_replace_entry_id, None);
+    assert!(!app.scroll_history_to_bottom);
+    assert!(
+        worker_cmd_rx.try_recv().is_err(),
+        "OCR-only in-place text commit must dispatch zero Azure worker commands"
+    );
+    assert_eq!(
+        app.history_log
+            .entries()
+            .iter()
+            .map(|e| (e.id, extract_entry_redo_input_text(e)))
+            .collect::<Vec<_>>(),
+        vec![
+            (id1, "Row 1 text".to_string()),
+            (id2, "Row 2 fixed locally".to_string()),
+            (id3, "Row 3 text".to_string()),
+        ]
+    );
+
+    // 3. Re-arm Redo on `row2` and apply a re-OCR capture result -> overwrites `row2` in place
+    // without growing `history_log` to 4 entries.
+    app.toggle_redo_history_entry(&ctx, id2);
+    assert_eq!(app.pending_replace_entry_id, Some(id2));
+    assert_eq!(app.input_text, "Row 2 fixed locally");
+
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.apply_ocr_inference_result(
+            ctx,
+            "再キャプチャ",
+            Ok("Row 2 re-captured OCR".to_string()),
+        );
+    });
+    assert_eq!(app.pending_replace_entry_id, None);
+    assert!(!app.scroll_history_to_bottom);
+    assert!(worker_cmd_rx.try_recv().is_err());
+    assert_eq!(app.history_log.len(), 3);
+    assert_eq!(
+        app.history_log
+            .entries()
+            .iter()
+            .map(|e| (e.id, extract_entry_redo_input_text(e)))
+            .collect::<Vec<_>>(),
+        vec![
+            (id1, "Row 1 text".to_string()),
+            (id2, "Row 2 re-captured OCR".to_string()),
+            (id3, "Row 3 text".to_string()),
+        ]
+    );
+
+    // 4. Delete `row1` via clicking its `×` delete button -> leaves `[id2, id3]`.
+    let metrics_before_del = run_pass(&mut app, Vec::new());
+    let del1_center = metrics_before_del.editable_rows[0].delete_rect.center();
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(del1_center),
+            egui::Event::PointerButton {
+                pos: del1_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(del1_center),
+            egui::Event::PointerButton {
+                pos: del1_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(
+        app.history_log
+            .entries()
+            .iter()
+            .map(|e| (e.id, extract_entry_redo_input_text(e)))
+            .collect::<Vec<_>>(),
+        vec![
+            (id2, "Row 2 re-captured OCR".to_string()),
+            (id3, "Row 3 text".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn list_edit_mode_in_place_redo_via_azure_translation_and_error_recovery() {
+    let ctx = egui::Context::default();
+    let (worker_tx, worker_cmd_rx) = mpsc::channel();
+    let (worker_evt_tx, worker_rx) = mpsc::channel();
+    let (_capture_tx, capture_rx) = mpsc::channel();
+    let (ocr_tx, _ocr_cmd_rx) = mpsc::channel();
+    let (ocr_evt_tx, ocr_rx) = mpsc::channel();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let cfg = AppConfig {
+        ocr_only_mode: false,
+        history_retain_mode: true,
+        ..AppConfig::default()
+    };
+
+    let mut app = TranslatorApp {
+        endpoint_draft: cfg.azure_endpoint.clone(),
+        region_draft: cfg.azure_region.clone(),
+        config: cfg,
+        config_store: None,
+        quota_store: None,
+        fallback_quota: QuotaUsage::default(),
+        cred_store,
+        loaded_system_fonts: HashMap::new(),
+        loaded_cjk_fallback_fonts: Vec::new(),
+        applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+        applied_theme_key: None,
+        direction: LanguageDirection::AutoJaEn,
+        query_mode: QueryMode::Auto,
+        input_text: String::new(),
+        ime_preedit_active: false,
+        suppress_ime_enter_until_release: false,
+        result_view: ResultView::Empty,
+        history_log: HistoryLog::new(),
+        hide_source_text: false,
+        list_edit_mode: true,
+        pending_replace_entry_id: None,
+        in_flight_replace_entry_id: None,
+        last_deleted_entry: None,
+        drag_ghost_anchor: None,
+        scroll_history_to_bottom: false,
+        latched_context_words: HashMap::new(),
+        copy_feedback: None,
+        worker_tx,
+        worker_rx,
+        next_request_id: 1,
+        active_query_id: None,
+        active_conn_test_id: None,
+        show_settings_modal: false,
+        api_key_draft: String::new(),
+        show_api_key: false,
+        has_saved_api_key: true,
+        manual_quota_draft: "0".to_string(),
+        confirm_quota_reset: false,
+        status_message: String::new(),
+        status_is_error: false,
+        pending_programmatic_resize_frames: 0,
+        tray_handle: None,
+        window_hidden: Arc::new(AtomicBool::new(false)),
+        exit_requested: false,
+        recording_hotkey: None,
+        hotkey_record_hint: None,
+        toggle_hotkey_status: HotkeyRegStatus::Disabled,
+        ocr_hotkey_status: HotkeyRegStatus::Disabled,
+        capture_ctrl: None,
+        capture_rx,
+        ocr_tx,
+        ocr_evt_tx,
+        ocr_rx,
+        ocr_in_flight: false,
+        ocr_models_dir: PathBuf::from("models"),
+        ocr_manifest: crate::ocr::manifest::builtin_models_manifest(),
+        installed_ocr_models: Vec::new(),
+        active_ocr_model_id_shared: Arc::new(Mutex::new("en-ocrs".to_string())),
+        ocr_manifest_url_draft: String::new(),
+        ocr_manifest_fetch_in_flight: false,
+        active_ocr_download: None,
+        ctrl_v_down_latched: false,
+    };
+
+    let make_trans = |src: &str, tgt: &str| HistoryEntryKind::Translation {
+        source_lang_badge: "EN".to_string(),
+        target_lang: "JA".to_string(),
+        cards: vec![SentenceCard {
+            index: 0,
+            source_text: src.to_string(),
+            translated_text: tgt.to_string(),
+        }],
+        fallback_from_dictionary: false,
+    };
+
+    let id1 = app.history_log.push(make_trans("First sentence.", "1文目。"));
+    let id2 = app
+        .history_log
+        .push(make_trans("Mispelled second sentence.", "誤字の2文目。"));
+    let id3 = app.history_log.push(make_trans("Third sentence.", "3文目。"));
+
+    // 1. Arm Redo on middle row `id2` and dispatch primary Azure query.
+    app.toggle_redo_history_entry(&ctx, id2);
+    assert_eq!(app.pending_replace_entry_id, Some(id2));
+    assert_eq!(app.input_text, "Mispelled second sentence.");
+
+    app.input_text = "Corrected second sentence with fixed spelling.".to_string();
+    app.start_query(&ctx, false);
+    assert_eq!(app.pending_replace_entry_id, None);
+    assert_eq!(app.in_flight_replace_entry_id, Some(id2));
+
+    let req1 = match worker_cmd_rx.try_recv() {
+        Ok(WorkerCommand::ExecuteQuery {
+            request_id,
+            input_text,
+            ..
+        }) => {
+            assert_eq!(input_text, "Corrected second sentence with fixed spelling.");
+            request_id
+        }
+        other => panic!("Expected first ExecuteQuery, got {}", other.is_ok()),
+    };
+
+    // 2. Simulate transient `QueryFailed` -> `pending_replace_entry_id` must be restored to `Some(id2)`!
+    worker_evt_tx
+        .send(WorkerEvent::QueryFailed {
+            request_id: req1,
+            error_message: "Simulated transient timeout".to_string(),
+            outcomes: Vec::new(),
+        })
+        .expect("send QueryFailed");
+    app.poll_worker_events();
+    assert_eq!(app.active_query_id, None);
+    assert_eq!(app.in_flight_replace_entry_id, None);
+    assert_eq!(
+        app.pending_replace_entry_id,
+        Some(id2),
+        "Armed replacement slot must be restored on QueryFailed"
+    );
+    assert_eq!(app.history_log.len(), 3);
+
+    // 3. Retry primary query and simulate `TranslationDone` -> overwrites `id2` at index `1`
+    // without appending to index `3` or scrolling to bottom.
+    app.start_query(&ctx, false);
+    let req2 = match worker_cmd_rx.try_recv() {
+        Ok(WorkerCommand::ExecuteQuery { request_id, .. }) => request_id,
+        other => panic!("Expected retry ExecuteQuery, got {}", other.is_ok()),
+    };
+    assert_eq!(app.pending_replace_entry_id, None);
+    assert_eq!(app.in_flight_replace_entry_id, Some(id2));
+
+    worker_evt_tx
+        .send(WorkerEvent::TranslationDone {
+            request_id: req2,
+            source_lang_badge: "EN".to_string(),
+            target_lang: "JA".to_string(),
+            cards: vec![SentenceCard {
+                index: 0,
+                source_text: "Corrected second sentence with fixed spelling.".to_string(),
+                translated_text: "修正された2文目。".to_string(),
+            }],
+            fallback_from_dictionary: false,
+            outcomes: Vec::new(),
+        })
+        .expect("send TranslationDone");
+    app.poll_worker_events();
+
+    assert_eq!(app.pending_replace_entry_id, None);
+    assert_eq!(app.in_flight_replace_entry_id, None);
+    assert!(!app.scroll_history_to_bottom);
+    assert_eq!(app.history_log.len(), 3);
+    assert_eq!(
+        app.history_log
+            .entries()
+            .iter()
+            .map(|e| (e.id, format_entry_primary_text(e)))
+            .collect::<Vec<_>>(),
+        vec![
+            (id1, "1文目。".to_string()),
+            (id2, "修正された2文目。".to_string()),
+            (id3, "3文目。".to_string()),
+        ]
+    );
+    assert_eq!(
+        app.status_message,
+        "選択中の履歴ロウを再翻訳して上書きしました。"
+    );
+}
+
+#[test]
+fn list_edit_mode_drag_grip_reorders_rows_via_egui_dnd() {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            split_orientation: SplitOrientation::TopBottom,
+            history_retain_mode: true,
+            ..AppConfig::default()
+        },
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    app.set_list_edit_mode(true);
+
+    let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "First bubble".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Second bubble".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Third bubble".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    assert_eq!([id1, id2, id3], [1, 2, 3]);
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 640.0));
+    let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let mut active_payload = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(app, ctx, &mut frame);
+                active_payload =
+                    egui::DragAndDrop::payload::<DraggedHistoryRow>(ctx).map(|p| *p);
+            },
+        );
+        (read_test_result_pane_metrics(&ctx), active_payload)
+    };
+
+    // Pass 1: Establish initial widget rects for all 3 editable rows.
+    let _ = run_pass(&mut app, Vec::new());
+    let (initial_metrics, _) = run_pass(&mut app, Vec::new());
+    assert_eq!(initial_metrics.editable_rows.len(), 3);
+    assert_eq!(
+        initial_metrics
+            .editable_rows
+            .iter()
+            .map(|r| r.entry_id)
+            .collect::<Vec<_>>(),
+        vec![id1, id2, id3]
+    );
+
+    let grip0 = initial_metrics.editable_rows[0].grip_rect.center();
+    let below_row2 = Pos2::new(
+        grip0.x,
+        initial_metrics.editable_rows[2].outer_rect.center().y + 16.0,
+    );
+
+    // Pass 2: Move pointer onto row 0's drag grip handle and press Primary button.
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(grip0),
+            egui::Event::PointerButton {
+                pos: grip0,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+
+    // Pass 3: Drag pointer below row 2's midpoint -> `DraggedHistoryRow(id1)` payload is active.
+    let (_, mid_drag_payload) =
+        run_pass(&mut app, vec![egui::Event::PointerMoved(below_row2)]);
+    assert_eq!(mid_drag_payload, Some(DraggedHistoryRow(id1)));
+
+    // Pass 4: Release Primary button below row 2 -> row 0 moves to bottom (`[id2, id3, id1]`).
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(below_row2),
+            egui::Event::PointerButton {
+                pos: below_row2,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+
+    assert_eq!(
+        app.history_log
+            .entries()
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        vec![id2, id3, id1]
+    );
+    assert_eq!(app.status_message, "履歴ロウの順番を入れ替えました。");
+}
+
+#[test]
+fn list_edit_mode_delete_undo_bar_restores_middle_and_last_row_and_clears_on_scope_exit() {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            split_orientation: SplitOrientation::TopBottom,
+            history_retain_mode: true,
+            ..AppConfig::default()
+        },
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    app.set_list_edit_mode(true);
+
+    let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Row 1".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Row 2".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Row 3".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+    let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(min_viewport),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(app, ctx, &mut frame);
+            },
+        );
+        read_test_result_pane_metrics(&ctx)
+    };
+
+    // 1. Delete middle row `id2` -> Undo bar renders cleanly on 1 horizontal line inside 420.0 px width.
+    app.delete_history_entry(id2);
+    assert!(app.last_deleted_entry.is_some());
+    assert_eq!(
+        app.history_log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![id1, id3]
+    );
+
+    let _ = run_pass(&mut app, Vec::new());
+    let bar_metrics = run_pass(&mut app, Vec::new());
+    let bar_rect = bar_metrics
+        .undo_bar_rect
+        .expect("Undo bar must render after single-row deletion");
+    let restore_rect = bar_metrics
+        .undo_restore_btn_rect
+        .expect("Restore button must render in Undo bar");
+    let dismiss_rect = bar_metrics
+        .undo_dismiss_btn_rect
+        .expect("Dismiss button must render in Undo bar");
+
+    assert!(bar_rect.min.x >= 0.0 && bar_rect.max.x <= 420.0);
+    assert!(
+        bar_rect.height() <= 38.0,
+        "Undo bar wrapped onto multiple lines at 420px width: {bar_rect:?}"
+    );
+    assert!(restore_rect.max.x < dismiss_rect.min.x);
+    assert!(dismiss_rect.max.x <= bar_rect.max.x);
+    assert!((restore_rect.center().y - dismiss_rect.center().y).abs() < 0.5);
+
+    let serialized_cfg =
+        serde_json::to_string(&app.config).expect("AppConfig serialization must succeed");
+    assert!(!serialized_cfg.contains("last_deleted"));
+
+    // Click `"元に戻す"` -> restores `id2` back to index `1` with its original `HistoryEntryId`.
+    let restore_center = restore_rect.center();
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(restore_center),
+            egui::Event::PointerButton {
+                pos: restore_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(restore_center),
+            egui::Event::PointerButton {
+                pos: restore_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(app.last_deleted_entry.is_none());
+    assert!(!app.scroll_history_to_bottom);
+    assert_eq!(
+        app.history_log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![id1, id2, id3]
+    );
+
+    // 2. Deleting the sole remaining row in a 1-entry list still renders the Undo bar while
+    // `history_log.is_empty()`, and clicking `"元に戻す"` restores that sole row.
+    assert!(app.history_log.remove_by_id(id2));
+    assert!(app.history_log.remove_by_id(id3));
+    assert_eq!(app.history_log.len(), 1);
+
+    app.delete_history_entry(id1);
+    assert!(app.history_log.is_empty());
+    assert!(matches!(app.result_view, ResultView::Empty));
+
+    let _ = run_pass(&mut app, Vec::new());
+    let empty_metrics = run_pass(&mut app, Vec::new());
+    let sole_restore_center = empty_metrics
+        .undo_restore_btn_rect
+        .expect("Undo bar must remain visible after deleting sole row")
+        .center();
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(sole_restore_center),
+            egui::Event::PointerButton {
+                pos: sole_restore_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(sole_restore_center),
+            egui::Event::PointerButton {
+                pos: sole_restore_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(app.history_log.len(), 1);
+    assert_eq!(app.history_log.entries()[0].id, id1);
+    assert!(!matches!(app.result_view, ResultView::Empty));
+
+    // 3. Dismiss `×` button clears `last_deleted_entry` while staying in `list_edit_mode`.
+    app.delete_history_entry(id1);
+    assert!(app.last_deleted_entry.is_some());
+    let _ = run_pass(&mut app, Vec::new());
+    let dismiss_center = run_pass(&mut app, Vec::new())
+        .undo_dismiss_btn_rect
+        .expect("Dismiss button present")
+        .center();
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(dismiss_center),
+            egui::Event::PointerButton {
+                pos: dismiss_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(dismiss_center),
+            egui::Event::PointerButton {
+                pos: dismiss_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(app.list_edit_mode);
+    assert!(app.last_deleted_entry.is_none());
+
+    // 4. Automatic discard hooks on `set_list_edit_mode(false)`, `set_history_retain_mode(false)`, and `clear_all_outputs()`.
+    let id_a = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Temp A".to_string(),
+        source_label: String::new(),
+    });
+    app.delete_history_entry(id_a);
+    assert!(app.last_deleted_entry.is_some());
+    app.set_list_edit_mode(false);
+    assert!(app.last_deleted_entry.is_none());
+
+    app.set_list_edit_mode(true);
+    let id_b = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Temp B".to_string(),
+        source_label: String::new(),
+    });
+    app.delete_history_entry(id_b);
+    assert!(app.last_deleted_entry.is_some());
+    app.set_history_retain_mode(false);
+    assert!(app.last_deleted_entry.is_none());
+
+    app.set_history_retain_mode(true);
+    app.set_list_edit_mode(true);
+    let id_c = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Temp C".to_string(),
+        source_label: String::new(),
+    });
+    app.delete_history_entry(id_c);
+    assert!(app.last_deleted_entry.is_some());
+    app.clear_all_outputs();
+    assert!(app.last_deleted_entry.is_none());
+}
+
+#[test]
+fn list_edit_mode_ctrl_z_restores_deleted_row_only_when_text_input_unfocused() {
+    let ctx = egui::Context::default();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            split_orientation: SplitOrientation::TopBottom,
+            history_retain_mode: true,
+            ..AppConfig::default()
+        },
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    app.set_list_edit_mode(true);
+
+    let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "First row".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Second row".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    app.delete_history_entry(id1);
+    assert!(app.last_deleted_entry.is_some());
+    assert_eq!(app.history_log.len(), 1);
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 480.0));
+    let ctrl_z_press = || egui::Event::Key {
+        key: Key::Z,
+        physical_key: Some(Key::Z),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::CTRL,
+    };
+    let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(app, ctx, &mut frame);
+            },
+        );
+    };
+
+    // 1. Focus `INPUT_TEXT_EDIT_ID` -> `Ctrl+Z` must NOT hijack text undo or trigger row restoration.
+    let input_id = Id::new(INPUT_TEXT_EDIT_ID);
+    run_pass(&mut app, Vec::new());
+    ctx.memory_mut(|m| m.request_focus(input_id));
+    run_pass(&mut app, Vec::new());
+    assert!(ctx.memory(|m| m.has_focus(input_id)));
+    assert!(ctx.wants_keyboard_input());
+
+    run_pass(&mut app, vec![ctrl_z_press()]);
+    assert!(
+        app.last_deleted_entry.is_some(),
+        "Ctrl+Z while TextEdit is focused must not consume deleted row undo"
+    );
+    assert_eq!(
+        app.history_log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![id2]
+    );
+
+    // 2. Unfocus `INPUT_TEXT_EDIT_ID` -> `Ctrl+Z` restores `id1` back to index `0`.
+    ctx.memory_mut(|m| m.surrender_focus(input_id));
+    run_pass(&mut app, Vec::new());
+    assert!(!ctx.memory(|m| m.has_focus(input_id)));
+    assert!(!ctx.wants_keyboard_input());
+
+    run_pass(&mut app, vec![ctrl_z_press()]);
+    assert!(app.last_deleted_entry.is_none());
+    assert_eq!(
+        app.history_log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![id1, id2]
+    );
+    assert_eq!(
+        app.status_message,
+        "削除した履歴ロウを元の位置に復元しました。"
+    );
+}
+
+#[test]
+fn list_edit_mode_active_drag_renders_non_interactable_translucent_ghost_with_clamped_preview()
+{
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            split_orientation: SplitOrientation::TopBottom,
+            history_retain_mode: true,
+            ..AppConfig::default()
+        },
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    app.set_list_edit_mode(true);
+
+    let nine_lines = (1..=9)
+        .map(|n| format!("Paragraph line #{n} inside tall speech bubble capture."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: nine_lines,
+        source_label: "ホットキー".to_string(),
+    });
+    let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Short row 2".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+    let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Short row 3".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 760.0));
+    let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let mut hit_layer_at_ptr = None;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(app, ctx, &mut frame);
+                if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+                    hit_layer_at_ptr = ctx.layer_id_at(pos);
+                }
+            },
+        );
+        (read_test_result_pane_metrics(&ctx), hit_layer_at_ptr)
+    };
+
+    // Pass 1: Establish initial layout and measure tall un-clamped 9-line row 0.
+    let _ = run_pass(&mut app, Vec::new());
+    let (initial_metrics, _) = run_pass(&mut app, Vec::new());
+    assert!(initial_metrics.drag_ghost_rect.is_none());
+    let row0_outer = initial_metrics.editable_rows[0].outer_rect;
+    assert!(
+        row0_outer.height() > 150.0,
+        "Expected tall 9-line source row, got {row0_outer:?}"
+    );
+
+    let grip0 = initial_metrics.editable_rows[0].grip_rect.center();
+    let below_row2 = Pos2::new(
+        grip0.x,
+        initial_metrics.editable_rows[2].outer_rect.center().y + 18.0,
+    );
+
+    // Pass 2: Press Primary button on row 0's grip handle.
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(grip0),
+            egui::Event::PointerButton {
+                pos: grip0,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+
+    // Pass 3: Drag below row 2 while `primary_down` is true -> floating ghost card renders
+    // with matching width, 3-line clamped compact height, and `.interactable(false)` hit-testing.
+    let (drag_metrics, hit_layer) =
+        run_pass(&mut app, vec![egui::Event::PointerMoved(below_row2)]);
+    let ghost_rect = drag_metrics
+        .drag_ghost_rect
+        .expect("Floating drag ghost card must render during active drag");
+
+    assert!(
+        (ghost_rect.width() - row0_outer.width()).abs() < 2.0,
+        "Ghost width ({}) must match source row width ({})",
+        ghost_rect.width(),
+        row0_outer.width()
+    );
+    assert!(
+        ghost_rect.height() < 115.0 && ghost_rect.height() < row0_outer.height() * 0.65,
+        "Ghost height ({}) must be clamped to 3-line preview vs tall row ({})",
+        ghost_rect.height(),
+        row0_outer.height()
+    );
+    assert_ne!(
+        hit_layer.map(|l| l.id),
+        Some(Id::new("history_dnd_floating_ghost_card")),
+        "Non-interactable floating ghost must never intercept pointer hit-testing"
+    );
+
+    // Pass 4: Release Primary button -> ghost disappears and drop reordering completes cleanly.
+    let (post_drop_metrics, _) = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(below_row2),
+            egui::Event::PointerButton {
+                pos: below_row2,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(post_drop_metrics.drag_ghost_rect.is_none());
+    assert!(app.drag_ghost_anchor.is_none());
+    assert_eq!(
+        app.history_log.entries().iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![id2, id3, id1]
+    );
+}
+
+#[test]
+fn input_header_ocr_model_selector_fits_420px_and_switches_installed_models() {
+    use crate::ocr::manifest::{
+        MANIFEST_CACHE_FILENAME, ModelFileRole, ModelFileSpec, OcrEngineType,
+    };
+    use crate::ocr::storage::{
+        InstalledFileRecord, InstalledModelConfig, MODEL_CONFIG_FILENAME,
+    };
+    use std::sync::atomic::AtomicU64;
+
+    static APP_OCR_UI_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = APP_OCR_UI_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_root = std::env::temp_dir().join(format!(
+        "azure_translator_tool_app_ocr_selector_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_root);
+    fs::create_dir_all(&temp_root).unwrap();
+
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_root.clone());
+
+    let models_dir = temp_root.join("models");
+    fs::create_dir_all(&models_dir).unwrap();
+
+    // Seed cached remote manifest with a 2nd compatible `ocrs` profile + 1 unsupported `paddle_ctc` profile.
+    let cached_manifest = ModelsManifest {
+        schema_version: 1,
+        models: vec![
+            OcrModelCatalogEntry {
+                id: "en-fast-ocrs".to_string(),
+                display_name: "英語OCR (軽量プロファイル)".to_string(),
+                short_label: "英語(軽量)".to_string(),
+                description: "テスト用第2プロファイル".to_string(),
+                version: "1.0.0".to_string(),
+                min_app_version: "0.1.0".to_string(),
+                engine_type: OcrEngineType::Ocrs,
+                files: vec![
+                    ModelFileSpec {
+                        role: ModelFileRole::DetectionOnnx,
+                        filename: "det.onnx".to_string(),
+                        url: "https://example.com/det.onnx".to_string(),
+                        min_bytes: 16,
+                        approx_bytes: 32,
+                        sha256: None,
+                    },
+                    ModelFileSpec {
+                        role: ModelFileRole::RecognitionOnnx,
+                        filename: "rec.onnx".to_string(),
+                        url: "https://example.com/rec.onnx".to_string(),
+                        min_bytes: 16,
+                        approx_bytes: 32,
+                        sha256: None,
+                    },
+                ],
+                ..OcrModelCatalogEntry::default()
+            },
+            OcrModelCatalogEntry {
+                id: "ja-uninstalled-paddle".to_string(),
+                display_name: "日本語・英語 (未導入・Phase4)".to_string(),
+                short_label: "日英(標準)".to_string(),
+                description: "Phase 4 placeholder".to_string(),
+                version: "1.0.0".to_string(),
+                min_app_version: "0.2.0".to_string(),
+                engine_type: OcrEngineType::PaddleCtc,
+                files: vec![ModelFileSpec {
+                    role: ModelFileRole::RecognitionOnnx,
+                    filename: "rec.onnx".to_string(),
+                    url: "https://example.com/ja_rec.onnx".to_string(),
+                    min_bytes: 16,
+                    approx_bytes: 32,
+                    sha256: None,
+                }],
+                ..OcrModelCatalogEntry::default()
+            },
+        ],
+    };
+    fs::write(
+        models_dir.join(MANIFEST_CACHE_FILENAME),
+        serde_json::to_string_pretty(&cached_manifest).unwrap(),
+    )
+    .unwrap();
+
+    // Install both `"en-ocrs"` and `"en-fast-ocrs"` on disk (leaving `"ja-uninstalled-paddle"` uninstalled).
+    let en_dir = models_dir.join("en-ocrs");
+    fs::create_dir_all(&en_dir).unwrap();
+    let det_path_1 = en_dir.join("text-detection.onnx");
+    let rec_path_1 = en_dir.join("text-recognition.onnx");
+    fs::File::create(&det_path_1)
+        .unwrap()
+        .set_len(1_000_064)
+        .unwrap();
+    fs::File::create(&rec_path_1)
+        .unwrap()
+        .set_len(5_000_064)
+        .unwrap();
+    let en_cfg = InstalledModelConfig::from_catalog_entry(
+        &crate::ocr::manifest::builtin_en_ocrs_entry(),
+        vec![
+            InstalledFileRecord {
+                role: ModelFileRole::DetectionOnnx,
+                filename: "text-detection.onnx".to_string(),
+                bytes: 1_000_064,
+                sha256: None,
+            },
+            InstalledFileRecord {
+                role: ModelFileRole::RecognitionOnnx,
+                filename: "text-recognition.onnx".to_string(),
+                bytes: 5_000_064,
+                sha256: None,
+            },
+        ],
+    );
+    fs::write(
+        en_dir.join(MODEL_CONFIG_FILENAME),
+        serde_json::to_string_pretty(&en_cfg).unwrap(),
+    )
+    .unwrap();
+
+    let fast_dir = models_dir.join("en-fast-ocrs");
+    fs::create_dir_all(&fast_dir).unwrap();
+    fs::write(fast_dir.join("det.onnx"), [0xAA_u8; 64]).unwrap();
+    fs::write(fast_dir.join("rec.onnx"), [0xBB_u8; 64]).unwrap();
+    let fast_cfg = InstalledModelConfig::from_catalog_entry(
+        &cached_manifest.models[0],
+        vec![
+            InstalledFileRecord {
+                role: ModelFileRole::DetectionOnnx,
+                filename: "det.onnx".to_string(),
+                bytes: 64,
+                sha256: None,
+            },
+            InstalledFileRecord {
+                role: ModelFileRole::RecognitionOnnx,
+                filename: "rec.onnx".to_string(),
+                bytes: 64,
+                sha256: None,
+            },
+        ],
+    );
+    fs::write(
+        fast_dir.join(MODEL_CONFIG_FILENAME),
+        serde_json::to_string_pretty(&fast_cfg).unwrap(),
+    )
+    .unwrap();
+
+    let store = ConfigStore::with_dir(temp_root.clone()).unwrap();
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            split_orientation: SplitOrientation::TopBottom,
+            font_size: 22.0, // Test even at maximum 22.0 px user body font size!
+            ..AppConfig::default()
+        },
+        Some(store.clone()),
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    // Only the 2 installed compatible models appear in `installed_ocr_models` (dropdown & tray source).
+    let installed_ids: Vec<&str> = app
+        .installed_ocr_models
+        .iter()
+        .map(|m| m.config.id.as_str())
+        .collect();
+    assert_eq!(installed_ids, vec!["en-ocrs", "en-fast-ocrs"]);
+    assert_eq!(app.config.active_ocr_model_id, "en-ocrs");
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+    let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(min_viewport),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(app, ctx, &mut frame);
+            },
+        );
+        ctx.data(|d| {
+            d.get_temp::<TestInputPaneMetrics>(Id::new("test_input_pane_metrics"))
+                .unwrap_or_default()
+        })
+    };
+
+    let _ = run_pass(&mut app, Vec::new());
+    let m = run_pass(&mut app, Vec::new());
+
+    let ordered_rects = [
+        ("input_label", m.input_label_rect),
+        ("char_count", m.char_count_rect),
+        ("ocr_only_pill", m.ocr_only_pill_rect),
+        ("play_btn", m.play_btn_rect),
+        ("enter_toggle", m.enter_toggle_rect),
+        ("ocr_model_combo", m.ocr_model_combo_rect),
+        ("ocr_viewfinder", m.ocr_viewfinder_rect),
+        ("trash_clear", m.trash_clear_rect),
+    ];
+
+    let ref_center_y = m.ocr_viewfinder_rect.center().y;
+    for (name, r) in ordered_rects {
+        assert!(
+            r.width() > 8.0 && r.height() > 10.0,
+            "Expected valid Input-pane header rect for {name}, got {r:?}"
+        );
+        assert!(
+            r.min.x >= 0.0 && r.max.x <= 420.0,
+            "Input-pane header widget {name} ({r:?}) overflowed [0.0, 420.0] viewport"
+        );
+        assert!(
+            (r.center().y - ref_center_y).abs() < 1.5,
+            "Input-pane header widget {name} ({r:?}) wrapped off single row (ref_y={ref_center_y})"
+        );
+    }
+
+    for pair in ordered_rects.windows(2) {
+        let (left_name, left_r) = pair[0];
+        let (right_name, right_r) = pair[1];
+        assert!(
+            left_r.max.x <= right_r.min.x + 0.5,
+            "Input-pane header widgets {left_name} ({left_r:?}) and {right_name} ({right_r:?}) overlapped at 420px width"
+        );
+    }
+
+    // Open the OCR model ComboBox via pointer click and confirm clean rendering without ID clashes.
+    let combo_center = m.ocr_model_combo_rect.center();
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(combo_center),
+            egui::Event::PointerButton {
+                pos: combo_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(combo_center),
+            egui::Event::PointerButton {
+                pos: combo_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_pass(&mut app, Vec::new());
+
+    // Switch active installed model -> updates config, persisted config.json, and shared active-model state.
+    assert!(app.select_active_ocr_model("en-fast-ocrs"));
+    assert_eq!(app.config.active_ocr_model_id, "en-fast-ocrs");
+    assert_eq!(
+        *app.active_ocr_model_id_shared.lock().unwrap(),
+        "en-fast-ocrs"
+    );
+    assert_eq!(store.load().unwrap().active_ocr_model_id, "en-fast-ocrs");
+
+    // Attempting to select an uninstalled/unsupported model ID is safely rejected.
+    assert!(!app.select_active_ocr_model("ja-uninstalled-paddle"));
+    assert_eq!(app.config.active_ocr_model_id, "en-fast-ocrs");
+
+    // Verify tray snapshot builder reflects switched model and installed list.
+    let mut snap = crate::tray::TraySharedSnapshot::from_config(&app.config);
+    snap.installed_ocr_models = app
+        .installed_ocr_models
+        .iter()
+        .map(|m| (m.config.id.clone(), m.config.display_name.clone()))
+        .collect();
+    assert_eq!(snap.active_ocr_model_id, "en-fast-ocrs");
+    assert_eq!(snap.installed_ocr_models.len(), 2);
+}

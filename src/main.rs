@@ -8,6 +8,7 @@ mod config;
 mod credentials;
 mod history;
 mod icons;
+mod languages;
 mod ocr;
 mod quota;
 mod routing;
@@ -19,7 +20,9 @@ use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::app::TranslatorApp;
-use crate::config::{AppConfig, ConfigStore, SplitOrientation};
+use crate::config::{
+    AppConfig, ConfigStore, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SplitOrientation,
+};
 use crate::credentials::WinCredStore;
 use crate::icons::generate_app_icon_rgba;
 use crate::quota::QuotaStore;
@@ -75,7 +78,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Azure Translator Tool (v3.0 / F0)")
         .with_inner_size([initial_size[0], initial_size[1]])
-        .with_min_inner_size([420.0, 360.0])
+        .with_min_inner_size([MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT])
         .with_icon(Arc::new(app_icon));
 
     if config.always_on_top {

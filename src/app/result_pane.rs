@@ -7,7 +7,7 @@ use eframe::egui::Id;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, Align, Color32, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
-    TextFormat, Ui,
+    TextFormat, TextStyle, Ui,
 };
 
 use crate::alignment::{SentenceCard, extract_word_at_char};
@@ -21,7 +21,8 @@ use crate::icons::{
     example_toggle_badge_button, history_banner_dismiss_button, history_undo_action_button,
     retranslate_sentence_badge_button, toggle_pill_button,
 };
-use crate::routing::{LanguageDirection, QueryMode, normalize_input_lines};
+use crate::languages::{build_target_dropdown_groups, language_display_name};
+use crate::routing::{QueryMode, normalize_input_lines};
 
 use super::history_ui::{
     DraggedHistoryRow, render_card_context_menu, render_dictionary_summary_card,
@@ -85,6 +86,7 @@ pub(super) struct TestEditableRowRects {
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub(super) struct TestResultPaneMetrics {
+    pub(super) target_combo_rect: Rect,
     pub(super) retain_pill_rect: Rect,
     pub(super) hide_source_pill_rect: Rect,
     pub(super) edit_pill_rect: Option<Rect>,
@@ -101,6 +103,7 @@ pub(super) struct TestResultPaneMetrics {
 impl Default for TestResultPaneMetrics {
     fn default() -> Self {
         Self {
+            target_combo_rect: Rect::NOTHING,
             retain_pill_rect: Rect::NOTHING,
             hide_source_pill_rect: Rect::NOTHING,
             edit_pill_rect: None,
@@ -171,7 +174,18 @@ impl TranslatorApp {
         let all_copied = active_copy_target == Some(CopyTargetId::AllTranslations);
 
         ui.scope(|ui| {
-            ui.style_mut().spacing.item_spacing = egui::vec2(4.0, 4.0);
+            {
+                let style = ui.style_mut();
+                style.spacing.item_spacing = egui::vec2(4.0, 4.0);
+                style.spacing.button_padding = egui::vec2(6.0, 3.0);
+                style.spacing.interact_size.y = 26.0;
+                style
+                    .text_styles
+                    .insert(TextStyle::Body, FontId::proportional(12.5));
+                style
+                    .text_styles
+                    .insert(TextStyle::Button, FontId::proportional(12.0));
+            }
             ui.horizontal(|ui| {
                 let retain_active = self.config.history_retain_mode;
                 let retain_label = if retain_active && !self.history_log.is_empty() {
@@ -179,6 +193,91 @@ impl TranslatorApp {
                 } else {
                     "履歴保持".to_string()
                 };
+
+                let pill_w = |ui: &Ui, label: &str| -> f32 {
+                    let font_id = FontId::proportional(12.0);
+                    let tw = ui.fonts(|f| {
+                        f.layout_no_wrap(label.to_string(), font_id, Color32::WHITE)
+                            .size()
+                            .x
+                    });
+                    (tw + 14.0).ceil().max(48.0)
+                };
+                let retain_w = pill_w(ui, &retain_label);
+                let hide_src_w = pill_w(ui, "原文非表示");
+                let edit_w = if retain_active {
+                    4.0 + pill_w(ui, "編集")
+                } else {
+                    0.0
+                };
+                let right_cluster_w = 58.0 + 4.0 + 30.0;
+                let reserved_siblings =
+                    4.0 + retain_w + 4.0 + hide_src_w + edit_w + 6.0 + right_cluster_w;
+                let target_combo_w = (ui.available_width() - reserved_siblings).clamp(64.0, 136.0);
+
+                let ui_lang = self.config.ui_language.clone();
+                let (top_ui_lang, tgt_priority_group, tgt_remaining_group) =
+                    build_target_dropdown_groups(&ui_lang, &self.config.priority_languages);
+                let mut next_target_lang = self.target_lang.clone();
+
+                let tgt_combo_resp = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(target_combo_w, 26.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_max_width(target_combo_w);
+                            egui::ComboBox::from_id_salt("output_bar_target_lang")
+                                .width(target_combo_w)
+                                .truncate()
+                                .height(340.0)
+                                .selected_text(language_display_name(&next_target_lang, &ui_lang))
+                                .show_ui(ui, |ui| {
+                                    ui.set_min_width(220.0);
+                                    ui.selectable_value(
+                                        &mut next_target_lang,
+                                        top_ui_lang.code.to_string(),
+                                        language_display_name(top_ui_lang.code, &ui_lang),
+                                    );
+                                    if !tgt_priority_group.is_empty() {
+                                        ui.separator();
+                                        for info in &tgt_priority_group {
+                                            ui.selectable_value(
+                                                &mut next_target_lang,
+                                                info.code.to_string(),
+                                                language_display_name(info.code, &ui_lang),
+                                            );
+                                        }
+                                    }
+                                    if !tgt_remaining_group.is_empty() {
+                                        ui.separator();
+                                        for info in &tgt_remaining_group {
+                                            ui.selectable_value(
+                                                &mut next_target_lang,
+                                                info.code.to_string(),
+                                                language_display_name(info.code, &ui_lang),
+                                            );
+                                        }
+                                    }
+                                })
+                                .response
+                        },
+                    )
+                    .inner;
+                #[cfg(test)]
+                {
+                    test_metrics.target_combo_rect = tgt_combo_resp.rect;
+                }
+                if next_target_lang != self.target_lang {
+                    self.target_lang = next_target_lang;
+                    if self.config.pair_locked {
+                        self.save_config();
+                    }
+                }
+                tgt_combo_resp.on_hover_text(format!(
+                    "翻訳先言語: {}",
+                    language_display_name(&self.target_lang, &ui_lang)
+                ));
+
                 let retain_resp = toggle_pill_button(
                     ui,
                     &retain_label,
@@ -1133,12 +1232,7 @@ impl TranslatorApp {
                 }
                 DeferredUiAction::LookupWordInDictionary(word) => {
                     self.input_text = word;
-                    self.start_query_with_overrides(
-                        ctx,
-                        Some(LanguageDirection::AutoJaEn),
-                        Some(QueryMode::Auto),
-                        false,
-                    );
+                    self.start_query_with_overrides(ctx, None, None, Some(QueryMode::Auto), false);
                 }
                 DeferredUiAction::SetInputText(text) => {
                     self.input_text = text;

@@ -513,7 +513,8 @@ fn settings_modal_four_section_cards_align_columns_cleanly() {
             loaded_cjk_fallback_fonts: Vec::new(),
             applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
             applied_theme_key: None,
-            direction: LanguageDirection::AutoJaEn,
+            source_lang: AUTO_LANG_CODE.to_string(),
+            target_lang: "ja".to_string(),
             query_mode: QueryMode::Auto,
             input_text: String::new(),
             ime_preedit_active: false,
@@ -811,7 +812,8 @@ fn ocr_result_replaces_input_text_and_respects_ocr_auto_translate_flag() {
         loaded_cjk_fallback_fonts: Vec::new(),
         applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
         applied_theme_key: None,
-        direction: LanguageDirection::AutoJaEn,
+        source_lang: AUTO_LANG_CODE.to_string(),
+        target_lang: "ja".to_string(),
         query_mode: QueryMode::Auto,
         input_text: "Previous text that must be overwritten".to_string(),
         ime_preedit_active: false,
@@ -1027,7 +1029,8 @@ fn ocr_auto_copy_and_ocr_only_mode_populate_clipboard_and_history_without_azure_
         loaded_cjk_fallback_fonts: Vec::new(),
         applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
         applied_theme_key: None,
-        direction: LanguageDirection::AutoJaEn,
+        source_lang: AUTO_LANG_CODE.to_string(),
+        target_lang: "ja".to_string(),
         query_mode: QueryMode::Auto,
         input_text: String::new(),
         ime_preedit_active: false,
@@ -1197,9 +1200,9 @@ fn history_retain_mode_renders_multiple_entries_with_hide_source_and_zero_id_col
     assert_eq!([id1, id2, id3, id4], [1, 2, 3, 4]);
     app.scroll_history_to_bottom = true;
 
-    // Verify compact minimum viewport width (420.0 x 360.0 in TopBottom orientation) renders full App cleanly.
+    // Verify compact minimum viewport width (480.0 x 360.0 in TopBottom orientation) renders full App cleanly.
     let mut frame = eframe::Frame::_new_kittest();
-    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WINDOW_WIDTH, 360.0));
     for hide_src in [false, true] {
         app.hide_source_text = hide_src;
         for _ in 0..2 {
@@ -1216,7 +1219,7 @@ fn history_retain_mode_renders_multiple_entries_with_hide_source_and_zero_id_col
 
     // Render all 4 entries directly to measure heights across `hide_source_text = false` vs `true`
     // and verify primary clicks hit Entry #2's copy button (`card.index == 0`) with zero ID collision against Entry #1 (`card.index == 0`).
-    let test_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 720.0));
+    let test_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WINDOW_WIDTH, 720.0));
     let mut latched = HashMap::new();
 
     let mut run_entries_pass = |hide_source: bool, events: Vec<egui::Event>| {
@@ -1413,7 +1416,7 @@ fn list_edit_mode_toggle_visibility_and_auto_reset_lifecycle() {
     );
 
     let mut frame = eframe::Frame::_new_kittest();
-    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WINDOW_WIDTH, 360.0));
     let mut run_app_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
         let _ = ctx.run(
             egui::RawInput {
@@ -1437,7 +1440,7 @@ fn list_edit_mode_toggle_visibility_and_auto_reset_lifecycle() {
     );
 
     // 2. Enable `history_retain_mode = true` and populate entries: `"編集"` pill appears and
-    // fits cleanly on a single row within the 420.0 px minimum viewport width without overlap.
+    // fits cleanly on a single row within the 480.0 px minimum viewport width without overlap.
     app.set_history_retain_mode(true);
     let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Sample row 1".to_string(),
@@ -1449,18 +1452,19 @@ fn list_edit_mode_toggle_visibility_and_auto_reset_lifecycle() {
         .edit_pill_rect
         .expect("Edit pill must appear when history_retain_mode == true");
 
-    assert!(m_retain.retain_pill_rect.min.x >= 0.0);
+    assert!(m_retain.target_combo_rect.min.x >= 0.0);
+    assert!(m_retain.target_combo_rect.max.x <= m_retain.retain_pill_rect.min.x + 0.5);
     assert!(m_retain.retain_pill_rect.max.x <= m_retain.hide_source_pill_rect.min.x + 0.5);
     assert!(m_retain.hide_source_pill_rect.max.x <= edit_rect.min.x + 0.5);
     assert!(
         edit_rect.max.x < m_retain.copy_all_rect.min.x,
-        "Edit pill ({edit_rect:?}) overlapped Copy-All ({:?}) at 420px width",
+        "Edit pill ({edit_rect:?}) overlapped Copy-All ({:?}) at 480px width",
         m_retain.copy_all_rect
     );
     assert!(m_retain.copy_all_rect.max.x <= m_retain.clear_all_rect.min.x + 0.5);
     assert!(
-        m_retain.clear_all_rect.max.x <= 420.0,
-        "Clear-All overflowed 420px viewport: {:?}",
+        m_retain.clear_all_rect.max.x <= MIN_WINDOW_WIDTH,
+        "Clear-All overflowed 480px viewport: {:?}",
         m_retain.clear_all_rect
     );
     assert!((edit_rect.center().y - m_retain.retain_pill_rect.center().y).abs() < 0.5);
@@ -1574,7 +1578,8 @@ fn list_edit_mode_delete_and_in_place_redo_via_ocr_only_and_re_ocr() {
         loaded_cjk_fallback_fonts: Vec::new(),
         applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
         applied_theme_key: None,
-        direction: LanguageDirection::AutoJaEn,
+        source_lang: AUTO_LANG_CODE.to_string(),
+        target_lang: "ja".to_string(),
         query_mode: QueryMode::Auto,
         input_text: String::new(),
         ime_preedit_active: false,
@@ -1813,7 +1818,8 @@ fn list_edit_mode_in_place_redo_via_azure_translation_and_error_recovery() {
         loaded_cjk_fallback_fonts: Vec::new(),
         applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
         applied_theme_key: None,
-        direction: LanguageDirection::AutoJaEn,
+        source_lang: AUTO_LANG_CODE.to_string(),
+        target_lang: "ja".to_string(),
         query_mode: QueryMode::Auto,
         input_text: String::new(),
         ime_preedit_active: false,
@@ -2125,7 +2131,7 @@ fn list_edit_mode_delete_undo_bar_restores_middle_and_last_row_and_clears_on_sco
     });
 
     let mut frame = eframe::Frame::_new_kittest();
-    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WINDOW_WIDTH, 360.0));
     let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
         let _ = ctx.run(
             egui::RawInput {
@@ -2140,7 +2146,7 @@ fn list_edit_mode_delete_undo_bar_restores_middle_and_last_row_and_clears_on_sco
         read_test_result_pane_metrics(&ctx)
     };
 
-    // 1. Delete middle row `id2` -> Undo bar renders cleanly on 1 horizontal line inside 420.0 px width.
+    // 1. Delete middle row `id2` -> Undo bar renders cleanly on 1 horizontal line inside 480.0 px width.
     app.delete_history_entry(id2);
     assert!(app.last_deleted_entry.is_some());
     assert_eq!(
@@ -2160,10 +2166,10 @@ fn list_edit_mode_delete_undo_bar_restores_middle_and_last_row_and_clears_on_sco
         .undo_dismiss_btn_rect
         .expect("Dismiss button must render in Undo bar");
 
-    assert!(bar_rect.min.x >= 0.0 && bar_rect.max.x <= 420.0);
+    assert!(bar_rect.min.x >= 0.0 && bar_rect.max.x <= MIN_WINDOW_WIDTH);
     assert!(
         bar_rect.height() <= 38.0,
-        "Undo bar wrapped onto multiple lines at 420px width: {bar_rect:?}"
+        "Undo bar wrapped onto multiple lines at 480px width: {bar_rect:?}"
     );
     assert!(restore_rect.max.x < dismiss_rect.min.x);
     assert!(dismiss_rect.max.x <= bar_rect.max.x);
@@ -2726,7 +2732,7 @@ fn input_header_ocr_model_selector_fits_420px_and_switches_installed_models() {
     assert_eq!(app.config.active_ocr_model_id, "en-ocrs");
 
     let mut frame = eframe::Frame::_new_kittest();
-    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 360.0));
+    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WINDOW_WIDTH, 360.0));
     let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
         let _ = ctx.run(
             egui::RawInput {
@@ -2765,8 +2771,8 @@ fn input_header_ocr_model_selector_fits_420px_and_switches_installed_models() {
             "Expected valid Input-pane header rect for {name}, got {r:?}"
         );
         assert!(
-            r.min.x >= 0.0 && r.max.x <= 420.0,
-            "Input-pane header widget {name} ({r:?}) overflowed [0.0, 420.0] viewport"
+            r.min.x >= 0.0 && r.max.x <= MIN_WINDOW_WIDTH,
+            "Input-pane header widget {name} ({r:?}) overflowed [0.0, 480.0] viewport"
         );
         assert!(
             (r.center().y - ref_center_y).abs() < 1.5,
@@ -2833,4 +2839,413 @@ fn input_header_ocr_model_selector_fits_420px_and_switches_installed_models() {
         .collect();
     assert_eq!(snap.active_ocr_model_id, "en-fast-ocrs");
     assert_eq!(snap.installed_ocr_models.len(), 2);
+}
+
+#[test]
+fn pair_lock_lifecycle_resets_unlocked_on_tray_and_exit_without_config_leak_and_preserves_ocr_evacuation()
+{
+    use std::sync::atomic::AtomicU64;
+
+    static LOCK_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = LOCK_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_pair_lock_lifecycle_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir).unwrap();
+    let ctx = egui::Context::default();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            ui_language: "ja".to_string(),
+            pair_locked: false,
+            ..AppConfig::default()
+        },
+        Some(store.clone()),
+        None,
+        Arc::clone(&cred_store),
+        None,
+        None,
+    );
+    assert_eq!(app.source_lang, "auto");
+    assert_eq!(app.target_lang, "ja");
+
+    // 1. Unlocked session: user temporarily selects `zh-Hans -> fr`, then saves an unrelated setting
+    // (e.g. toggling `dark_mode`). Active session pair stays `zh-Hans -> fr`, while `config.json` stays `auto -> ja`!
+    app.source_lang = "zh-Hans".to_string();
+    app.target_lang = "fr".to_string();
+    app.config.dark_mode = false;
+    app.save_config();
+    assert_eq!(app.source_lang, "zh-Hans");
+    assert_eq!(app.target_lang, "fr");
+    let disk_cfg = store.load().unwrap();
+    assert!(!disk_cfg.pair_locked);
+    assert_eq!(disk_cfg.source_lang, "auto");
+    assert_eq!(disk_cfg.target_lang, "ja");
+
+    // 2. Temporary OCR screen-capture evacuation (`window_hidden = true` + canceled/completed capture)
+    // does NOT call `hide_window_to_tray` and preserves the unlocked `zh-Hans -> fr` selection!
+    app.window_hidden.store(true, Ordering::SeqCst);
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.apply_ocr_inference_result(ctx, "入力欄ボタン", Ok("手紙".to_string()));
+    });
+    assert_eq!(app.source_lang, "zh-Hans");
+    assert_eq!(app.target_lang, "fr");
+
+    // 3. `hide_window_to_tray` resets unlocked `[source_lang, target_lang]` back to `["auto", "ja"]`.
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.hide_window_to_tray(ctx);
+    });
+    assert_eq!(app.source_lang, "auto");
+    assert_eq!(app.target_lang, "ja");
+
+    // 4. `on_exit` also resets unlocked pair before writing `config.json`.
+    app.source_lang = "de".to_string();
+    app.target_lang = "en".to_string();
+    eframe::App::on_exit(&mut app, None);
+    assert_eq!(app.source_lang, "auto");
+    assert_eq!(app.target_lang, "ja");
+    let disk_after_exit = store.load().unwrap();
+    assert_eq!(disk_after_exit.source_lang, "auto");
+    assert_eq!(disk_after_exit.target_lang, "ja");
+
+    // 5. Locked (`pair_locked == true`): preserves custom pair across `hide_window_to_tray`, `on_exit`, and cold startup!
+    app.config.pair_locked = true;
+    app.source_lang = "fr".to_string();
+    app.target_lang = "en".to_string();
+    app.save_config();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.hide_window_to_tray(ctx);
+    });
+    assert_eq!(app.source_lang, "fr");
+    assert_eq!(app.target_lang, "en");
+    eframe::App::on_exit(&mut app, None);
+
+    let reloaded_cfg = store.load().unwrap();
+    assert!(reloaded_cfg.pair_locked);
+    assert_eq!(reloaded_cfg.source_lang, "fr");
+    assert_eq!(reloaded_cfg.target_lang, "en");
+
+    let cold_app = TranslatorApp::new(&ctx, reloaded_cfg, None, None, cred_store, None, None);
+    assert_eq!(cold_app.source_lang, "fr");
+    assert_eq!(cold_app.target_lang, "en");
+}
+
+#[test]
+fn toolbar_and_output_bar_combos_stay_bounded_at_480px_and_22px_font_and_mode_popup_switches() {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            split_orientation: SplitOrientation::TopBottom,
+            history_retain_mode: true,
+            font_size: 22.0, // Max user body font size!
+            ..AppConfig::default()
+        },
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    // Use long display names to verify truncation & width capping
+    app.source_lang = "iu-Latn".to_string();
+    app.target_lang = "sr-Cyrl".to_string();
+    app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Row 1".to_string(),
+        source_label: "ホットキー".to_string(),
+    });
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WINDOW_WIDTH, 360.0));
+    let mut run_pass = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(min_viewport),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(app, ctx, &mut frame);
+            },
+        );
+        let tb = ctx.data(|d| {
+            d.get_temp::<TestToolbarMetrics>(Id::new("test_toolbar_metrics"))
+                .unwrap_or_default()
+        });
+        let rp = read_test_result_pane_metrics(&ctx);
+        (tb, rp)
+    };
+
+    let _ = run_pass(&mut app, Vec::new());
+    let (tb, rp) = run_pass(&mut app, Vec::new());
+
+    // 1. Top toolbar non-collision & bounds at 480.0 px width
+    let tb_ordered = [
+        ("source_combo", tb.source_combo_rect),
+        ("pair_lock", tb.pair_lock_rect),
+        ("query_mode", tb.query_mode_rect),
+        ("theme_toggle", tb.theme_btn_rect),
+        ("pin_toggle", tb.pin_btn_rect),
+        ("settings_gear", tb.settings_btn_rect),
+    ];
+    for (name, r) in tb_ordered {
+        assert!(
+            r.min.x >= 0.0 && r.max.x <= MIN_WINDOW_WIDTH && r.height() <= 30.0,
+            "Toolbar widget {name} out of bounds at 480px: {r:?}"
+        );
+    }
+    for pair in tb_ordered.windows(2) {
+        assert!(
+            pair[0].1.max.x <= pair[1].1.min.x + 0.5,
+            "Toolbar widgets {} ({:?}) and {} ({:?}) collided at 480px",
+            pair[0].0,
+            pair[0].1,
+            pair[1].0,
+            pair[1].1
+        );
+    }
+
+    // 2. Output control bar Target Language ComboBox height bounded (`<= 28.0` px) at `font_size = 22.0`
+    // and zero overlap with `"履歴保持"`, `"原文非表示"`, `"編集"`, `"全文"`, and Clear!
+    assert!(
+        rp.target_combo_rect.height() <= 28.0 && rp.target_combo_rect.height() >= 24.0,
+        "Target Language ComboBox height distorted by 22px body font_size: {:?}",
+        rp.target_combo_rect
+    );
+    let edit_rect = rp.edit_pill_rect.expect("Edit pill visible in retain mode");
+    let rp_ordered = [
+        ("target_combo", rp.target_combo_rect),
+        ("retain_pill", rp.retain_pill_rect),
+        ("hide_source_pill", rp.hide_source_pill_rect),
+        ("edit_pill", edit_rect),
+        ("copy_all", rp.copy_all_rect),
+        ("clear_all", rp.clear_all_rect),
+    ];
+    for pair in rp_ordered.windows(2) {
+        assert!(
+            pair[0].1.max.x <= pair[1].1.min.x + 0.5,
+            "Output bar widgets {} ({:?}) and {} ({:?}) collided at 480px",
+            pair[0].0,
+            pair[0].1,
+            pair[1].0,
+            pair[1].1
+        );
+    }
+
+    // 3. Click QueryMode icon button to open popup menu, then click 2nd row (`SentenceOnly`) to switch mode!
+    assert_eq!(app.query_mode, QueryMode::Auto);
+    let mode_center = tb.query_mode_rect.center();
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(mode_center),
+            egui::Event::PointerButton {
+                pos: mode_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(mode_center),
+            egui::Event::PointerButton {
+                pos: mode_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_pass(&mut app, Vec::new());
+
+    // Row 2 (`QueryMode::SentenceOnly`) sits inside the popup below `tb.query_mode_rect.left_bottom()`
+    let row2_pos = Pos2::new(
+        tb.query_mode_rect.min.x + 60.0,
+        tb.query_mode_rect.max.y + 8.0 + 28.0 + 3.0 + 14.0,
+    );
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(row2_pos),
+            egui::Event::PointerButton {
+                pos: row2_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_pass(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(row2_pos),
+            egui::Event::PointerButton {
+                pos: row2_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(app.query_mode, QueryMode::SentenceOnly);
+
+    // 4. Also verify `LeftRight` split at 480.0 px width renders cleanly without overlap
+    app.config.split_orientation = SplitOrientation::LeftRight;
+    app.set_history_retain_mode(false);
+    let _ = run_pass(&mut app, Vec::new());
+    let (_, rp_lr) = run_pass(&mut app, Vec::new());
+    assert!(rp_lr.target_combo_rect.height() <= 28.0);
+    assert!(rp_lr.clear_all_rect.max.x <= MIN_WINDOW_WIDTH);
+}
+
+#[test]
+fn dictionary_with_fallback_recovers_from_http_400_unsupported_pair_with_zero_double_billing() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback mock server");
+    let addr = listener.local_addr().unwrap();
+
+    // Serve 3 sequential HTTP requests:
+    //   1) POST /dictionary/lookup -> HTTP 400 (unsupported language pair in Auto mode)
+    //   2) POST /translate         -> HTTP 200 (automatic fallback translation)
+    //   3) POST /dictionary/lookup -> HTTP 400 (DictionaryOnly mode -> clear user error)
+    let server_handle = thread::spawn(move || {
+        let mut seen_paths = Vec::with_capacity(3);
+        for step in 0..3 {
+            let (mut stream, _) = listener.accept().expect("accept request");
+            let mut buf = [0_u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req_head = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req_head.lines().next().unwrap_or_default().to_string();
+            seen_paths.push(first_line);
+
+            let (status_line, body) = match step {
+                0 | 2 => (
+                    "HTTP/1.1 400 Bad Request",
+                    r#"{"error":{"code":400005,"message":"The language pair is not valid for dictionary lookup."}}"#,
+                ),
+                1 => (
+                    "HTTP/1.1 200 OK",
+                    r#"[{"translations":[{"text":"bread","to":"en","sentLen":{"srcSentLen":[4],"transSentLen":[5]}}]}]"#,
+                ),
+                _ => unreachable!(),
+            };
+            let resp = format!(
+                "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            let _ = stream.flush();
+        }
+        seen_paths
+    });
+
+    let client = crate::azure::AzureClient::new().unwrap();
+    let auth = crate::azure::AzureAuth::new(format!("http://{addr}"), "", "mock-secret-key");
+
+    // 1. QueryMode::Auto (`DictionaryWithFallback`): HTTP 400 on `/dictionary/lookup` falls back to `/translate`!
+    let auto_routing = crate::routing::RoutingParams {
+        source_lang: "iu-Latn".to_string(),
+        target_lang: "en".to_string(),
+        ui_language: "ja".to_string(),
+        fallback_target_lang: "en".to_string(),
+        mode: QueryMode::Auto,
+    };
+    let evt_auto = execute_query_on_worker(
+        &client,
+        1,
+        &auth,
+        "pain",
+        &auto_routing,
+        0,
+        2_000_000,
+        true,
+    );
+
+    let mut usage = QuotaUsage::default();
+    match evt_auto {
+        WorkerEvent::TranslationDone {
+            source_lang_badge,
+            target_lang,
+            cards,
+            fallback_from_dictionary,
+            outcomes,
+            ..
+        } => {
+            assert!(fallback_from_dictionary);
+            assert_eq!(source_lang_badge, "iu-Latn");
+            assert_eq!(target_lang, "en");
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].translated_text, "bread");
+            assert_eq!(outcomes.len(), 2);
+            for o in &outcomes {
+                usage.apply_outcome("2026-12", "2026-12-24T00:00:00Z", *o);
+            }
+        }
+        other => panic!("Expected TranslationDone fallback after HTTP 400, got empty/error: {}", matches!(other, WorkerEvent::QueryFailed { .. })),
+    }
+    // Verify ZERO double-billing: HTTP 400 dictionary lookup billed 0 chars / 0 requests;
+    // only the HTTP 200 `/translate` call ("pain" = 4 chars, 1 request) was billed!
+    assert_eq!(usage.used_chars, 4);
+    assert_eq!(usage.request_count, 1);
+
+    // 2. QueryMode::DictionaryOnly: HTTP 400 returns a clear unsupported-pair error and bills 0 chars.
+    let dict_only_routing = crate::routing::RoutingParams {
+        mode: QueryMode::DictionaryOnly,
+        ..auto_routing
+    };
+    let evt_dict_only = execute_query_on_worker(
+        &client,
+        2,
+        &auth,
+        "pain",
+        &dict_only_routing,
+        usage.used_chars,
+        2_000_000,
+        true,
+    );
+    match evt_dict_only {
+        WorkerEvent::QueryFailed {
+            error_message,
+            outcomes,
+            ..
+        } => {
+            assert!(error_message.contains("二言語辞書に対応していません"));
+            for o in &outcomes {
+                usage.apply_outcome("2026-12", "2026-12-24T00:00:00Z", *o);
+            }
+        }
+        _ => panic!("Expected QueryFailed in DictionaryOnly on HTTP 400"),
+    }
+    assert_eq!(usage.used_chars, 4);
+    assert_eq!(usage.request_count, 1);
+
+    let seen_paths = server_handle.join().unwrap();
+    assert!(seen_paths[0].contains("/dictionary/lookup"));
+    assert!(seen_paths[1].contains("/translate"));
+    assert!(seen_paths[2].contains("/dictionary/lookup"));
 }

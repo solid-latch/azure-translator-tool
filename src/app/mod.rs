@@ -27,17 +27,18 @@ use crate::alignment::SentenceCard;
 use crate::azure::{DictionaryExample, DictionaryLookupItem};
 use crate::capture::{CaptureController, CaptureOutcomeEvent};
 use crate::config::{
-    AppConfig, ConfigStore, FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, SPLIT_RATIO_MAX,
-    SPLIT_RATIO_MIN, SplitOrientation,
+    AppConfig, ConfigStore, FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, SplitOrientation,
 };
 use crate::credentials::CredentialStore;
 use crate::history::{DeletedHistoryEntry, HistoryEntryId, HistoryLog};
+use crate::languages::AUTO_LANG_CODE;
 use crate::ocr::{
     InstalledOcrModel, ModelsManifest, OcrWorkerCommand, OcrWorkerEvent,
     list_ready_installed_models, load_effective_manifest, resolve_models_dir, spawn_ocr_worker,
 };
 use crate::quota::{QuotaStore, QuotaUsage, format_chars_with_commas};
-use crate::routing::{LanguageDirection, QueryMode};
+use crate::routing::QueryMode;
 use crate::tray::{HotkeyRegStatus, TrayHandle};
 
 use worker::{WorkerCommand, WorkerEvent, spawn_azure_worker};
@@ -69,6 +70,10 @@ use result_pane::{
 };
 #[cfg(test)]
 use settings_modal::SettingsModalLayoutMetrics;
+#[cfg(test)]
+use toolbar::TestToolbarMetrics;
+#[cfg(test)]
+use worker::execute_query_on_worker;
 
 const SPLITTER_THICKNESS: f32 = 10.0;
 const INPUT_TEXT_EDIT_ID: &str = "primary_source_input_text_edit";
@@ -198,7 +203,8 @@ pub struct TranslatorApp {
     applied_font_key: Option<(String, bool)>,
     applied_theme_key: Option<(bool, i32)>,
 
-    direction: LanguageDirection,
+    source_lang: String,
+    target_lang: String,
     query_mode: QueryMode,
     input_text: String,
     ime_preedit_active: bool,
@@ -302,7 +308,17 @@ impl TranslatorApp {
 
         let has_saved_api_key = cred_store.get_api_key().ok().flatten().is_some();
 
-        let initial_direction = sanitized_config.language_direction;
+        let (initial_source_lang, initial_target_lang) = if sanitized_config.pair_locked {
+            (
+                sanitized_config.source_lang.clone(),
+                sanitized_config.target_lang.clone(),
+            )
+        } else {
+            (
+                AUTO_LANG_CODE.to_string(),
+                sanitized_config.ui_language.clone(),
+            )
+        };
         let endpoint_draft = sanitized_config.azure_endpoint.clone();
         let region_draft = sanitized_config.azure_region.clone();
         let ocr_manifest_url_draft = sanitized_config.ocr_manifest_url.clone();
@@ -341,7 +357,8 @@ impl TranslatorApp {
             loaded_cjk_fallback_fonts,
             applied_font_key: None,
             applied_theme_key: None,
-            direction: initial_direction,
+            source_lang: initial_source_lang,
+            target_lang: initial_target_lang,
             query_mode: QueryMode::Auto,
             input_text: String::new(),
             ime_preedit_active: false,
@@ -408,8 +425,26 @@ impl TranslatorApp {
         self.status_is_error = is_error;
     }
 
+    pub(super) fn reset_unlocked_pair_to_defaults(&mut self) {
+        if !self.config.pair_locked {
+            self.source_lang = AUTO_LANG_CODE.to_string();
+            self.target_lang = self.config.ui_language.clone();
+        }
+    }
+
     fn save_config(&mut self) {
+        if self.config.pair_locked {
+            self.config.source_lang = self.source_lang.clone();
+            self.config.target_lang = self.target_lang.clone();
+        } else {
+            self.config.source_lang = AUTO_LANG_CODE.to_string();
+            self.config.target_lang = self.config.ui_language.clone();
+        }
         self.config.sanitize();
+        if self.config.pair_locked {
+            self.source_lang = self.config.source_lang.clone();
+            self.target_lang = self.config.target_lang.clone();
+        }
         self.refresh_fallback_hotkey_statuses();
         self.sync_tray_state();
         if let Some(store) = &self.config_store
@@ -548,7 +583,7 @@ impl TranslatorApp {
         if let Some(inner_rect) = ctx.input(|i| i.viewport().inner_rect) {
             let w = inner_rect.width();
             let h = inner_rect.height();
-            if w >= 420.0 && h >= 360.0 {
+            if w >= MIN_WINDOW_WIDTH && h >= MIN_WINDOW_HEIGHT {
                 match self.config.split_orientation {
                     SplitOrientation::LeftRight => self.config.saved_lr_size = [w, h],
                     SplitOrientation::TopBottom => self.config.saved_tb_size = [w, h],
@@ -788,6 +823,7 @@ impl eframe::App for TranslatorApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.reset_unlocked_pair_to_defaults();
         self.save_config();
         if let Some(tray) = &mut self.tray_handle {
             tray.shutdown();

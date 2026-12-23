@@ -276,6 +276,12 @@ pub struct AzureError {
     pub user_message: String,
 }
 
+impl AzureError {
+    pub fn is_http_bad_request(&self) -> bool {
+        self.http_status == Some(400)
+    }
+}
+
 impl fmt::Display for AzureError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.user_message)
@@ -758,5 +764,14 @@ mod tests {
         assert_eq!(err_403.http_status, Some(403));
         assert_eq!(err_403.azure_code, Some(403001));
         assert!(err_403.user_message.contains("403001"));
+        assert!(!err_403.is_http_bad_request());
+
+        let err_400 = map_http_error(
+            400,
+            r#"{"error":{"code":400005,"message":"The input text is not valid."}}"#,
+            secret,
+        );
+        assert!(err_400.is_http_bad_request());
+        assert!(!err_401.is_http_bad_request());
     }
 }

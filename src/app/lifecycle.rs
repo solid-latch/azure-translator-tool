@@ -218,6 +218,7 @@ impl TranslatorApp {
     }
 
     pub(super) fn hide_window_to_tray(&mut self, ctx: &egui::Context) {
+        self.reset_unlocked_pair_to_defaults();
         self.recording_hotkey = None;
         self.hotkey_record_hint = None;
         self.copy_feedback = None;

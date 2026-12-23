@@ -16,8 +16,8 @@ use crate::quota::{
     format_utc_ym,
 };
 use crate::routing::{
-    ExecutionPlan, InitialRoute, LanguageDirection, QueryMode, normalize_input_lines, plan_request,
-    resolve_after_cjk_detect,
+    ExecutionPlan, InitialRoute, QueryMode, RoutingParams, normalize_input_lines, plan_request,
+    resolve_after_detect,
 };
 
 use super::result_pane::dictionary_view_to_summary_kind;
@@ -33,9 +33,7 @@ pub(super) enum WorkerCommand {
         request_id: u64,
         auth: AzureAuth,
         input_text: String,
-        direction: LanguageDirection,
-        mode: QueryMode,
-        force_sentence: bool,
+        routing: RoutingParams,
         used_chars_snapshot: u64,
         monthly_limit_chars: u64,
         hard_guard_enabled: bool,
@@ -137,9 +135,7 @@ pub(super) fn spawn_azure_worker(
                     request_id,
                     auth,
                     input_text,
-                    direction,
-                    mode,
-                    force_sentence,
+                    routing,
                     used_chars_snapshot,
                     monthly_limit_chars,
                     hard_guard_enabled,
@@ -151,12 +147,7 @@ pub(super) fn spawn_azure_worker(
                             request_id,
                             &auth,
                             &input_text,
-                            direction,
-                            if force_sentence {
-                                QueryMode::SentenceOnly
-                            } else {
-                                mode
-                            },
+                            &routing,
                             used_chars_snapshot,
                             monthly_limit_chars,
                             hard_guard_enabled,
@@ -225,13 +216,12 @@ pub(super) fn spawn_azure_worker(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn execute_query_on_worker(
+pub(super) fn execute_query_on_worker(
     client: &AzureClient,
     request_id: u64,
     auth: &AzureAuth,
     input_text: &str,
-    direction: LanguageDirection,
-    effective_mode: QueryMode,
+    routing: &RoutingParams,
     used_chars_snapshot: u64,
     monthly_limit_chars: u64,
     hard_guard_enabled: bool,
@@ -241,7 +231,7 @@ fn execute_query_on_worker(
     let effective_input = normalized_owned.as_str();
     let trimmed = effective_input.trim();
 
-    let plan = match plan_request(effective_input, direction, effective_mode) {
+    let plan = match plan_request(effective_input, routing) {
         InitialRoute::Empty => {
             return WorkerEvent::QueryFailed {
                 request_id,
@@ -257,11 +247,11 @@ fn execute_query_on_worker(
             };
         }
         InitialRoute::Ready(p) => p,
-        InitialRoute::NeedsCjkDetect => {
-            let (det_res, det_outcome) = client.detect(auth, trimmed);
+        InitialRoute::NeedsDetect { detect_sample } => {
+            let (det_res, det_outcome) = client.detect(auth, &detect_sample);
             outcomes.push(det_outcome);
             match det_res {
-                Ok(det) => match resolve_after_cjk_detect(effective_input, effective_mode, &det) {
+                Ok(det) => match resolve_after_detect(effective_input, routing, &det) {
                     Ok(p) => p,
                     Err(msg) => {
                         return WorkerEvent::QueryFailed {
@@ -302,7 +292,7 @@ fn execute_query_on_worker(
                 };
             }
 
-            let (res, outcome) = client.translate(auth, effective_input, from, to);
+            let (res, outcome) = client.translate(auth, effective_input, from.as_deref(), &to);
             outcomes.push(outcome);
             match res {
                 Ok(item) => {
@@ -310,13 +300,12 @@ fn execute_query_on_worker(
                     let cards =
                         build_sentence_cards(effective_input, &tr.text, tr.sent_len.as_ref());
                     let src_badge = from
-                        .map(str::to_string)
                         .or_else(|| item.detected_language.as_ref().map(|d| d.language.clone()))
                         .unwrap_or_else(|| "auto".to_string());
                     WorkerEvent::TranslationDone {
                         request_id,
                         source_lang_badge: src_badge,
-                        target_lang: to.to_string(),
+                        target_lang: to,
                         cards,
                         fallback_from_dictionary: false,
                         outcomes,
@@ -343,22 +332,31 @@ fn execute_query_on_worker(
                 };
             }
 
-            let (res, outcome) = client.dictionary_lookup(auth, trimmed, from, to);
+            let (res, outcome) = client.dictionary_lookup(auth, trimmed, &from, &to);
             outcomes.push(outcome);
             match res {
                 Ok(lookup) => WorkerEvent::DictionaryDone {
                     request_id,
                     raw_input: effective_input.to_string(),
-                    from_lang: from.to_string(),
-                    to_lang: to.to_string(),
+                    from_lang: from,
+                    to_lang: to,
                     lookup,
                     outcomes,
                 },
-                Err(err) => WorkerEvent::QueryFailed {
-                    request_id,
-                    error_message: err.user_message,
-                    outcomes,
-                },
+                Err(err) => {
+                    let error_message = if err.is_http_bad_request() {
+                        format!(
+                            "選択された言語ペア（{from} → {to}）は Azure 二言語辞書に対応していません。モードを「自動」または「対訳翻訳のみ」に切り替えてください。"
+                        )
+                    } else {
+                        err.user_message
+                    };
+                    WorkerEvent::QueryFailed {
+                        request_id,
+                        error_message,
+                        outcomes,
+                    }
+                }
             }
         }
 
@@ -381,64 +379,72 @@ fn execute_query_on_worker(
             }
 
             let (dict_res, dict_outcome) =
-                client.dictionary_lookup(auth, trimmed, dict_from, dict_to);
+                client.dictionary_lookup(auth, trimmed, &dict_from, &dict_to);
+            let dict_billed = if dict_outcome.http_status == 200 {
+                dict_cost
+            } else {
+                0
+            };
             outcomes.push(dict_outcome);
 
-            match dict_res {
-                Ok(lookup) if !lookup.translations.is_empty() => WorkerEvent::DictionaryDone {
-                    request_id,
-                    raw_input: effective_input.to_string(),
-                    from_lang: dict_from.to_string(),
-                    to_lang: dict_to.to_string(),
-                    lookup,
-                    outcomes,
-                },
-                Ok(_) => {
-                    // Empty dictionary entries in Auto mode -> automatic fallback to /translate
-                    let running_used = used_chars_snapshot.saturating_add(dict_cost);
-                    let trans_cost = cost_translate(effective_input);
-                    if hard_guard_enabled && running_used.saturating_add(trans_cost) > limit {
-                        return WorkerEvent::QueryFailed {
-                            request_id,
-                            error_message: format!(
-                                "辞書該当なし後の対訳フォールバックがローカルクォータ上限（{} 文字）を超えるため停止しました。",
-                                format_chars_with_commas(limit)
-                            ),
-                            outcomes,
-                        };
-                    }
+            let should_fallback_to_translate = match dict_res {
+                Ok(lookup) if !lookup.translations.is_empty() => {
+                    return WorkerEvent::DictionaryDone {
+                        request_id,
+                        raw_input: effective_input.to_string(),
+                        from_lang: dict_from,
+                        to_lang: dict_to,
+                        lookup,
+                        outcomes,
+                    };
+                }
+                Ok(_) => true,
+                Err(ref err) if err.is_http_bad_request() => true,
+                Err(err) => {
+                    return WorkerEvent::QueryFailed {
+                        request_id,
+                        error_message: err.user_message,
+                        outcomes,
+                    };
+                }
+            };
 
-                    let (tr_res, tr_outcome) =
-                        client.translate(auth, effective_input, fallback_from, fallback_to);
-                    outcomes.push(tr_outcome);
-                    match tr_res {
-                        Ok(item) => {
-                            let tr = &item.translations[0];
-                            let cards = build_sentence_cards(
-                                effective_input,
-                                &tr.text,
-                                tr.sent_len.as_ref(),
-                            );
-                            let src_badge = fallback_from
-                                .map(str::to_string)
-                                .or_else(|| {
-                                    item.detected_language.as_ref().map(|d| d.language.clone())
-                                })
-                                .unwrap_or_else(|| dict_from.to_string());
-                            WorkerEvent::TranslationDone {
-                                request_id,
-                                source_lang_badge: src_badge,
-                                target_lang: fallback_to.to_string(),
-                                cards,
-                                fallback_from_dictionary: true,
-                                outcomes,
-                            }
-                        }
-                        Err(err) => WorkerEvent::QueryFailed {
-                            request_id,
-                            error_message: err.user_message,
-                            outcomes,
-                        },
+            debug_assert!(should_fallback_to_translate);
+            let running_used = used_chars_snapshot.saturating_add(dict_billed);
+            let trans_cost = cost_translate(effective_input);
+            if hard_guard_enabled && running_used.saturating_add(trans_cost) > limit {
+                return WorkerEvent::QueryFailed {
+                    request_id,
+                    error_message: format!(
+                        "辞書該当なし後の対訳フォールバックがローカルクォータ上限（{} 文字）を超えるため停止しました。",
+                        format_chars_with_commas(limit)
+                    ),
+                    outcomes,
+                };
+            }
+
+            let (tr_res, tr_outcome) = client.translate(
+                auth,
+                effective_input,
+                fallback_from.as_deref(),
+                &fallback_to,
+            );
+            outcomes.push(tr_outcome);
+            match tr_res {
+                Ok(item) => {
+                    let tr = &item.translations[0];
+                    let cards =
+                        build_sentence_cards(effective_input, &tr.text, tr.sent_len.as_ref());
+                    let src_badge = fallback_from
+                        .or_else(|| item.detected_language.as_ref().map(|d| d.language.clone()))
+                        .unwrap_or(dict_from);
+                    WorkerEvent::TranslationDone {
+                        request_id,
+                        source_lang_badge: src_badge,
+                        target_lang: fallback_to,
+                        cards,
+                        fallback_from_dictionary: true,
+                        outcomes,
                     }
                 }
                 Err(err) => WorkerEvent::QueryFailed {
@@ -538,13 +544,14 @@ impl TranslatorApp {
 
     pub(super) fn start_query(&mut self, ctx: &egui::Context, force_sentence: bool) {
         let override_mode = force_sentence.then_some(QueryMode::SentenceOnly);
-        self.start_query_with_overrides(ctx, None, override_mode, !force_sentence);
+        self.start_query_with_overrides(ctx, None, None, override_mode, !force_sentence);
     }
 
     pub(super) fn start_query_with_overrides(
         &mut self,
         ctx: &egui::Context,
-        override_direction: Option<LanguageDirection>,
+        override_source_lang: Option<&str>,
+        override_target_lang: Option<&str>,
         override_mode: Option<QueryMode>,
         consume_pending_replace: bool,
     ) {
@@ -575,25 +582,39 @@ impl TranslatorApp {
         self.sync_quota_period_now();
 
         let trimmed = effective_input.trim();
-        let effective_direction = override_direction.unwrap_or(self.direction);
-        let effective_mode = override_mode.unwrap_or(self.query_mode);
+        let routing = RoutingParams {
+            source_lang: override_source_lang
+                .unwrap_or(self.source_lang.as_str())
+                .to_string(),
+            target_lang: override_target_lang
+                .unwrap_or(self.target_lang.as_str())
+                .to_string(),
+            ui_language: self.config.ui_language.clone(),
+            fallback_target_lang: self.config.fallback_target_lang.clone(),
+            mode: override_mode.unwrap_or(self.query_mode),
+        };
 
-        let estimated_min_cost =
-            match plan_request(&effective_input, effective_direction, effective_mode) {
-                InitialRoute::Empty => return,
-                InitialRoute::ValidationError(msg) => {
-                    self.set_status(msg, true);
-                    return;
-                }
-                InitialRoute::NeedsCjkDetect => cost_dictionary_lookup(trimmed),
-                InitialRoute::Ready(ExecutionPlan::Translate { .. }) => {
+        let estimated_min_cost = match plan_request(&effective_input, &routing) {
+            InitialRoute::Empty => return,
+            InitialRoute::ValidationError(msg) => {
+                self.set_status(msg, true);
+                return;
+            }
+            InitialRoute::NeedsDetect { .. } => {
+                if routing.mode == QueryMode::SentenceOnly {
                     cost_translate(&effective_input)
-                }
-                InitialRoute::Ready(ExecutionPlan::DictionaryOnly { .. })
-                | InitialRoute::Ready(ExecutionPlan::DictionaryWithFallback { .. }) => {
+                } else {
                     cost_dictionary_lookup(trimmed)
                 }
-            };
+            }
+            InitialRoute::Ready(ExecutionPlan::Translate { .. }) => {
+                cost_translate(&effective_input)
+            }
+            InitialRoute::Ready(ExecutionPlan::DictionaryOnly { .. })
+            | InitialRoute::Ready(ExecutionPlan::DictionaryWithFallback { .. }) => {
+                cost_dictionary_lookup(trimmed)
+            }
+        };
 
         if self
             .current_quota_usage()
@@ -632,9 +653,7 @@ impl TranslatorApp {
                 request_id: req_id,
                 auth,
                 input_text: effective_input,
-                direction: effective_direction,
-                mode: effective_mode,
-                force_sentence: false,
+                routing,
                 used_chars_snapshot: usage.used_chars,
                 monthly_limit_chars: usage.monthly_limit_chars,
                 hard_guard_enabled: self.config.local_quota_hard_guard,

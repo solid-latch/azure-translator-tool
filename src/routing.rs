@@ -1,60 +1,15 @@
+use encoding_rs as _;
 use serde::{Deserialize, Serialize};
 
 use crate::azure::DetectItem;
+use crate::languages::{
+    AUTO_LANG_CODE, NONE_LANG_CODE, canonical_lang_code, is_cjk_ideograph_char,
+    is_japanese_kana_char, is_latin_alphabetic, script_may_match_language,
+};
 
 pub const MAX_TRANSLATE_CHARS: usize = 50_000;
 pub const MAX_DICTIONARY_CHARS: usize = 100;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum LanguageDirection {
-    #[default]
-    #[serde(alias = "Auto", alias = "auto", alias = "auto_ja_en")]
-    AutoJaEn,
-    #[serde(alias = "auto_multi")]
-    AutoMulti,
-    #[serde(alias = "foreign_to_ja")]
-    ForeignToJa,
-    #[serde(alias = "ja_to_en")]
-    JaToEn,
-    #[serde(alias = "en_to_ja")]
-    EnToJa,
-}
-
-impl LanguageDirection {
-    pub const ALL: [Self; 5] = [
-        Self::AutoJaEn,
-        Self::AutoMulti,
-        Self::ForeignToJa,
-        Self::JaToEn,
-        Self::EnToJa,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::AutoJaEn => "自動 (日⇔英)",
-            Self::AutoMulti => "自動 (多言語⇔日)",
-            Self::ForeignToJa => "他言語 → 日",
-            Self::JaToEn => "日 → 英",
-            Self::EnToJa => "英 → 日",
-        }
-    }
-
-    pub fn tooltip(self) -> &'static str {
-        match self {
-            Self::AutoJaEn => {
-                "日常用の高速日英モード（/detect 通信なし）。かな・漢字を含む入力は「日 → 英」、それ以外は「英 → 日」として辞書引き・対訳翻訳を自動判定します。"
-            }
-            Self::AutoMulti => {
-                "多言語自動モード。日本の短い漢字熟語（8文字以下・CP932範囲内）や日本語文は「日 → 英」を維持しつつ、簡体字中国語や欧米語・韓国語などは直接「他言語 → 日」へ翻訳します。"
-            }
-            Self::ForeignToJa => {
-                "強制多言語→日本語翻訳モード。日中同形語（「手紙」「汽車」「直立」等）を含むあらゆる入力を外国語として日本語へ対訳翻訳します。"
-            }
-            Self::JaToEn => "日本語から英語への固定方向で辞書引き・対訳翻訳を実行します。",
-            Self::EnToJa => "英語から日本語への固定方向で辞書引き・対訳翻訳を実行します。",
-        }
-    }
-}
+pub const MAX_DETECT_SAMPLE_CHARS: usize = 2_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum QueryMode {
@@ -75,14 +30,6 @@ impl QueryMode {
         }
     }
 
-    pub fn compact_label(self) -> &'static str {
-        match self {
-            Self::Auto => "モード: 自動",
-            Self::SentenceOnly => "モード: 対訳",
-            Self::DictionaryOnly => "モード: 辞書",
-        }
-    }
-
     pub fn tooltip(self) -> &'static str {
         match self {
             Self::Auto => {
@@ -92,27 +39,36 @@ impl QueryMode {
                 "対訳翻訳専用モード: 単語でも辞書引きせず、常に文単位の対訳翻訳を実行します。"
             }
             Self::DictionaryOnly => {
-                "辞書引き専用モード: 日本語⇔英語の二言語辞書のみを検索します（自動フォールバックなし）。"
+                "辞書引き専用モード: 英語（en）を含む言語ペアの二言語辞書のみを検索します（自動フォールバックなし）。"
             }
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutingParams {
+    pub source_lang: String,
+    pub target_lang: String,
+    pub ui_language: String,
+    pub fallback_target_lang: String,
+    pub mode: QueryMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecutionPlan {
     Translate {
-        from: Option<&'static str>,
-        to: &'static str,
+        from: Option<String>,
+        to: String,
     },
     DictionaryOnly {
-        from: &'static str,
-        to: &'static str,
+        from: String,
+        to: String,
     },
     DictionaryWithFallback {
-        dict_from: &'static str,
-        dict_to: &'static str,
-        fallback_from: Option<&'static str>,
-        fallback_to: &'static str,
+        dict_from: String,
+        dict_to: String,
+        fallback_from: Option<String>,
+        fallback_to: String,
     },
 }
 
@@ -120,38 +76,46 @@ pub enum ExecutionPlan {
 pub enum InitialRoute {
     Empty,
     ValidationError(String),
-    NeedsCjkDetect,
+    NeedsDetect { detect_sample: String },
     Ready(ExecutionPlan),
 }
 
 pub fn is_japanese_kana(c: char) -> bool {
-    ('\u{3040}'..='\u{309F}').contains(&c)
-        || ('\u{30A0}'..='\u{30FF}').contains(&c)
-        || ('\u{31F0}'..='\u{31FF}').contains(&c)
-        || ('\u{FF65}'..='\u{FF9F}').contains(&c)
+    is_japanese_kana_char(c)
 }
 
 pub fn is_cjk_ideograph(c: char) -> bool {
-    ('\u{4E00}'..='\u{9FFF}').contains(&c)
-        || ('\u{3400}'..='\u{4DBF}').contains(&c)
-        || ('\u{F900}'..='\u{FAFF}').contains(&c)
-        || ('\u{3005}'..='\u{3007}').contains(&c)
+    is_cjk_ideograph_char(c)
 }
 
-pub fn is_cp932_short_kanji_term(trimmed: &str) -> bool {
-    let char_count = trimmed.chars().count();
-    if !(1..=8).contains(&char_count) {
-        return false;
+pub fn truncate_detect_sample(trimmed: &str) -> String {
+    match trimmed.char_indices().nth(MAX_DETECT_SAMPLE_CHARS) {
+        Some((byte_idx, _)) => trimmed[..byte_idx].to_string(),
+        None => trimmed.to_string(),
     }
-    if !trimmed.chars().all(is_cjk_ideograph) {
-        return false;
-    }
-    let (_, _, had_unmappable) = encoding_rs::SHIFT_JIS.encode(trimmed);
-    !had_unmappable
 }
 
-pub fn is_pure_ascii_latin(s: &str) -> bool {
-    s.is_ascii() && s.chars().any(|c| c.is_ascii_alphabetic())
+pub fn is_foldback_armed(params: &RoutingParams) -> bool {
+    if !params.source_lang.trim().eq_ignore_ascii_case(AUTO_LANG_CODE) {
+        return false;
+    }
+    let Some(ui_canon) = canonical_lang_code(&params.ui_language) else {
+        return false;
+    };
+    let Some(tgt_canon) = canonical_lang_code(&params.target_lang) else {
+        return false;
+    };
+    if !tgt_canon.eq_ignore_ascii_case(ui_canon) {
+        return false;
+    }
+    let fb_trimmed = params.fallback_target_lang.trim();
+    if fb_trimmed.is_empty() || fb_trimmed.eq_ignore_ascii_case(NONE_LANG_CODE) {
+        return false;
+    }
+    let Some(fb_canon) = canonical_lang_code(fb_trimmed) else {
+        return false;
+    };
+    !fb_canon.eq_ignore_ascii_case(ui_canon)
 }
 
 fn contains_sentence_punctuation_or_newline(trimmed: &str) -> bool {
@@ -168,46 +132,161 @@ fn ends_with_ja_sentence_inflection(trimmed: &str) -> bool {
     SUFFIXES.iter().any(|sfx| trimmed.ends_with(sfx))
 }
 
-pub fn is_auto_dictionary_eligible(trimmed: &str, from: &str, to: &str) -> bool {
+fn has_disallowed_dict_token_char(c: char) -> bool {
+    c.is_numeric()
+        || matches!(
+            c,
+            ',' | '，'
+                | '、'
+                | ':'
+                | '：'
+                | '"'
+                | '“'
+                | '”'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '('
+                | ')'
+                | '（'
+                | '）'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '/'
+                | '\\'
+        )
+}
+
+fn token_has_surrounding_single_quote(tok: &str) -> bool {
+    tok.starts_with('\'') || tok.ends_with('\'') || tok.starts_with('‘') || tok.ends_with('’')
+}
+
+fn is_unspaced_non_ja_script_lang(code: &str) -> bool {
+    matches!(
+        code,
+        "zh-Hans" | "zh-Hant" | "yue" | "lzh" | "th" | "lo" | "km" | "my"
+    )
+}
+
+pub fn is_auto_dictionary_eligible(trimmed: &str, from_lang: &str, to_lang: &str) -> bool {
+    if trimmed.is_empty()
+        || from_lang.eq_ignore_ascii_case(to_lang)
+        || (!from_lang.eq_ignore_ascii_case("en") && !to_lang.eq_ignore_ascii_case("en"))
+        || contains_sentence_punctuation_or_newline(trimmed)
+    {
+        return false;
+    }
+
+    let from_canon = canonical_lang_code(from_lang).unwrap_or(from_lang);
+    let to_canon = canonical_lang_code(to_lang).unwrap_or(to_lang);
+
+    if from_canon == "en" {
+        let char_count = trimmed.chars().count();
+        if char_count > 50 {
+            return false;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if !(1..=3).contains(&tokens.len()) {
+            return false;
+        }
+        return tokens.iter().all(|tok| {
+            !token_has_surrounding_single_quote(tok)
+                && tok.chars().any(|c| c.is_ascii_alphabetic())
+                && tok
+                    .chars()
+                    .all(|c| c.is_ascii_alphabetic() || c == '-' || c == '\'')
+        });
+    }
+
+    if from_canon == "ja" && to_canon == "en" {
+        let char_count = trimmed.chars().count();
+        if !(1..=12).contains(&char_count) {
+            return false;
+        }
+        if trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '、' | ',' | '，'))
+        {
+            return false;
+        }
+        if char_count > 4 && ends_with_ja_sentence_inflection(trimmed) {
+            return false;
+        }
+        return true;
+    }
+
+    // Other `from_lang != "en"` with `to_lang == "en"`
+    if to_canon == "en" {
+        let char_count = trimmed.chars().count();
+        if is_unspaced_non_ja_script_lang(from_canon) {
+            if !(1..=12).contains(&char_count) {
+                return false;
+            }
+            return !trimmed
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '、' | ',' | '，'));
+        }
+
+        if char_count > 50 {
+            return false;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        if !(1..=3).contains(&tokens.len()) {
+            return false;
+        }
+        return tokens.iter().all(|tok| {
+            !token_has_surrounding_single_quote(tok)
+                && tok.chars().any(char::is_alphabetic)
+                && !tok.chars().any(has_disallowed_dict_token_char)
+        });
+    }
+
+    false
+}
+
+fn is_potential_auto_dict_candidate(
+    trimmed: &str,
+    tgt_canon: &str,
+    foldback_armed: bool,
+    fallback_target_lang: &str,
+) -> bool {
     if trimmed.is_empty() || contains_sentence_punctuation_or_newline(trimmed) {
         return false;
     }
 
-    match (from, to) {
-        ("en", "ja") => {
-            let char_count = trimmed.chars().count();
-            if char_count > 50 {
-                return false;
-            }
-            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-            if !(1..=3).contains(&tokens.len()) {
-                return false;
-            }
-            tokens.iter().all(|tok| {
-                tok.chars().any(|c| c.is_ascii_alphabetic())
-                    && tok
-                        .chars()
-                        .all(|c| c.is_ascii_alphabetic() || c == '-' || c == '\'')
-            })
-        }
-        ("ja", "en") => {
-            let char_count = trimmed.chars().count();
-            if !(1..=12).contains(&char_count) {
-                return false;
-            }
-            if trimmed
-                .chars()
-                .any(|c| c.is_whitespace() || matches!(c, '、' | ',' | '，'))
-            {
-                return false;
-            }
-            if char_count > 4 && ends_with_ja_sentence_inflection(trimmed) {
-                return false;
-            }
-            true
-        }
-        _ => false,
+    let char_count = trimmed.chars().count();
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if !(1..=3).contains(&tokens.len()) {
+        return false;
     }
+
+    // (i) 1..=3 whitespace-token Latin-script term (<= 50 chars)
+    let is_latin_term = char_count <= 50
+        && tokens.iter().all(|tok| {
+            !token_has_surrounding_single_quote(tok)
+                && tok.chars().any(is_latin_alphabetic)
+                && !tok.chars().any(has_disallowed_dict_token_char)
+                && !tok.chars().any(is_cjk_ideograph)
+        });
+    if is_latin_term {
+        return true;
+    }
+
+    // (ii) Target (or armed fold-back target) is "en" and trimmed is a short term (<= 30 chars, 1..=3 tokens)
+    let fb_is_en = foldback_armed
+        && canonical_lang_code(fallback_target_lang) == Some("en");
+    if (tgt_canon == "en" || fb_is_en) && char_count <= 30 {
+        return tokens.iter().all(|tok| {
+            !token_has_surrounding_single_quote(tok)
+                && tok.chars().any(char::is_alphabetic)
+                && !tok.chars().any(has_disallowed_dict_token_char)
+        });
+    }
+
+    false
 }
 
 pub fn normalize_input_lines(raw: &str) -> String {
@@ -222,9 +301,9 @@ fn build_plan_for_languages(
     input: &str,
     trimmed: &str,
     mode: QueryMode,
-    dict_pair: Option<(&'static str, &'static str)>,
-    translate_from: Option<&'static str>,
-    translate_to: &'static str,
+    dict_pair: Option<(&str, &str)>,
+    translate_from: Option<&str>,
+    translate_to: &str,
 ) -> Result<ExecutionPlan, String> {
     let full_chars = input.chars().count();
     let trimmed_chars = trimmed.chars().count();
@@ -237,14 +316,14 @@ fn build_plan_for_languages(
                 ));
             }
             Ok(ExecutionPlan::Translate {
-                from: translate_from,
-                to: translate_to,
+                from: translate_from.map(str::to_string),
+                to: translate_to.to_string(),
             })
         }
         QueryMode::DictionaryOnly => {
             let Some((d_from, d_to)) = dict_pair else {
                 return Err(
-                    "辞書引きは日本語⇔英語（ja ⇔ en）のみ対応しています。自動または対訳翻訳モードをご利用ください。"
+                    "辞書引きは英語（en）を含む言語ペアのみ対応しています。自動または対訳翻訳モードをご利用ください。"
                         .to_string(),
                 );
             };
@@ -254,8 +333,8 @@ fn build_plan_for_languages(
                 ));
             }
             Ok(ExecutionPlan::DictionaryOnly {
-                from: d_from,
-                to: d_to,
+                from: d_from.to_string(),
+                to: d_to.to_string(),
             })
         }
         QueryMode::Auto => {
@@ -264,10 +343,10 @@ fn build_plan_for_languages(
                 && is_auto_dictionary_eligible(trimmed, d_from, d_to)
             {
                 return Ok(ExecutionPlan::DictionaryWithFallback {
-                    dict_from: d_from,
-                    dict_to: d_to,
-                    fallback_from: translate_from,
-                    fallback_to: translate_to,
+                    dict_from: d_from.to_string(),
+                    dict_to: d_to.to_string(),
+                    fallback_from: translate_from.map(str::to_string),
+                    fallback_to: translate_to.to_string(),
                 });
             }
             if full_chars > MAX_TRANSLATE_CHARS {
@@ -276,8 +355,8 @@ fn build_plan_for_languages(
                 ));
             }
             Ok(ExecutionPlan::Translate {
-                from: translate_from,
-                to: translate_to,
+                from: translate_from.map(str::to_string),
+                to: translate_to.to_string(),
             })
         }
     }
@@ -290,177 +369,250 @@ fn into_initial_route(res: Result<ExecutionPlan, String>) -> InitialRoute {
     }
 }
 
-pub fn plan_request(input: &str, direction: LanguageDirection, mode: QueryMode) -> InitialRoute {
-    let normalized = normalize_input_lines(input);
+pub fn plan_request(raw_input: &str, params: &RoutingParams) -> InitialRoute {
+    let normalized = normalize_input_lines(raw_input);
     let trimmed = normalized.trim();
     if trimmed.is_empty() {
         return InitialRoute::Empty;
     }
 
-    match direction {
-        // A. AutoJaEn ("自動 (日⇔英)") — Zero /detect calls
-        LanguageDirection::AutoJaEn => {
-            if trimmed
-                .chars()
-                .any(|c| is_japanese_kana(c) || is_cjk_ideograph(c))
-            {
-                into_initial_route(build_plan_for_languages(
-                    &normalized,
-                    trimmed,
-                    mode,
-                    Some(("ja", "en")),
-                    Some("ja"),
-                    "en",
-                ))
-            } else {
-                into_initial_route(build_plan_for_languages(
-                    &normalized,
-                    trimmed,
-                    mode,
-                    Some(("en", "ja")),
-                    Some("en"),
-                    "ja",
-                ))
-            }
-        }
+    let Some(tgt) = canonical_lang_code(&params.target_lang) else {
+        return InitialRoute::ValidationError(format!(
+            "翻訳先言語コード「{}」は未対応です。",
+            params.target_lang.trim()
+        ));
+    };
 
-        // B. AutoMulti ("自動 (多言語⇔日)")
-        LanguageDirection::AutoMulti => {
-            // 1. Contains Kana -> local ja -> en (zero /detect)
-            if trimmed.chars().any(is_japanese_kana) {
-                into_initial_route(build_plan_for_languages(
-                    &normalized,
-                    trimmed,
-                    mode,
-                    Some(("ja", "en")),
-                    Some("ja"),
-                    "en",
-                ))
-            } else if trimmed.chars().any(is_cjk_ideograph) {
-                // 2a. Short (<= 8 chars) pure-CJK compound valid in Windows-31J / CP932 -> local ja -> en
-                if is_cp932_short_kanji_term(trimmed) {
-                    into_initial_route(build_plan_for_languages(
-                        &normalized,
-                        trimmed,
-                        mode,
-                        Some(("ja", "en")),
-                        Some("ja"),
-                        "en",
-                    ))
-                } else {
-                    // 2b. Non-CP932 Simplified Chinese, > 8-char CJK clause, or punctuated/mixed CJK -> /detect
+    // Branch A — Explicit Source (`source_lang != "auto"`)
+    if !params.source_lang.trim().eq_ignore_ascii_case(AUTO_LANG_CODE) {
+        let Some(src) = canonical_lang_code(&params.source_lang) else {
+            return InitialRoute::ValidationError(format!(
+                "翻訳元言語コード「{}」は未対応です。",
+                params.source_lang.trim()
+            ));
+        };
+
+        if src == tgt {
+            return match params.mode {
+                QueryMode::DictionaryOnly => InitialRoute::ValidationError(
+                    "翻訳元と翻訳先に同じ言語が指定されているため辞書引きできません。"
+                        .to_string(),
+                ),
+                QueryMode::Auto | QueryMode::SentenceOnly => {
                     let full_chars = normalized.chars().count();
-                    let trimmed_chars = trimmed.chars().count();
-                    if mode == QueryMode::DictionaryOnly && trimmed_chars > MAX_DICTIONARY_CHARS {
-                        return InitialRoute::ValidationError(format!(
-                            "辞書引きの上限は100文字です（現在 {trimmed_chars} 文字）。対訳翻訳モードをご利用ください。"
-                        ));
-                    }
-                    if mode != QueryMode::DictionaryOnly && full_chars > MAX_TRANSLATE_CHARS {
-                        return InitialRoute::ValidationError(format!(
+                    if full_chars > MAX_TRANSLATE_CHARS {
+                        InitialRoute::ValidationError(format!(
                             "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
-                        ));
-                    }
-                    InitialRoute::NeedsCjkDetect
-                }
-            } else {
-                // 3. No Kana and No CJK Ideographs (Option 2-A Enforcement)
-                match mode {
-                    QueryMode::Auto | QueryMode::SentenceOnly => {
-                        let full_chars = normalized.chars().count();
-                        if full_chars > MAX_TRANSLATE_CHARS {
-                            return InitialRoute::ValidationError(format!(
-                                "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
-                            ));
-                        }
+                        ))
+                    } else {
                         InitialRoute::Ready(ExecutionPlan::Translate {
-                            from: None,
-                            to: "ja",
+                            from: Some(src.to_string()),
+                            to: tgt.to_string(),
                         })
                     }
-                    QueryMode::DictionaryOnly => {
-                        if is_pure_ascii_latin(trimmed) {
-                            into_initial_route(build_plan_for_languages(
-                                &normalized,
-                                trimmed,
-                                QueryMode::DictionaryOnly,
-                                Some(("en", "ja")),
-                                None,
-                                "ja",
-                            ))
-                        } else {
-                            InitialRoute::ValidationError(
-                                "辞書引きは日本語⇔英語（ja ⇔ en）のみ対応しています。外国語を翻訳する場合はモードを「自動」または「対訳翻訳のみ」に切り替えてください。"
-                                    .to_string(),
-                            )
-                        }
-                    }
                 }
-            }
+            };
         }
 
-        // C. ForeignToJa ("他言語 → 日") — Forced foreign-to-Japanese translation
-        LanguageDirection::ForeignToJa => match mode {
-            QueryMode::Auto | QueryMode::SentenceOnly => {
-                let full_chars = normalized.chars().count();
-                if full_chars > MAX_TRANSLATE_CHARS {
-                    return InitialRoute::ValidationError(format!(
-                        "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
-                    ));
-                }
-                InitialRoute::Ready(ExecutionPlan::Translate {
-                    from: None,
-                    to: "ja",
-                })
-            }
-            QueryMode::DictionaryOnly => InitialRoute::ValidationError(
-                "「他言語 → 日」では辞書引き専用モードは利用できません。辞書を引く場合は言語を「自動 (日⇔英)」または「英 → 日」に切り替えてください。"
-                    .to_string(),
-            ),
-        },
+        let dict_pair = if src == "en" || tgt == "en" {
+            Some((src, tgt))
+        } else {
+            None
+        };
+        return into_initial_route(build_plan_for_languages(
+            &normalized,
+            trimmed,
+            params.mode,
+            dict_pair,
+            Some(src),
+            tgt,
+        ));
+    }
 
-        // D. Fixed pairs
-        LanguageDirection::JaToEn => into_initial_route(build_plan_for_languages(
+    // Branch B — Auto Source (`source_lang == "auto"`)
+    let foldback_armed = is_foldback_armed(params);
+
+    // Sub-branch B1 — Local Japanese Kana Fast Path (0 `/detect` calls)
+    if trimmed.chars().any(is_japanese_kana) {
+        let eff_tgt = if foldback_armed
+            && canonical_lang_code(&params.ui_language) == Some("ja")
+        {
+            canonical_lang_code(&params.fallback_target_lang).unwrap_or(tgt)
+        } else {
+            tgt
+        };
+
+        if eff_tgt == "ja" {
+            return match params.mode {
+                QueryMode::DictionaryOnly => InitialRoute::ValidationError(
+                    "翻訳元と翻訳先が同じ言語（日本語）のため辞書引きできません。".to_string(),
+                ),
+                QueryMode::Auto | QueryMode::SentenceOnly => {
+                    let full_chars = normalized.chars().count();
+                    if full_chars > MAX_TRANSLATE_CHARS {
+                        InitialRoute::ValidationError(format!(
+                            "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
+                        ))
+                    } else {
+                        InitialRoute::Ready(ExecutionPlan::Translate {
+                            from: Some("ja".to_string()),
+                            to: eff_tgt.to_string(),
+                        })
+                    }
+                }
+            };
+        }
+
+        let dict_pair = if eff_tgt == "en" {
+            Some(("ja", "en"))
+        } else {
+            None
+        };
+        return into_initial_route(build_plan_for_languages(
             &normalized,
             trimmed,
-            mode,
-            Some(("ja", "en")),
+            params.mode,
+            dict_pair,
             Some("ja"),
-            "en",
-        )),
-        LanguageDirection::EnToJa => into_initial_route(build_plan_for_languages(
-            &normalized,
+            eff_tgt,
+        ));
+    }
+
+    let full_chars = normalized.chars().count();
+    let trimmed_chars = trimmed.chars().count();
+
+    // Sub-branch B2 — `QueryMode::DictionaryOnly` (no Kana)
+    if params.mode == QueryMode::DictionaryOnly {
+        if trimmed_chars > MAX_DICTIONARY_CHARS {
+            return InitialRoute::ValidationError(format!(
+                "辞書引きの上限は100文字です（現在 {trimmed_chars} 文字）。対訳翻訳モードをご利用ください。"
+            ));
+        }
+        return InitialRoute::NeedsDetect {
+            detect_sample: truncate_detect_sample(trimmed),
+        };
+    }
+
+    // Sub-branch B3 — `QueryMode::Auto` or `QueryMode::SentenceOnly` (no Kana)
+    if full_chars > MAX_TRANSLATE_CHARS {
+        return InitialRoute::ValidationError(format!(
+            "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
+        ));
+    }
+
+    let needs_foldback_detect =
+        foldback_armed && script_may_match_language(trimmed, &params.ui_language);
+    let needs_dict_detect = params.mode == QueryMode::Auto
+        && trimmed_chars <= MAX_DICTIONARY_CHARS
+        && is_potential_auto_dict_candidate(
             trimmed,
-            mode,
-            Some(("en", "ja")),
-            Some("en"),
-            "ja",
-        )),
+            tgt,
+            foldback_armed,
+            &params.fallback_target_lang,
+        );
+
+    if needs_foldback_detect || needs_dict_detect {
+        InitialRoute::NeedsDetect {
+            detect_sample: truncate_detect_sample(trimmed),
+        }
+    } else {
+        InitialRoute::Ready(ExecutionPlan::Translate {
+            from: None,
+            to: tgt.to_string(),
+        })
     }
 }
 
-pub fn is_cjk_detected_as_japanese(detect: &DetectItem) -> bool {
-    detect.language.eq_ignore_ascii_case("ja")
-}
-
-pub fn resolve_after_cjk_detect(
-    input: &str,
-    mode: QueryMode,
+pub fn resolve_after_detect(
+    raw_input: &str,
+    params: &RoutingParams,
     detect: &DetectItem,
 ) -> Result<ExecutionPlan, String> {
-    let normalized = normalize_input_lines(input);
+    let normalized = normalize_input_lines(raw_input);
     let trimmed = normalized.trim();
-    if is_cjk_detected_as_japanese(detect) {
-        build_plan_for_languages(
+
+    let tgt = canonical_lang_code(&params.target_lang).ok_or_else(|| {
+        format!(
+            "翻訳先言語コード「{}」は未対応です。",
+            params.target_lang.trim()
+        )
+    })?;
+    let ui_canon = canonical_lang_code(&params.ui_language);
+    let det_code_opt = canonical_lang_code(&detect.language);
+
+    // Fold-back when armed and detected source matches `ui_language`
+    if is_foldback_armed(params)
+        && det_code_opt.is_some()
+        && det_code_opt == ui_canon
+    {
+        let src = ui_canon.expect("ui_canon is Some");
+        let eff_tgt = canonical_lang_code(&params.fallback_target_lang).unwrap_or(tgt);
+        let dict_pair = if src != eff_tgt && (src == "en" || eff_tgt == "en") {
+            Some((src, eff_tgt))
+        } else {
+            None
+        };
+        return build_plan_for_languages(
             &normalized,
             trimmed,
-            mode,
-            Some(("ja", "en")),
-            Some("ja"),
-            "en",
-        )
+            params.mode,
+            dict_pair,
+            Some(src),
+            eff_tgt,
+        );
+    }
+
+    // No fold-back
+    if let Some(det_src) = det_code_opt {
+        if det_src == tgt {
+            return match params.mode {
+                QueryMode::DictionaryOnly => Err(
+                    "翻訳元と翻訳先が同じ言語と判定されたため辞書引きできません。翻訳元または翻訳先を指定してください。"
+                        .to_string(),
+                ),
+                QueryMode::Auto | QueryMode::SentenceOnly => {
+                    let full_chars = normalized.chars().count();
+                    if full_chars > MAX_TRANSLATE_CHARS {
+                        Err(format!(
+                            "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
+                        ))
+                    } else {
+                        Ok(ExecutionPlan::Translate {
+                            from: None,
+                            to: tgt.to_string(),
+                        })
+                    }
+                }
+            };
+        }
+
+        let dict_pair = if det_src == "en" || tgt == "en" {
+            Some((det_src, tgt))
+        } else {
+            None
+        };
+        // Keep `translate_from = None` when no fold-back occurred so Azure `/translate` inspects
+        // the full text (not just the 2,000-char detect sample) while still using `det_src` for dictionary lookup.
+        build_plan_for_languages(&normalized, trimmed, params.mode, dict_pair, None, tgt)
     } else {
-        build_plan_for_languages(&normalized, trimmed, mode, None, None, "ja")
+        match params.mode {
+            QueryMode::DictionaryOnly => {
+                Err("辞書引きは英語（en）を含む対応言語ペアのみ利用できます。".to_string())
+            }
+            QueryMode::Auto | QueryMode::SentenceOnly => {
+                let full_chars = normalized.chars().count();
+                if full_chars > MAX_TRANSLATE_CHARS {
+                    Err(format!(
+                        "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
+                    ))
+                } else {
+                    Ok(ExecutionPlan::Translate {
+                        from: None,
+                        to: tgt.to_string(),
+                    })
+                }
+            }
+        }
     }
 }
 
@@ -469,99 +621,154 @@ mod tests {
     use super::*;
     use crate::azure::DetectAlternative;
 
-    #[test]
-    fn hiragana_katakana_and_japanese_word_vs_polite_sentence() {
-        for dir in [LanguageDirection::AutoJaEn, LanguageDirection::AutoMulti] {
-            assert_eq!(
-                plan_request("上書き", dir, QueryMode::Auto),
-                InitialRoute::Ready(ExecutionPlan::DictionaryWithFallback {
-                    dict_from: "ja",
-                    dict_to: "en",
-                    fallback_from: Some("ja"),
-                    fallback_to: "en",
-                })
-            );
+    fn make_detect(lang: &str) -> DetectItem {
+        DetectItem {
+            language: lang.to_string(),
+            score: 0.92,
+            is_translation_supported: true,
+            is_transliteration_supported: false,
+            alternatives: Vec::new(),
+        }
+    }
 
-            assert_eq!(
-                plan_request("オーバーライド", dir, QueryMode::Auto),
-                InitialRoute::Ready(ExecutionPlan::DictionaryWithFallback {
-                    dict_from: "ja",
-                    dict_to: "en",
-                    fallback_from: Some("ja"),
-                    fallback_to: "en",
-                })
-            );
-
-            assert_eq!(
-                plan_request("設定を上書きします。", dir, QueryMode::Auto),
-                InitialRoute::Ready(ExecutionPlan::Translate {
-                    from: Some("ja"),
-                    to: "en",
-                })
-            );
-
-            assert_eq!(
-                plan_request("設定を上書きします", dir, QueryMode::Auto),
-                InitialRoute::Ready(ExecutionPlan::Translate {
-                    from: Some("ja"),
-                    to: "en",
-                })
-            );
+    fn base_ja_params(mode: QueryMode) -> RoutingParams {
+        RoutingParams {
+            source_lang: "auto".to_string(),
+            target_lang: "ja".to_string(),
+            ui_language: "ja".to_string(),
+            fallback_target_lang: "en".to_string(),
+            mode,
         }
     }
 
     #[test]
-    fn cp932_short_kanji_terms_route_to_ja_en_in_auto_ja_en_and_auto_multi() {
-        for term in ["直立", "設定", "人々"] {
-            assert!(
-                is_cp932_short_kanji_term(term),
-                "Expected {term} to pass CP932 short kanji check"
-            );
+    fn explicit_language_pairs_force_direction_without_foldback() {
+        // 1. Cross-language CJK homograph "手紙": explicit `zh-Hans -> ja` forces Chinese -> Japanese translation
+        let zh_to_ja = RoutingParams {
+            source_lang: "zh-Hans".to_string(),
+            target_lang: "ja".to_string(),
+            ui_language: "ja".to_string(),
+            fallback_target_lang: "en".to_string(),
+            mode: QueryMode::Auto,
+        };
+        assert_eq!(
+            plan_request("手紙", &zh_to_ja),
+            InitialRoute::Ready(ExecutionPlan::Translate {
+                from: Some("zh-Hans".to_string()),
+                to: "ja".to_string(),
+            })
+        );
 
-            // 1. AutoJaEn -> local ja -> en dictionary-first without /detect
-            assert_eq!(
-                plan_request(term, LanguageDirection::AutoJaEn, QueryMode::Auto),
-                InitialRoute::Ready(ExecutionPlan::DictionaryWithFallback {
-                    dict_from: "ja",
-                    dict_to: "en",
-                    fallback_from: Some("ja"),
-                    fallback_to: "en",
-                }),
-                "AutoJaEn failed for {term}"
-            );
+        // 2. False friends: explicit `fr -> en` on "pain" and `de -> en` on "gift" route to DictionaryWithFallback
+        let fr_to_en = RoutingParams {
+            source_lang: "fr".to_string(),
+            target_lang: "en".to_string(),
+            ui_language: "ja".to_string(),
+            fallback_target_lang: "en".to_string(),
+            mode: QueryMode::Auto,
+        };
+        assert_eq!(
+            plan_request("pain", &fr_to_en),
+            InitialRoute::Ready(ExecutionPlan::DictionaryWithFallback {
+                dict_from: "fr".to_string(),
+                dict_to: "en".to_string(),
+                fallback_from: Some("fr".to_string()),
+                fallback_to: "en".to_string(),
+            })
+        );
 
-            // 2. AutoMulti -> local ja -> en dictionary-first without /detect
-            assert_eq!(
-                plan_request(term, LanguageDirection::AutoMulti, QueryMode::Auto),
-                InitialRoute::Ready(ExecutionPlan::DictionaryWithFallback {
-                    dict_from: "ja",
-                    dict_to: "en",
-                    fallback_from: Some("ja"),
-                    fallback_to: "en",
-                }),
-                "AutoMulti failed for {term}"
-            );
-        }
+        let de_to_en = RoutingParams {
+            source_lang: "de".to_string(),
+            target_lang: "en".to_string(),
+            ui_language: "ja".to_string(),
+            fallback_target_lang: "en".to_string(),
+            mode: QueryMode::Auto,
+        };
+        assert_eq!(
+            plan_request("gift", &de_to_en),
+            InitialRoute::Ready(ExecutionPlan::DictionaryWithFallback {
+                dict_from: "de".to_string(),
+                dict_to: "en".to_string(),
+                fallback_from: Some("de".to_string()),
+                fallback_to: "en".to_string(),
+            })
+        );
+
+        // 3. Explicit same-language pair `ja -> ja` never folds back, skips dictionary in Auto, and rejects DictionaryOnly
+        let ja_to_ja_auto = RoutingParams {
+            source_lang: "ja".to_string(),
+            target_lang: "ja".to_string(),
+            ui_language: "ja".to_string(),
+            fallback_target_lang: "en".to_string(),
+            mode: QueryMode::Auto,
+        };
+        assert_eq!(
+            plan_request("おつかれ", &ja_to_ja_auto),
+            InitialRoute::Ready(ExecutionPlan::Translate {
+                from: Some("ja".to_string()),
+                to: "ja".to_string(),
+            })
+        );
+        let ja_to_ja_dict = RoutingParams {
+            mode: QueryMode::DictionaryOnly,
+            ..ja_to_ja_auto
+        };
+        assert!(matches!(
+            plan_request("おつかれ", &ja_to_ja_dict),
+            InitialRoute::ValidationError(_)
+        ));
     }
 
     #[test]
-    fn simplified_chinese_and_long_cjk_clauses_use_detect_in_auto_multi() {
-        // 3. Non-CP932 Simplified Chinese terms fail CP932 check and trigger /detect -> to="ja"
-        for simplified in ["汽车", "设置"] {
-            assert!(
-                !is_cp932_short_kanji_term(simplified),
-                "Expected {simplified} to fail CP932 check"
-            );
+    fn auto_to_ja_kana_fast_path_cjk_detect_and_latin_disambiguation() {
+        let params = base_ja_params(QueryMode::Auto);
+
+        // 1. Kana inputs resolve locally to `ja -> en` with zero `/detect` calls
+        assert_eq!(
+            plan_request("ありがとうございました。", &params),
+            InitialRoute::Ready(ExecutionPlan::Translate {
+                from: Some("ja".to_string()),
+                to: "en".to_string(),
+            })
+        );
+        assert_eq!(
+            plan_request("おつかれ", &params),
+            InitialRoute::Ready(ExecutionPlan::DictionaryWithFallback {
+                dict_from: "ja".to_string(),
+                dict_to: "en".to_string(),
+                fallback_from: Some("ja".to_string()),
+                fallback_to: "en".to_string(),
+            })
+        );
+        assert_eq!(
+            plan_request("設定を上書きします", &params),
+            InitialRoute::Ready(ExecutionPlan::Translate {
+                from: Some("ja".to_string()),
+                to: "en".to_string(),
+            })
+        );
+
+        // 2. Pure-CJK inputs ("手紙", "你好世界") trigger pre-flight `/detect`
+        for cjk in ["手紙", "你好世界"] {
             assert_eq!(
-                plan_request(simplified, LanguageDirection::AutoMulti, QueryMode::Auto),
-                InitialRoute::NeedsCjkDetect
+                plan_request(cjk, &params),
+                InitialRoute::NeedsDetect {
+                    detect_sample: cjk.to_string(),
+                }
             );
         }
-
-        // Even if Azure /detect includes a "ja" alternative, non-"ja" primary detection stays foreign -> ja!
+        assert_eq!(
+            resolve_after_detect("手紙", &params, &make_detect("ja")).unwrap(),
+            ExecutionPlan::DictionaryWithFallback {
+                dict_from: "ja".to_string(),
+                dict_to: "en".to_string(),
+                fallback_from: Some("ja".to_string()),
+                fallback_to: "en".to_string(),
+            }
+        );
         let det_zh_with_ja_alt = DetectItem {
             language: "zh-Hans".to_string(),
-            score: 0.72,
+            score: 0.78,
             is_translation_supported: true,
             is_transliteration_supported: true,
             alternatives: vec![DetectAlternative {
@@ -570,171 +777,140 @@ mod tests {
             }],
         };
         assert_eq!(
-            resolve_after_cjk_detect("汽车", QueryMode::Auto, &det_zh_with_ja_alt).unwrap(),
+            resolve_after_detect("你好世界", &params, &det_zh_with_ja_alt).unwrap(),
             ExecutionPlan::Translate {
                 from: None,
-                to: "ja",
-            }
-        );
-        assert!(
-            resolve_after_cjk_detect("汽车", QueryMode::DictionaryOnly, &det_zh_with_ja_alt)
-                .is_err()
-        );
-
-        // Primary "ja" detection on a >8-char Japanese kanji headline routes to ja -> en
-        let det_primary_ja = DetectItem {
-            language: "ja".to_string(),
-            score: 0.95,
-            is_translation_supported: true,
-            is_transliteration_supported: true,
-            alternatives: vec![],
-        };
-        assert_eq!(
-            resolve_after_cjk_detect("東京都議会議員選挙結果", QueryMode::Auto, &det_primary_ja)
-                .unwrap(),
-            ExecutionPlan::DictionaryWithFallback {
-                dict_from: "ja",
-                dict_to: "en",
-                fallback_from: Some("ja"),
-                fallback_to: "en",
+                to: "ja".to_string(),
             }
         );
 
-        // 4. > 8-character pure-kanji Chinese clause (10 chars) fails CP932 short-term length bound
-        let long_clause = "我今天去了北京図書館";
-        assert_eq!(long_clause.chars().count(), 10);
-        assert!(!is_cp932_short_kanji_term(long_clause));
-        assert_eq!(
-            plan_request(long_clause, LanguageDirection::AutoMulti, QueryMode::Auto),
-            InitialRoute::NeedsCjkDetect
-        );
-    }
-
-    #[test]
-    fn auto_ja_en_vs_auto_multi_option_2a_for_latin_and_foreign_words() {
-        // 5. Under AutoJaEn + Auto: 1-3 ASCII words route to en -> ja dictionary-first
-        for term in ["override", "pain", "look up", "state-of-the-art"] {
-            assert_eq!(
-                plan_request(term, LanguageDirection::AutoJaEn, QueryMode::Auto),
-                InitialRoute::Ready(ExecutionPlan::DictionaryWithFallback {
-                    dict_from: "en",
-                    dict_to: "ja",
-                    fallback_from: Some("en"),
-                    fallback_to: "ja",
-                }),
-                "Expected en->ja dictionary route in AutoJaEn for {term}"
-            );
-        }
-
-        // Under AutoJaEn + Auto: 4+ English words or punctuated sentences route to en -> ja translate
-        assert_eq!(
-            plan_request(
-                "override the default configuration",
-                LanguageDirection::AutoJaEn,
-                QueryMode::Auto
-            ),
-            InitialRoute::Ready(ExecutionPlan::Translate {
-                from: Some("en"),
-                to: "ja",
-            })
-        );
-        assert_eq!(
-            plan_request("override.", LanguageDirection::AutoJaEn, QueryMode::Auto),
-            InitialRoute::Ready(ExecutionPlan::Translate {
-                from: Some("en"),
-                to: "ja",
-            })
-        );
-
-        // 5. Under AutoMulti + Auto (2-A): "override", "pain", "Bonjour", Cyrillic, Hangul all bypass
-        // en -> ja dictionary lookup and route directly to /translate (from = None, to = "ja")
-        for term in [
-            "override",
-            "pain",
-            "Bonjour",
-            "café",
-            "Привет мир",
-            "안녕하세요",
+        // 3. Long English/French/Korean sentences route directly to `Translate { from: None, to: "ja" }` (0 `/detect`)
+        for sentence in [
+            "Thank you very much.",
+            "Merci beaucoup pour votre aide aujourd'hui.",
+            "안녕하세요 반갑습니다.",
         ] {
             assert_eq!(
-                plan_request(term, LanguageDirection::AutoMulti, QueryMode::Auto),
+                plan_request(sentence, &params),
                 InitialRoute::Ready(ExecutionPlan::Translate {
                     from: None,
-                    to: "ja",
+                    to: "ja".to_string(),
                 }),
-                "Expected direct /translate (to=ja) in AutoMulti for {term}"
+                "Expected zero-detect direct translate for {sentence:?}"
             );
         }
 
-        // AutoMulti + DictionaryOnly: pure ASCII/Latin still allows en -> ja dictionary, non-ASCII aborts pre-flight
+        // 4. Short 1-3 word Latin input ("apple", "pain") uses `/detect` so English gets dictionary while French translates
+        for term in ["apple", "pain"] {
+            assert_eq!(
+                plan_request(term, &params),
+                InitialRoute::NeedsDetect {
+                    detect_sample: term.to_string(),
+                }
+            );
+        }
         assert_eq!(
-            plan_request(
-                "override",
-                LanguageDirection::AutoMulti,
-                QueryMode::DictionaryOnly
-            ),
-            InitialRoute::Ready(ExecutionPlan::DictionaryOnly {
-                from: "en",
-                to: "ja",
+            resolve_after_detect("apple", &params, &make_detect("en")).unwrap(),
+            ExecutionPlan::DictionaryWithFallback {
+                dict_from: "en".to_string(),
+                dict_to: "ja".to_string(),
+                fallback_from: None,
+                fallback_to: "ja".to_string(),
+            }
+        );
+        assert_eq!(
+            resolve_after_detect("pain", &params, &make_detect("fr")).unwrap(),
+            ExecutionPlan::Translate {
+                from: None,
+                to: "ja".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn auto_to_en_foldback_and_multilingual_dictionary_routing() {
+        let en_ui_params = RoutingParams {
+            source_lang: "auto".to_string(),
+            target_lang: "en".to_string(),
+            ui_language: "en".to_string(),
+            fallback_target_lang: "es".to_string(),
+            mode: QueryMode::Auto,
+        };
+
+        // English sentence triggers `/detect` (Latin overlaps with `ui_language = "en"`) and folds back to `en -> es`
+        assert!(matches!(
+            plan_request("Good morning, how are you?", &en_ui_params),
+            InitialRoute::NeedsDetect { .. }
+        ));
+        assert_eq!(
+            resolve_after_detect(
+                "Good morning, how are you?",
+                &en_ui_params,
+                &make_detect("en")
+            )
+            .unwrap(),
+            ExecutionPlan::Translate {
+                from: Some("en".to_string()),
+                to: "es".to_string(),
+            }
+        );
+
+        // English single word folds back to `en -> es` dictionary-first
+        assert_eq!(
+            resolve_after_detect("override", &en_ui_params, &make_detect("en")).unwrap(),
+            ExecutionPlan::DictionaryWithFallback {
+                dict_from: "en".to_string(),
+                dict_to: "es".to_string(),
+                fallback_from: Some("en".to_string()),
+                fallback_to: "es".to_string(),
+            }
+        );
+
+        // Spanish word "burro" does not fold back and routes to `DictionaryWithFallback("es" -> "en")`
+        assert!(matches!(
+            plan_request("burro", &en_ui_params),
+            InitialRoute::NeedsDetect { .. }
+        ));
+        assert_eq!(
+            resolve_after_detect("burro", &en_ui_params, &make_detect("es")).unwrap(),
+            ExecutionPlan::DictionaryWithFallback {
+                dict_from: "es".to_string(),
+                dict_to: "en".to_string(),
+                fallback_from: None,
+                fallback_to: "en".to_string(),
+            }
+        );
+
+        // Fold-back disabled (`fallback_target_lang = "none"`): never folds back
+        let disabled_fb = RoutingParams {
+            fallback_target_lang: "none".to_string(),
+            ..en_ui_params
+        };
+        assert!(!is_foldback_armed(&disabled_fb));
+        assert_eq!(
+            plan_request("Good morning, how are you?", &disabled_fb),
+            InitialRoute::Ready(ExecutionPlan::Translate {
+                from: None,
+                to: "en".to_string(),
             })
         );
-        assert!(matches!(
-            plan_request(
-                "café",
-                LanguageDirection::AutoMulti,
-                QueryMode::DictionaryOnly
-            ),
-            InitialRoute::ValidationError(_)
-        ));
     }
 
     #[test]
-    fn foreign_to_ja_forces_translate_and_rejects_dictionary_only() {
-        // 6. Sino-Japanese homographs ("手紙", "直立", "汽車") under ForeignToJa + Auto -> /translate (from=None, to="ja")
-        for term in ["手紙", "直立", "汽車", "pain"] {
-            assert_eq!(
-                plan_request(term, LanguageDirection::ForeignToJa, QueryMode::Auto),
-                InitialRoute::Ready(ExecutionPlan::Translate {
-                    from: None,
-                    to: "ja",
-                }),
-                "Expected forced ForeignToJa translate for {term}"
-            );
-        }
-
-        // ForeignToJa + DictionaryOnly -> rejected pre-flight with 0 quota cost
-        match plan_request(
-            "直立",
-            LanguageDirection::ForeignToJa,
-            QueryMode::DictionaryOnly,
-        ) {
-            InitialRoute::ValidationError(msg) => {
-                assert!(msg.contains("他言語 → 日"));
+    fn detect_sample_truncates_at_2000_chars_on_multibyte_cjk_without_panic() {
+        let long_cjk = "漢".repeat(12_345);
+        let params = base_ja_params(QueryMode::SentenceOnly);
+        match plan_request(&long_cjk, &params) {
+            InitialRoute::NeedsDetect { detect_sample } => {
+                assert_eq!(detect_sample.chars().count(), MAX_DETECT_SAMPLE_CHARS);
+                assert_eq!(detect_sample.len(), MAX_DETECT_SAMPLE_CHARS * "漢".len());
             }
-            other => panic!("Expected ValidationError, got {other:?}"),
+            other => panic!("Expected NeedsDetect with truncated sample, got {other:?}"),
         }
-
-        // Empty / whitespace input -> InitialRoute::Empty
-        assert_eq!(
-            plan_request("   \n\t  ", LanguageDirection::AutoJaEn, QueryMode::Auto),
-            InitialRoute::Empty
-        );
     }
 
     #[test]
-    fn backward_compatible_serde_deserialization_of_legacy_auto() {
-        // 7. Legacy "Auto" / "auto" maps cleanly to LanguageDirection::AutoJaEn
-        assert_eq!(LanguageDirection::default(), LanguageDirection::AutoJaEn);
-        let from_upper: LanguageDirection = serde_json::from_str(r#""Auto""#).unwrap();
-        assert_eq!(from_upper, LanguageDirection::AutoJaEn);
-        let from_lower: LanguageDirection = serde_json::from_str(r#""auto""#).unwrap();
-        assert_eq!(from_lower, LanguageDirection::AutoJaEn);
-        let from_new: LanguageDirection = serde_json::from_str(r#""AutoMulti""#).unwrap();
-        assert_eq!(from_new, LanguageDirection::AutoMulti);
-    }
-
-    #[test]
-    fn normalize_input_lines_strips_blank_and_whitespace_lines_only() {
+    fn normalize_input_lines_and_length_limits() {
         let ja_with_trailing_newlines = "コミット前の実機確認とクリーンアップ手順\n\n";
         let normalized_ja = normalize_input_lines(ja_with_trailing_newlines);
         assert_eq!(normalized_ja, "コミット前の実機確認とクリーンアップ手順");
@@ -744,23 +920,18 @@ mod tests {
             normalize_input_lines("Line 1\r\n   \r\n\nLine 2\n\t\n"),
             "Line 1\nLine 2"
         );
-        assert_eq!(
-            normalize_input_lines("First line.\r\n\r\n   \nSecond line.\n"),
-            "First line.\nSecond line."
-        );
         assert_eq!(normalize_input_lines("  \n\r\n\t "), "");
+        assert_eq!(
+            plan_request("   \n\t  ", &base_ja_params(QueryMode::Auto)),
+            InitialRoute::Empty
+        );
 
-        // 50,000 valid characters + trailing blank lines remain within MAX_TRANSLATE_CHARS after normalization
         let padded_50k = format!("{}\n\n   \r\n", "あ".repeat(MAX_TRANSLATE_CHARS));
         assert_eq!(
-            plan_request(
-                &padded_50k,
-                LanguageDirection::AutoJaEn,
-                QueryMode::SentenceOnly
-            ),
+            plan_request(&padded_50k, &base_ja_params(QueryMode::SentenceOnly)),
             InitialRoute::Ready(ExecutionPlan::Translate {
-                from: Some("ja"),
-                to: "en",
+                from: Some("ja".to_string()),
+                to: "en".to_string(),
             })
         );
     }

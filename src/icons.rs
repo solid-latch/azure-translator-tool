@@ -6,6 +6,8 @@ use eframe::egui::{
     Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
+use crate::routing::QueryMode;
+
 pub const ICON_BTN_SIZE: Vec2 = egui::vec2(32.0, 28.0);
 pub const BADGE_BTN_SIZE: Vec2 = egui::vec2(46.0, 28.0);
 pub const COPY_ICON_BTN_SIZE: Vec2 = egui::vec2(30.0, 26.0);
@@ -23,6 +25,8 @@ pub enum ToolbarIcon {
     SplitLeftRight,
     SplitTopBottom,
     AutoResizeWindow,
+    PairLock { locked: bool },
+    QueryModeIcon { mode: QueryMode },
     ThemeToggle { dark_mode: bool },
     AlwaysOnTopPin,
     SettingsGear { needs_attention: bool },
@@ -229,6 +233,27 @@ pub fn toolbar_icon_button(
             painter.line_segment([Pos2::new(p1.x, p1.y + 3.8), p1], arrow_stroke);
             painter.line_segment([Pos2::new(p0.x + 3.4, p0.y), p0], arrow_stroke);
             painter.line_segment([Pos2::new(p0.x, p0.y - 3.4), p0], arrow_stroke);
+        }
+
+        ToolbarIcon::PairLock { locked } => {
+            paint_pair_lock_glyph(
+                painter,
+                c,
+                locked,
+                pal.fg,
+                active.then_some(accent_pane_fill),
+            );
+        }
+
+        ToolbarIcon::QueryModeIcon { mode } => {
+            paint_query_mode_glyph(
+                painter,
+                c,
+                1.0,
+                mode,
+                pal.fg,
+                active.then_some(accent_pane_fill),
+            );
         }
 
         ToolbarIcon::ThemeToggle {
@@ -1166,6 +1191,301 @@ pub fn history_undo_action_button(ui: &mut Ui, dark_mode: bool, tooltip: &str) -
     attach_tooltip(resp, tooltip)
 }
 
+pub fn paint_pair_lock_glyph(
+    painter: &Painter,
+    c: Pos2,
+    locked: bool,
+    fg: Color32,
+    accent_fill: Option<Color32>,
+) {
+    let arc_segments = 12usize;
+    if locked {
+        let body = Rect::from_min_max(Pos2::new(c.x - 5.4, c.y - 0.4), Pos2::new(c.x + 5.4, c.y + 6.8));
+        if let Some(fill) = accent_fill {
+            painter.rect_filled(body.shrink(0.8), CornerRadius::same(1), fill);
+        }
+        painter.rect_stroke(
+            body,
+            CornerRadius::same(2),
+            Stroke::new(1.5_f32, fg),
+            StrokeKind::Inside,
+        );
+        // Keyhole dot + vertical slot
+        painter.circle_filled(Pos2::new(c.x, c.y + 2.4), 1.15_f32, fg);
+        painter.line_segment(
+            [Pos2::new(c.x, c.y + 2.9), Pos2::new(c.x, c.y + 4.9)],
+            Stroke::new(1.35_f32, fg),
+        );
+
+        // Closed semicircular shackle anchored to both shoulders
+        let r = 3.2_f32;
+        let arc_cy = c.y - 3.6;
+        let mut pts = Vec::with_capacity(arc_segments + 3);
+        pts.push(Pos2::new(c.x - r, body.min.y));
+        for i in 0..=arc_segments {
+            let t = (i as f32) / (arc_segments as f32);
+            let theta = std::f32::consts::PI * (1.0 + t);
+            let (sin_t, cos_t) = theta.sin_cos();
+            pts.push(Pos2::new(c.x + cos_t * r, arc_cy + sin_t * r));
+        }
+        pts.push(Pos2::new(c.x + r, body.min.y));
+        painter.add(Shape::Path(PathShape::line(pts, Stroke::new(1.55_f32, fg))));
+    } else {
+        let bx = c.x - 0.4;
+        let body = Rect::from_min_max(Pos2::new(bx - 5.2, c.y + 0.3), Pos2::new(bx + 5.2, c.y + 7.2));
+        painter.rect_stroke(
+            body,
+            CornerRadius::same(2),
+            Stroke::new(1.5_f32, fg),
+            StrokeKind::Inside,
+        );
+        painter.circle_filled(Pos2::new(bx, c.y + 2.9), 1.1_f32, fg);
+        painter.line_segment(
+            [Pos2::new(bx, c.y + 3.4), Pos2::new(bx, c.y + 5.3)],
+            Stroke::new(1.3_f32, fg),
+        );
+
+        // Open/unlatched shackle: left leg anchored, raised over top, right tip detached above body
+        let r = 3.3_f32;
+        let arc_cx = bx + 0.3;
+        let arc_cy = c.y - 4.1;
+        let mut pts = Vec::with_capacity(arc_segments + 3);
+        pts.push(Pos2::new(arc_cx - r, body.min.y));
+        for i in 0..=arc_segments {
+            let t = (i as f32) / (arc_segments as f32);
+            let theta = std::f32::consts::PI * (1.0 + t);
+            let (sin_t, cos_t) = theta.sin_cos();
+            pts.push(Pos2::new(arc_cx + cos_t * r, arc_cy + sin_t * r));
+        }
+        pts.push(Pos2::new(arc_cx + r, c.y - 2.4));
+        painter.add(Shape::Path(PathShape::line(pts, Stroke::new(1.55_f32, fg))));
+    }
+}
+
+pub fn paint_query_mode_glyph(
+    painter: &Painter,
+    c: Pos2,
+    scale: f32,
+    mode: QueryMode,
+    fg: Color32,
+    accent_fill: Option<Color32>,
+) {
+    let s = scale.max(0.5);
+    let stroke_scale = s.max(0.86);
+
+    match mode {
+        QueryMode::Auto => {
+            // Crisp vector capital 'A' shifted slightly left-down + 4-point sparkle star at upper-right
+            let ac = Pos2::new(c.x - 1.7 * s, c.y + 0.9 * s);
+            let foot_l = Pos2::new(ac.x - 4.5 * s, ac.y + 5.3 * s);
+            let apex = Pos2::new(ac.x, ac.y - 5.8 * s);
+            let foot_r = Pos2::new(ac.x + 4.5 * s, ac.y + 5.3 * s);
+            painter.add(Shape::Path(PathShape::line(
+                vec![foot_l, apex, foot_r],
+                Stroke::new(1.7_f32 * stroke_scale, fg),
+            )));
+            painter.line_segment(
+                [
+                    Pos2::new(ac.x - 2.7 * s, ac.y + 1.5 * s),
+                    Pos2::new(ac.x + 2.7 * s, ac.y + 1.5 * s),
+                ],
+                Stroke::new(1.5_f32 * stroke_scale, fg),
+            );
+
+            let sc = Pos2::new(c.x + 4.8 * s, c.y - 4.3 * s);
+            let ray = 2.6 * s;
+            let star_stroke = Stroke::new(1.35_f32 * stroke_scale, fg);
+            painter.line_segment([Pos2::new(sc.x, sc.y - ray), Pos2::new(sc.x, sc.y + ray)], star_stroke);
+            painter.line_segment([Pos2::new(sc.x - ray, sc.y), Pos2::new(sc.x + ray, sc.y)], star_stroke);
+            let core = 0.95 * s;
+            painter.add(Shape::convex_polygon(
+                vec![
+                    Pos2::new(sc.x, sc.y - core),
+                    Pos2::new(sc.x + core, sc.y),
+                    Pos2::new(sc.x, sc.y + core),
+                    Pos2::new(sc.x - core, sc.y),
+                ],
+                fg,
+                Stroke::NONE,
+            ));
+        }
+
+        QueryMode::SentenceOnly => {
+            // Two overlapping dialogue speech bubbles:
+            // 1. Clipped non-overlapping back-right bubble outline with bottom-right tail
+            let back_stroke = Stroke::new(1.45_f32 * stroke_scale, fg);
+            let back_pts = vec![
+                Pos2::new(c.x - 1.2 * s, c.y - 3.1 * s),
+                Pos2::new(c.x - 1.2 * s, c.y - 6.4 * s),
+                Pos2::new(c.x + 7.1 * s, c.y - 6.4 * s),
+                Pos2::new(c.x + 7.1 * s, c.y + 0.3 * s),
+                Pos2::new(c.x + 5.5 * s, c.y + 0.3 * s),
+                Pos2::new(c.x + 6.3 * s, c.y + 2.7 * s),
+                Pos2::new(c.x + 3.6 * s, c.y + 0.3 * s),
+                Pos2::new(c.x + 2.9 * s, c.y + 0.3 * s),
+            ];
+            painter.add(Shape::Path(PathShape::line(back_pts, back_stroke)));
+
+            // 2. Front-left foreground speech bubble with bottom-left tail
+            if let Some(fill) = accent_fill {
+                let body_fill = Rect::from_min_max(
+                    Pos2::new(c.x - 6.7 * s, c.y - 1.8 * s),
+                    Pos2::new(c.x + 1.6 * s, c.y + 3.8 * s),
+                );
+                painter.rect_filled(body_fill, CornerRadius::same(1), fill);
+            }
+            let front_pts = vec![
+                Pos2::new(c.x - 7.1 * s, c.y - 2.2 * s),
+                Pos2::new(c.x + 2.0 * s, c.y - 2.2 * s),
+                Pos2::new(c.x + 2.0 * s, c.y + 4.2 * s),
+                Pos2::new(c.x - 2.9 * s, c.y + 4.2 * s),
+                Pos2::new(c.x - 5.9 * s, c.y + 6.6 * s),
+                Pos2::new(c.x - 5.1 * s, c.y + 4.2 * s),
+                Pos2::new(c.x - 7.1 * s, c.y + 4.2 * s),
+            ];
+            painter.add(Shape::Path(PathShape::closed_line(
+                front_pts,
+                Stroke::new(1.5_f32 * stroke_scale, fg),
+            )));
+            // Subtle inner dialogue lines inside front bubble
+            let line_stroke = Stroke::new(1.2_f32 * stroke_scale, fg);
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 4.9 * s, c.y + 0.1 * s),
+                    Pos2::new(c.x - 0.2 * s, c.y + 0.1 * s),
+                ],
+                line_stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(c.x - 4.9 * s, c.y + 2.0 * s),
+                    Pos2::new(c.x - 1.5 * s, c.y + 2.0 * s),
+                ],
+                line_stroke,
+            );
+        }
+
+        QueryMode::DictionaryOnly => {
+            // Hardcover book: bound spine on left, rectangular cover face, bottom page-block curve, and 2 title rules
+            let left = c.x - 5.3 * s;
+            let right = c.x + 5.3 * s;
+            let top = c.y - 6.5 * s;
+            let mid_bot = c.y + 3.9 * s;
+            let bot = c.y + 6.5 * s;
+            let spine_x = left + 2.3 * s;
+
+            if let Some(fill) = accent_fill {
+                let cover_fill = Rect::from_min_max(
+                    Pos2::new(spine_x + 0.4 * s, top + 0.5 * s),
+                    Pos2::new(right - 0.5 * s, mid_bot - 0.4 * s),
+                );
+                painter.rect_filled(cover_fill, CornerRadius::same(1), fill);
+            }
+
+            let main_stroke = Stroke::new(1.5_f32 * stroke_scale, fg);
+            // Outer hardcover silhouette
+            let outer_pts = vec![
+                Pos2::new(left, bot - 1.3 * s),
+                Pos2::new(left, top + 1.2 * s),
+                Pos2::new(left + 1.2 * s, top),
+                Pos2::new(right, top),
+                Pos2::new(right, bot),
+                Pos2::new(left + 1.3 * s, bot),
+                Pos2::new(left, bot - 1.3 * s),
+            ];
+            painter.add(Shape::Path(PathShape::line(outer_pts, main_stroke)));
+
+            // Front-cover bottom edge curving into left spine trough (book thickness)
+            let trough_pts = vec![
+                Pos2::new(right, mid_bot),
+                Pos2::new(left + 1.3 * s, mid_bot),
+                Pos2::new(left, mid_bot + 1.3 * s),
+            ];
+            painter.add(Shape::Path(PathShape::line(trough_pts, main_stroke)));
+
+            // Vertical bound spine seam
+            painter.line_segment(
+                [Pos2::new(spine_x, top), Pos2::new(spine_x, mid_bot)],
+                Stroke::new(1.25_f32 * stroke_scale, fg),
+            );
+
+            // Inner page line inside bottom page block
+            painter.line_segment(
+                [
+                    Pos2::new(left + 1.9 * s, (mid_bot + bot) * 0.5),
+                    Pos2::new(right - 1.0 * s, (mid_bot + bot) * 0.5),
+                ],
+                Stroke::new(1.05_f32 * stroke_scale, fg),
+            );
+
+            // Two horizontal title rules on cover face
+            let rule_stroke = Stroke::new(1.3_f32 * stroke_scale, fg);
+            painter.line_segment(
+                [
+                    Pos2::new(spine_x + 1.9 * s, c.y - 3.3 * s),
+                    Pos2::new(right - 1.8 * s, c.y - 3.3 * s),
+                ],
+                rule_stroke,
+            );
+            painter.line_segment(
+                [
+                    Pos2::new(spine_x + 1.9 * s, c.y - 1.0 * s),
+                    Pos2::new(right - 2.8 * s, c.y - 1.0 * s),
+                ],
+                rule_stroke,
+            );
+        }
+    }
+}
+
+pub fn query_mode_menu_row(
+    ui: &mut Ui,
+    mode: QueryMode,
+    selected: bool,
+    dark_mode: bool,
+) -> Response {
+    let desired_w = ui.available_width().max(212.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(desired_w, 28.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if selected {
+            let pal = resolve_button_palette(ui, dark_mode, true, true, resp.hovered());
+            painter.rect(
+                rect,
+                CornerRadius::same(5),
+                pal.fill,
+                pal.border,
+                StrokeKind::Inside,
+            );
+        } else if resp.hovered() {
+            painter.rect_filled(rect, CornerRadius::same(5), ui.visuals().widgets.hovered.bg_fill);
+        }
+
+        let fg = if selected {
+            ui.visuals().strong_text_color()
+        } else {
+            ui.visuals().text_color()
+        };
+        let icon_center = Pos2::new(rect.min.x + 14.0, rect.center().y);
+        let accent = selected.then_some(Color32::from_rgba_unmultiplied(59, 130, 246, 95));
+        paint_query_mode_glyph(painter, icon_center, 0.84, mode, fg, accent);
+
+        painter.text(
+            Pos2::new(rect.min.x + 28.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            mode.label(),
+            FontId::proportional(12.5),
+            fg,
+        );
+    }
+
+    attach_tooltip(resp, mode.tooltip())
+}
+
 pub fn history_banner_dismiss_button(ui: &mut Ui, dark_mode: bool, tooltip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
     if resp.hovered() {
@@ -1659,6 +1979,75 @@ mod tests {
             assert!(
                 white_count >= 20,
                 "{label}: expected crisp pure-white numeral pixels, found {white_count}"
+            );
+        }
+    }
+
+    #[test]
+    fn pair_lock_and_query_mode_procedural_icons_render_cleanly_in_headless_egui() {
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(480.0, 240.0));
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            let mut rects = Vec::new();
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            rects.push(
+                                toolbar_icon_button(
+                                    ui,
+                                    ToolbarIcon::PairLock { locked: false },
+                                    dark,
+                                    false,
+                                )
+                                .rect,
+                            );
+                            rects.push(
+                                toolbar_icon_button(
+                                    ui,
+                                    ToolbarIcon::PairLock { locked: true },
+                                    dark,
+                                    true,
+                                )
+                                .rect,
+                            );
+                            for mode in QueryMode::ALL {
+                                rects.push(
+                                    toolbar_icon_button(
+                                        ui,
+                                        ToolbarIcon::QueryModeIcon { mode },
+                                        dark,
+                                        mode != QueryMode::Auto,
+                                    )
+                                    .rect,
+                                );
+                            }
+                        });
+                        for mode in QueryMode::ALL {
+                            let row_resp =
+                                query_mode_menu_row(ui, mode, mode == QueryMode::Auto, dark);
+                            assert!(row_resp.rect.width() >= 212.0);
+                            assert!((row_resp.rect.height() - 28.0).abs() < 1e-3);
+                        }
+                    });
+                },
+            );
+
+            assert_eq!(rects.len(), 5);
+            for r in &rects {
+                assert!(
+                    (r.width() - ICON_BTN_SIZE.x).abs() < 1e-3
+                        && (r.height() - ICON_BTN_SIZE.y).abs() < 1e-3,
+                    "Unexpected toolbar icon button rect: {r:?}"
+                );
+            }
+            assert!(
+                !out.shapes.is_empty(),
+                "Expected non-empty painted shapes for PairLock and QueryModeIcon"
             );
         }
     }

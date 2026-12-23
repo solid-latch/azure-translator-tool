@@ -4,11 +4,16 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::languages::{
+    AUTO_LANG_CODE, DEFAULT_FALLBACK_TARGET_LANG, DEFAULT_PRIORITY_LANGS, DEFAULT_UI_LANGUAGE,
+    NONE_LANG_CODE, canonical_lang_code, canonical_source_code,
+};
 use crate::ocr::{DEFAULT_OCR_MODEL_ID, is_safe_model_id};
-use crate::routing::LanguageDirection;
 
 pub const DEFAULT_AZURE_ENDPOINT: &str = "https://api.cognitive.microsofttranslator.com";
 pub const DEFAULT_FONT_FAMILY: &str = "メイリオ";
+pub const MIN_WINDOW_WIDTH: f32 = 480.0;
+pub const MIN_WINDOW_HEIGHT: f32 = 360.0;
 pub const SPLIT_RATIO_MIN: f32 = 0.20;
 pub const SPLIT_RATIO_MAX: f32 = 0.80;
 pub const FONT_SIZE_MIN: f32 = 12.0;
@@ -129,12 +134,46 @@ pub enum SplitOrientation {
     TopBottom,
 }
 
+fn default_ui_language() -> String {
+    DEFAULT_UI_LANGUAGE.to_string()
+}
+
+fn default_fallback_target_lang() -> String {
+    DEFAULT_FALLBACK_TARGET_LANG.to_string()
+}
+
+fn default_priority_languages() -> Vec<String> {
+    DEFAULT_PRIORITY_LANGS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+fn default_source_lang() -> String {
+    AUTO_LANG_CODE.to_string()
+}
+
+fn default_target_lang() -> String {
+    DEFAULT_UI_LANGUAGE.to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub azure_endpoint: String,
     pub azure_region: String,
-    pub language_direction: LanguageDirection,
+    #[serde(default = "default_ui_language")]
+    pub ui_language: String,
+    #[serde(default = "default_fallback_target_lang")]
+    pub fallback_target_lang: String,
+    #[serde(default = "default_priority_languages")]
+    pub priority_languages: Vec<String>,
+    #[serde(default)]
+    pub pair_locked: bool,
+    #[serde(default = "default_source_lang")]
+    pub source_lang: String,
+    #[serde(default = "default_target_lang")]
+    pub target_lang: String,
     pub split_orientation: SplitOrientation,
     pub lr_split_ratio: f32,
     pub tb_split_ratio: f32,
@@ -165,7 +204,12 @@ impl Default for AppConfig {
         Self {
             azure_endpoint: DEFAULT_AZURE_ENDPOINT.to_string(),
             azure_region: String::new(),
-            language_direction: LanguageDirection::AutoJaEn,
+            ui_language: default_ui_language(),
+            fallback_target_lang: default_fallback_target_lang(),
+            priority_languages: default_priority_languages(),
+            pair_locked: false,
+            source_lang: default_source_lang(),
+            target_lang: default_target_lang(),
             split_orientation: SplitOrientation::LeftRight,
             lr_split_ratio: 0.50,
             tb_split_ratio: 0.42,
@@ -209,16 +253,60 @@ impl AppConfig {
 
         self.azure_region = self.azure_region.trim().to_string();
 
+        self.ui_language = canonical_lang_code(&self.ui_language)
+            .unwrap_or(DEFAULT_UI_LANGUAGE)
+            .to_string();
+
+        if self
+            .fallback_target_lang
+            .trim()
+            .eq_ignore_ascii_case(NONE_LANG_CODE)
+        {
+            self.fallback_target_lang = NONE_LANG_CODE.to_string();
+        } else if let Some(code) = canonical_lang_code(&self.fallback_target_lang) {
+            self.fallback_target_lang = code.to_string();
+        } else if self.ui_language.eq_ignore_ascii_case("en") {
+            self.fallback_target_lang = NONE_LANG_CODE.to_string();
+        } else {
+            self.fallback_target_lang = DEFAULT_FALLBACK_TARGET_LANG.to_string();
+        }
+
+        let mut clean_priority: Vec<String> = Vec::with_capacity(self.priority_languages.len());
+        for entry in &self.priority_languages {
+            if let Some(code) = canonical_lang_code(entry)
+                && !clean_priority.iter().any(|existing| existing == code)
+            {
+                clean_priority.push(code.to_string());
+            }
+        }
+        self.priority_languages = clean_priority;
+
+        if !self.pair_locked {
+            self.source_lang = AUTO_LANG_CODE.to_string();
+            self.target_lang = self.ui_language.clone();
+        } else {
+            self.source_lang = canonical_source_code(&self.source_lang)
+                .unwrap_or(AUTO_LANG_CODE)
+                .to_string();
+            self.target_lang = canonical_lang_code(&self.target_lang)
+                .map(str::to_string)
+                .unwrap_or_else(|| self.ui_language.clone());
+        }
+
         self.lr_split_ratio =
             clamp_or_default(self.lr_split_ratio, SPLIT_RATIO_MIN, SPLIT_RATIO_MAX, 0.50);
         self.tb_split_ratio =
             clamp_or_default(self.tb_split_ratio, SPLIT_RATIO_MIN, SPLIT_RATIO_MAX, 0.42);
         self.font_size = clamp_or_default(self.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX, 15.0);
 
-        self.saved_lr_size[0] = clamp_or_default(self.saved_lr_size[0], 420.0, 7680.0, 1060.0);
-        self.saved_lr_size[1] = clamp_or_default(self.saved_lr_size[1], 360.0, 4320.0, 660.0);
-        self.saved_tb_size[0] = clamp_or_default(self.saved_tb_size[0], 420.0, 7680.0, 540.0);
-        self.saved_tb_size[1] = clamp_or_default(self.saved_tb_size[1], 360.0, 4320.0, 660.0);
+        self.saved_lr_size[0] =
+            clamp_or_default(self.saved_lr_size[0], MIN_WINDOW_WIDTH, 7680.0, 1060.0);
+        self.saved_lr_size[1] =
+            clamp_or_default(self.saved_lr_size[1], MIN_WINDOW_HEIGHT, 4320.0, 660.0);
+        self.saved_tb_size[0] =
+            clamp_or_default(self.saved_tb_size[0], MIN_WINDOW_WIDTH, 7680.0, 540.0);
+        self.saved_tb_size[1] =
+            clamp_or_default(self.saved_tb_size[1], MIN_WINDOW_HEIGHT, 4320.0, 660.0);
 
         let trimmed_font = self.font_family.trim();
         if trimmed_font.is_empty() {
@@ -469,7 +557,12 @@ mod tests {
         let loaded = store.load().unwrap();
         assert!(!loaded.dark_mode);
         assert_eq!(loaded.azure_region, "eastus");
-        assert_eq!(loaded.language_direction, LanguageDirection::AutoJaEn);
+        assert_eq!(loaded.ui_language, "ja");
+        assert_eq!(loaded.fallback_target_lang, "en");
+        assert!(!loaded.pair_locked);
+        assert_eq!(loaded.source_lang, "auto");
+        assert_eq!(loaded.target_lang, "ja");
+        assert_eq!(loaded.priority_languages.len(), 10);
         assert_eq!(loaded.azure_endpoint, DEFAULT_AZURE_ENDPOINT);
         assert_eq!(loaded.lr_split_ratio, 0.50);
         assert_eq!(loaded.tb_split_ratio, 0.42);
@@ -479,17 +572,95 @@ mod tests {
         assert!(loaded.enter_to_submit);
         assert!(loaded.local_quota_hard_guard);
 
-        // Legacy "Auto" value in config.json deserializes cleanly to LanguageDirection::AutoJaEn
+        // Legacy "language_direction" values ("Auto", "AutoMulti", etc.) in old config.json deserialize cleanly without failure
+        for legacy_dir in ["Auto", "AutoMulti", "ForeignToJa", "JaToEn", "EnToJa"] {
+            fs::write(
+                store.config_path(),
+                format!(r#"{{"language_direction": "{legacy_dir}", "dark_mode": true}}"#),
+            )
+            .unwrap();
+            let legacy_loaded = store.load().unwrap();
+            assert!(legacy_loaded.dark_mode);
+            assert_eq!(legacy_loaded.ui_language, "ja");
+            assert_eq!(legacy_loaded.fallback_target_lang, "en");
+            assert!(!legacy_loaded.pair_locked);
+            assert_eq!(legacy_loaded.source_lang, "auto");
+            assert_eq!(legacy_loaded.target_lang, "ja");
+        }
+    }
+
+    #[test]
+    fn step1_language_lock_sanitization_min_width_and_empty_priority_invariants() {
+        assert!((MIN_WINDOW_WIDTH - 480.0).abs() < f32::EPSILON);
+        assert!((MIN_WINDOW_HEIGHT - 360.0).abs() < f32::EPSILON);
+
+        let tmp = TempTestDir::new("step1_lang_lock");
+        let store = ConfigStore::with_dir(tmp.0.clone()).unwrap();
+
+        // 1. Unlocked (`pair_locked == false`) forces `[source_lang, target_lang]` back to `["auto", ui_language]`
+        // and clamps narrow legacy 420px saved window widths up to MIN_WINDOW_WIDTH (480.0).
+        let unlocked_dirty = AppConfig {
+            ui_language: "en".to_string(),
+            fallback_target_lang: "NONE".to_string(),
+            pair_locked: false,
+            source_lang: "fr".to_string(),
+            target_lang: "de".to_string(),
+            saved_lr_size: [420.0, 300.0],
+            saved_tb_size: [420.0, 360.0],
+            ..AppConfig::default()
+        };
+        store.save(&unlocked_dirty).unwrap();
+        let reloaded_unlocked = store.load().unwrap();
+        assert_eq!(reloaded_unlocked.ui_language, "en");
+        assert_eq!(reloaded_unlocked.fallback_target_lang, "none");
+        assert!(!reloaded_unlocked.pair_locked);
+        assert_eq!(reloaded_unlocked.source_lang, "auto");
+        assert_eq!(reloaded_unlocked.target_lang, "en");
+        assert_eq!(reloaded_unlocked.saved_lr_size, [480.0, 360.0]);
+        assert_eq!(reloaded_unlocked.saved_tb_size, [480.0, 360.0]);
+
+        // 2. Locked (`pair_locked == true`) normalizes aliases and persists custom pair across round-trip.
+        let locked_custom = AppConfig {
+            ui_language: "ja".to_string(),
+            fallback_target_lang: "zh-TW".to_string(),
+            pair_locked: true,
+            source_lang: "zh-CN".to_string(),
+            target_lang: "FR".to_string(),
+            priority_languages: vec![
+                "zh-cn".to_string(),
+                "zh-Hans".to_string(),
+                "invalid-code".to_string(),
+                "FR".to_string(),
+            ],
+            ..AppConfig::default()
+        };
+        store.save(&locked_custom).unwrap();
+        let raw_json = fs::read_to_string(store.config_path()).unwrap();
+        assert!(!raw_json.to_ascii_lowercase().contains("api_key"));
+        assert!(!raw_json.to_ascii_lowercase().contains("subscription"));
+        let reloaded_locked = store.load().unwrap();
+        assert!(reloaded_locked.pair_locked);
+        assert_eq!(reloaded_locked.source_lang, "zh-Hans");
+        assert_eq!(reloaded_locked.target_lang, "fr");
+        assert_eq!(reloaded_locked.fallback_target_lang, "zh-Hant");
+        assert_eq!(
+            reloaded_locked.priority_languages,
+            vec!["zh-Hans".to_string(), "fr".to_string()]
+        );
+
+        // 3. Explicit empty `"priority_languages": []` in JSON stays empty after load/sanitize!
         fs::write(
             store.config_path(),
-            r#"{"language_direction": "Auto", "dark_mode": true}"#,
+            r#"{"priority_languages": [], "ui_language": "en", "fallback_target_lang": "???"}"#,
         )
         .unwrap();
-        let legacy_loaded = store.load().unwrap();
-        assert_eq!(
-            legacy_loaded.language_direction,
-            LanguageDirection::AutoJaEn
+        let empty_prio_loaded = store.load().unwrap();
+        assert!(
+            empty_prio_loaded.priority_languages.is_empty(),
+            "Explicit empty priority_languages array must not be reset to defaults"
         );
+        assert_eq!(empty_prio_loaded.ui_language, "en");
+        assert_eq!(empty_prio_loaded.fallback_target_lang, "none");
     }
 
     #[test]

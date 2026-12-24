@@ -59,6 +59,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::capture::CaptureController;
 use crate::config::{AppConfig, HotkeyBinding};
+use crate::i18n::{
+    UiLocale, format_tray_cancel_countdown, format_tray_capture_delayed_label,
+    format_tray_countdown_tooltip, tray_always_on_top_label, tray_capture_now_label,
+    tray_exit_label, tray_manage_ocr_models_label, tray_no_models_installed_label,
+    tray_settings_label, tray_switch_ocr_model_submenu_label, tray_toggle_visibility_label,
+};
 use crate::icons::{generate_app_icon_rgba, generate_countdown_icon_rgba};
 
 const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\AzureTranslatorTool_SingleInstance_v1";
@@ -103,26 +109,19 @@ pub enum OcrTriggerSource {
     InputPaneButton,
 }
 
-impl OcrTriggerSource {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::TrayMenu => "トレイメニュー",
-            Self::GlobalHotkey => "ホットキー",
-            Self::InputPaneButton => "入力ペインOCRボタン",
-        }
-    }
-}
+pub use crate::i18n::HotkeyFailReason;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum HotkeyRegStatus {
     #[default]
     Disabled,
     Registered,
-    Failed(String),
+    Failed(HotkeyFailReason),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraySharedSnapshot {
+    pub app_language: UiLocale,
     pub ocr_delay_secs: u32,
     pub always_on_top: bool,
     pub close_to_tray: bool,
@@ -135,6 +134,7 @@ pub struct TraySharedSnapshot {
 impl TraySharedSnapshot {
     pub fn from_config(cfg: &AppConfig) -> Self {
         Self {
+            app_language: cfg.app_language,
             ocr_delay_secs: cfg.ocr_delay_secs,
             always_on_top: cfg.always_on_top,
             close_to_tray: cfg.close_to_tray,
@@ -1260,9 +1260,9 @@ unsafe fn register_single_hotkey(
     } else {
         let err = unsafe { GetLastError() };
         if err == ERROR_HOTKEY_ALREADY_REGISTERED {
-            HotkeyRegStatus::Failed("他アプリで使用中のため登録不可".to_string())
+            HotkeyRegStatus::Failed(HotkeyFailReason::AlreadyInUse)
         } else {
-            HotkeyRegStatus::Failed(format!("登録失敗 (Win32 error {err})"))
+            HotkeyRegStatus::Failed(HotkeyFailReason::Win32Error(err))
         }
     }
 }
@@ -1289,7 +1289,7 @@ unsafe fn sync_all_hotkeys(helper_hwnd: HWND, state: &HelperWindowState) {
     let ocr_status =
         if toggle_binding.enabled && ocr_binding.enabled && toggle_binding.same_combo(&ocr_binding)
         {
-            HotkeyRegStatus::Failed("表示切替ホットキーと重複しています".to_string())
+            HotkeyRegStatus::Failed(HotkeyFailReason::DuplicateToggleHotkey)
         } else {
             unsafe { register_single_hotkey(helper_hwnd, HOTKEY_ID_OCR_CAPTURE, &ocr_binding) }
         };
@@ -1346,11 +1346,8 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &HelperWindowState) {
         return;
     }
 
-    let toggle_label = if visible_on_screen {
-        "トレイに格納"
-    } else {
-        "ウィンドウを表示"
-    };
+    let locale = snap.app_language;
+    let toggle_label = tray_toggle_visibility_label(visible_on_screen, locale);
     let mut specs = Vec::with_capacity(11);
     specs.push(TrayMenuItemSpec::action(
         ID_TRAY_TOGGLE_VIS,
@@ -1361,22 +1358,26 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &HelperWindowState) {
     if active_countdown > 0 {
         specs.push(TrayMenuItemSpec::action(
             ID_TRAY_CANCEL_COUNTDOWN,
-            &format!("切り取り待機を中止 (残り {active_countdown}秒)"),
+            &format_tray_cancel_countdown(active_countdown, locale),
             false,
         ));
         specs.push(TrayMenuItemSpec::Separator);
     }
-    specs.push(TrayMenuItemSpec::action(ID_TRAY_OCR_NOW, "切り取り", false));
+    specs.push(TrayMenuItemSpec::action(
+        ID_TRAY_OCR_NOW,
+        tray_capture_now_label(locale),
+        false,
+    ));
     specs.push(TrayMenuItemSpec::action(
         ID_TRAY_OCR_DELAY,
-        &format!("{}秒後切り取り", snap.ocr_delay_secs),
+        &format_tray_capture_delayed_label(snap.ocr_delay_secs, locale),
         false,
     ));
 
     let ocr_submenu_children = if snap.installed_ocr_models.is_empty() {
         vec![TrayMenuItemSpec::action(
             ID_TRAY_OCR_SETTINGS,
-            "モデル未導入 (設定を開く)...",
+            tray_no_models_installed_label(locale),
             false,
         )]
     } else {
@@ -1397,22 +1398,33 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &HelperWindowState) {
         children.push(TrayMenuItemSpec::Separator);
         children.push(TrayMenuItemSpec::action(
             ID_TRAY_OCR_SETTINGS,
-            "OCRモデル管理...",
+            tray_manage_ocr_models_label(locale),
             false,
         ));
         children
     };
-    specs.push(TrayMenuItemSpec::submenu("OCRモデル切替", ocr_submenu_children));
+    specs.push(TrayMenuItemSpec::submenu(
+        tray_switch_ocr_model_submenu_label(locale),
+        ocr_submenu_children,
+    ));
 
     specs.push(TrayMenuItemSpec::Separator);
     specs.push(TrayMenuItemSpec::action(
         ID_TRAY_ALWAYS_ON_TOP,
-        "最前面固定",
+        tray_always_on_top_label(locale),
         snap.always_on_top,
     ));
-    specs.push(TrayMenuItemSpec::action(ID_TRAY_SETTINGS, "設定...", false));
+    specs.push(TrayMenuItemSpec::action(
+        ID_TRAY_SETTINGS,
+        tray_settings_label(locale),
+        false,
+    ));
     specs.push(TrayMenuItemSpec::Separator);
-    specs.push(TrayMenuItemSpec::action(ID_TRAY_EXIT, "終了", false));
+    specs.push(TrayMenuItemSpec::action(
+        ID_TRAY_EXIT,
+        tray_exit_label(locale),
+        false,
+    ));
 
     let mut pt = POINT { x: 0, y: 0 };
     unsafe {
@@ -1461,12 +1473,12 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &HelperWindowState) {
             // CRITICAL: Do NOT wake `main_hwnd` before capture so hidden-tray capture neither
             // obscures the target screen nor spins `winit` if the user cancels.
             if let Some(ctrl) = &ctrl_opt {
-                ctrl.trigger_capture(0, OcrTriggerSource::TrayMenu);
+                ctrl.trigger_capture(0, OcrTriggerSource::TrayMenu, locale);
             }
         }
         ID_TRAY_OCR_DELAY => {
             if let Some(ctrl) = &ctrl_opt {
-                ctrl.trigger_capture(snap.ocr_delay_secs, OcrTriggerSource::TrayMenu);
+                ctrl.trigger_capture(snap.ocr_delay_secs, OcrTriggerSource::TrayMenu, locale);
             }
         }
         ID_TRAY_ALWAYS_ON_TOP => {
@@ -1636,13 +1648,18 @@ unsafe extern "system" fn helper_wnd_proc(
                 },
                 HOTKEY_ID_OCR_CAPTURE => {
                     // Capture desktop BEFORE waking a hidden window!
+                    let locale = state
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .app_language;
                     let ctrl_opt = state
                         .capture_ctrl
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .clone();
                     if let Some(ctrl) = ctrl_opt {
-                        ctrl.trigger_capture(0, OcrTriggerSource::GlobalHotkey);
+                        ctrl.trigger_capture(0, OcrTriggerSource::GlobalHotkey, locale);
                     }
                 }
                 _ => {}
@@ -1655,13 +1672,18 @@ unsafe extern "system" fn helper_wnd_proc(
                 let rgba = generate_countdown_icon_rgba(32, remaining_secs);
                 let new_hicon = unsafe { create_hicon_from_rgba(32, &rgba) };
                 if !new_hicon.is_null() {
+                    let locale = state
+                        .shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .app_language;
                     let prev_countdown = state.countdown_hicon.replace(new_hicon);
                     {
                         let mut nid = state.nid.borrow_mut();
                         nid.hIcon = new_hicon;
                         set_nid_tooltip(
                             &mut nid,
-                            &format!("{TRAY_TOOLTIP} — {remaining_secs}秒後に切り取り (Escで中止)"),
+                            &format_tray_countdown_tooltip(TRAY_TOOLTIP, remaining_secs, locale),
                         );
                         if state.nid_added.get() {
                             unsafe {

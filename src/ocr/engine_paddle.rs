@@ -3,7 +3,8 @@ use std::path::Path;
 
 use rten::{Dimension, Model, NodeId, Value};
 
-use crate::ocr::dict_loader::load_paddle_dictionary_file;
+use crate::i18n::{self, UiLocale};
+use crate::ocr::dict_loader::load_paddle_dictionary_file_locale;
 use crate::ocr::manifest::{ChannelOrder, ModelFileRole};
 use crate::ocr::storage::InstalledModelConfig;
 use crate::ocr::{OcrEngineBackend, OcrLineBox, format_ocr_lines_with_mode};
@@ -46,60 +47,50 @@ pub struct PaddleCtcBackend {
 }
 
 impl PaddleCtcBackend {
+    #[allow(dead_code)]
     pub fn from_installed(model_dir: &Path, config: &InstalledModelConfig) -> Result<Self, String> {
+        Self::from_installed_locale(model_dir, config, UiLocale::Ja)
+    }
+
+    pub fn from_installed_locale(
+        model_dir: &Path,
+        config: &InstalledModelConfig,
+        locale: UiLocale,
+    ) -> Result<Self, String> {
         let det_path = config
             .file_path(model_dir, ModelFileRole::DetectionOnnx)
-            .ok_or_else(|| {
-                format!(
-                    "モデル {} に検出用ONNXファイル定義がありません。",
-                    config.id
-                )
-            })?;
+            .ok_or_else(|| i18n::format_ocr_missing_det_onnx_def(&config.id, locale))?;
         let rec_path = config
             .file_path(model_dir, ModelFileRole::RecognitionOnnx)
-            .ok_or_else(|| {
-                format!(
-                    "モデル {} に認識用ONNXファイル定義がありません。",
-                    config.id
-                )
-            })?;
+            .ok_or_else(|| i18n::format_ocr_missing_rec_onnx_def(&config.id, locale))?;
         let dict_path = config
             .file_path(model_dir, ModelFileRole::DictionaryTxt)
-            .ok_or_else(|| {
-                format!(
-                    "モデル {} に文字辞書ファイル定義がありません。",
-                    config.id
-                )
-            })?;
+            .ok_or_else(|| i18n::format_ocr_missing_dict_def(&config.id, locale))?;
 
         let det_model = Model::load_file(&det_path).map_err(|e| {
-            format!(
-                "検出モデル ({}) のONNX初期化に失敗しました: {e}",
-                det_path.display()
-            )
+            i18n::format_ocr_det_onnx_init_err(&det_path.display(), &e, locale)
         })?;
         let rec_model = Model::load_file(&rec_path).map_err(|e| {
-            format!(
-                "認識モデル ({}) のONNX初期化に失敗しました: {e}",
-                rec_path.display()
-            )
+            i18n::format_ocr_rec_onnx_init_err(&rec_path.display(), &e, locale)
         })?;
-        let dictionary = load_paddle_dictionary_file(&dict_path)?;
+        let dictionary = load_paddle_dictionary_file_locale(&dict_path, locale)?;
         if dictionary.is_empty() {
-            return Err(format!(
-                "文字辞書 ({}) のエントリが空です。",
-                dict_path.display()
+            return Err(i18n::format_ocr_paddle_empty_dict(
+                &dict_path.display(),
+                locale,
             ));
         }
 
         let det_input_id = resolve_input_node_id(
             &det_model,
             config.tensors.det_input_name.as_deref(),
-            "検出モデル",
+            i18n::ocr_detection_model_label(locale),
+            locale,
         )?;
         let det_output_id = resolve_det_output_node_id(
             &det_model,
             config.tensors.det_output_name.as_deref(),
+            locale,
         )?;
         let det_output_rank_hint = det_model
             .node_info(det_output_id)
@@ -109,12 +100,14 @@ impl PaddleCtcBackend {
         let rec_input_id = resolve_input_node_id(
             &rec_model,
             config.tensors.rec_input_name.as_deref(),
-            "認識モデル",
+            i18n::ocr_recognition_model_label(locale),
+            locale,
         )?;
         let rec_output_id = resolve_rec_output_node_id(
             &rec_model,
             config.tensors.rec_output_name.as_deref(),
             dictionary.len(),
+            locale,
         )?;
 
         Ok(Self {
@@ -136,6 +129,7 @@ impl PaddleCtcBackend {
         det_src_w: u32,
         det_src_h: u32,
         det_src_rgba: &[u8],
+        locale: UiLocale,
     ) -> Result<Vec<QuadPoints>, String> {
         let (det_w, det_h) = compute_dbnet_target_size(det_src_w, det_src_h);
         let resized_rgba =
@@ -150,7 +144,7 @@ impl PaddleCtcBackend {
             &DET_IMAGENET_STD,
         );
         let input_val = Value::from_shape([1, 3, det_h as usize, det_w as usize], tensor_data)
-            .map_err(|e| format!("DBNet入力テンソルの構築に失敗しました: {e}"))?;
+            .map_err(|e| i18n::format_ocr_paddle_dbnet_input_err(&e, locale))?;
 
         let [output_val] = self
             .det_model
@@ -159,10 +153,10 @@ impl PaddleCtcBackend {
                 [self.det_output_id],
                 None,
             )
-            .map_err(|e| format!("DBNetテキスト検出の推論に失敗しました: {e}"))?;
+            .map_err(|e| i18n::format_ocr_paddle_dbnet_run_err(&e, locale))?;
 
         let (map_h, map_w, prob_map) =
-            extract_dbnet_probability_map(output_val, self.det_output_rank_hint)?;
+            extract_dbnet_probability_map(output_val, self.det_output_rank_hint, locale)?;
         Ok(dbnet_postprocess_quads(
             &prob_map, map_w, map_h, det_src_w, det_src_h,
         ))
@@ -173,6 +167,7 @@ impl PaddleCtcBackend {
         line_w: u32,
         line_h: u32,
         line_rgba: &[u8],
+        locale: UiLocale,
     ) -> Result<(String, f32), String> {
         if line_w == 0 || line_h == 0 {
             return Ok((String::new(), 0.0));
@@ -205,7 +200,7 @@ impl PaddleCtcBackend {
             &self.config.preprocess.std,
         );
         let input_val = Value::from_shape([1, channels, target_h, padded_w], tensor_data)
-            .map_err(|e| format!("CTC認識入力テンソルの構築に失敗しました: {e}"))?;
+            .map_err(|e| i18n::format_ocr_paddle_ctc_input_err(&e, locale))?;
 
         let [output_val] = self
             .rec_model
@@ -214,11 +209,11 @@ impl PaddleCtcBackend {
                 [self.rec_output_id],
                 None,
             )
-            .map_err(|e| format!("CTCテキスト認識の推論に失敗しました: {e}"))?;
+            .map_err(|e| i18n::format_ocr_paddle_ctc_run_err(&e, locale))?;
 
         let ([d0, d1, num_classes], data) = output_val
             .into_shape_vec::<f32, 3>()
-            .map_err(|e| format!("CTC認識出力テンソル形状の展開に失敗しました: {e}"))?;
+            .map_err(|e| i18n::format_ocr_paddle_ctc_output_shape_err(&e, locale))?;
 
         let seq_len = if d0 == 1 {
             d1
@@ -226,8 +221,11 @@ impl PaddleCtcBackend {
             // `[seq_len, batch=1, num_classes]` shares identical contiguous row layout with `[1, seq_len, num_classes]`.
             d0
         } else {
-            return Err(format!(
-                "CTC認識出力テンソルのバッチ次元が不正です: [{d0}, {d1}, {num_classes}]"
+            return Err(i18n::format_ocr_paddle_ctc_invalid_batch(
+                d0,
+                d1,
+                num_classes,
+                locale,
             ));
         };
 
@@ -246,14 +244,16 @@ impl PaddleCtcBackend {
         det_src_w: u32,
         det_src_h: u32,
         quad: &QuadPoints,
+        locale: UiLocale,
     ) -> Result<(String, f32), String> {
         let (crop_w, crop_h, upright_rgba) =
             crop_quad_rgba(det_src_rgba, det_src_w, det_src_h, quad);
-        let upright_res = self.recognize_single_line_rgba(crop_w, crop_h, &upright_rgba)?;
+        let upright_res =
+            self.recognize_single_line_rgba(crop_w, crop_h, &upright_rgba, locale)?;
 
         if crop_h as f32 >= crop_w as f32 * 1.5 {
             let (rot_w, rot_h, rot_rgba) = rotate_rgba_90_ccw(crop_w, crop_h, &upright_rgba);
-            let rot_res = self.recognize_single_line_rgba(rot_w, rot_h, &rot_rgba)?;
+            let rot_res = self.recognize_single_line_rgba(rot_w, rot_h, &rot_rgba, locale)?;
             Ok(select_tall_quad_orientation(
                 crop_w,
                 crop_h,
@@ -271,8 +271,14 @@ impl OcrEngineBackend for PaddleCtcBackend {
         &self.model_id
     }
 
-    fn recognize_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> Result<String, String> {
-        let opaque_orig_rgba = flatten_rgba_onto_white(width, height, rgba)?;
+    fn recognize_rgba_locale(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        locale: UiLocale,
+    ) -> Result<String, String> {
+        let opaque_orig_rgba = flatten_rgba_onto_white(width, height, rgba, locale)?;
 
         let (pad_w, pad_h, pad_rgba) = pad_opaque_rgba_with_median_border(
             width,
@@ -290,12 +296,12 @@ impl OcrEngineBackend for PaddleCtcBackend {
                 (pad_w, pad_h, pad_rgba)
             };
 
-        let quads = self.detect_text_quads(det_src_w, det_src_h, &det_src_rgba)?;
+        let quads = self.detect_text_quads(det_src_w, det_src_h, &det_src_rgba, locale)?;
         let mut line_boxes = Vec::with_capacity(quads.len());
 
         for quad in &quads {
             let (text, mean_prob) =
-                self.recognize_detected_quad(&det_src_rgba, det_src_w, det_src_h, quad)?;
+                self.recognize_detected_quad(&det_src_rgba, det_src_w, det_src_h, quad, locale)?;
             if !text.trim().is_empty() && mean_prob >= MULTI_BOX_REC_MIN_CONFIDENCE {
                 let (min_x, max_x, min_y, max_y) = quad_axis_aligned_bounds(quad);
                 line_boxes.push(OcrLineBox {
@@ -324,7 +330,8 @@ impl OcrEngineBackend for PaddleCtcBackend {
                 &opaque_orig_rgba,
                 TIGHT_CROP_FALLBACK_PAD_PX,
             );
-            let (text, mean_prob) = self.recognize_single_line_rgba(fb_w, fb_h, &fb_rgba)?;
+            let (text, mean_prob) =
+                self.recognize_single_line_rgba(fb_w, fb_h, &fb_rgba, locale)?;
             if let Some(accepted) =
                 evaluate_tight_crop_fallback_candidate(width, height, &text, mean_prob)
             {
@@ -340,34 +347,36 @@ fn resolve_input_node_id(
     model: &Model,
     explicit_name: Option<&str>,
     model_label: &str,
+    locale: UiLocale,
 ) -> Result<NodeId, String> {
     if let Some(name) = explicit_name.map(str::trim).filter(|s| !s.is_empty()) {
-        model
-            .find_node(name)
-            .ok_or_else(|| format!("{model_label}に入力ノード `{name}` が見つかりません。"))
+        model.find_node(name).ok_or_else(|| {
+            i18n::format_ocr_paddle_input_node_not_found(model_label, name, locale)
+        })
     } else {
         model
             .input_ids()
             .first()
             .copied()
-            .ok_or_else(|| format!("{model_label}に入力ノードが存在しません。"))
+            .ok_or_else(|| i18n::format_ocr_paddle_no_input_nodes(model_label, locale))
     }
 }
 
 fn resolve_det_output_node_id(
     det_model: &Model,
     explicit_name: Option<&str>,
+    locale: UiLocale,
 ) -> Result<NodeId, String> {
     if let Some(name) = explicit_name.map(str::trim).filter(|s| !s.is_empty()) {
         det_model
             .find_node(name)
-            .ok_or_else(|| format!("検出モデルに出力ノード `{name}` が見つかりません。"))
+            .ok_or_else(|| i18n::format_ocr_paddle_det_output_node_not_found(name, locale))
     } else {
         det_model
             .output_ids()
             .first()
             .copied()
-            .ok_or_else(|| "検出モデルに出力ノードが存在しません。".to_string())
+            .ok_or_else(|| i18n::ocr_paddle_det_no_output_nodes(locale).to_string())
     }
 }
 
@@ -375,17 +384,18 @@ fn resolve_rec_output_node_id(
     rec_model: &Model,
     explicit_name: Option<&str>,
     dict_len: usize,
+    locale: UiLocale,
 ) -> Result<NodeId, String> {
     if let Some(name) = explicit_name.map(str::trim).filter(|s| !s.is_empty()) {
         return rec_model
             .find_node(name)
-            .ok_or_else(|| format!("認識モデルに出力ノード `{name}` が見つかりません。"));
+            .ok_or_else(|| i18n::format_ocr_paddle_rec_output_node_not_found(name, locale));
     }
 
     let out_ids = rec_model.output_ids();
     let &first_id = out_ids
         .first()
-        .ok_or_else(|| "認識モデルに出力ノードが存在しません。".to_string())?;
+        .ok_or_else(|| i18n::ocr_paddle_rec_no_output_nodes(locale).to_string())?;
 
     if out_ids.len() > 1 {
         for &oid in out_ids {
@@ -480,13 +490,18 @@ pub fn resize_rgba_bilinear_opencv(
     dst
 }
 
-fn flatten_rgba_onto_white(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+fn flatten_rgba_onto_white(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    locale: UiLocale,
+) -> Result<Vec<u8>, String> {
     let expected_len = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| "画像サイズが不正です。".to_string())?;
+        .ok_or_else(|| i18n::ocr_err_invalid_image_dimensions(locale).to_string())?;
     if width == 0 || height == 0 || rgba.len() != expected_len {
-        return Err("OCR対象の画像バッファが空または不正なサイズです。".to_string());
+        return Err(i18n::ocr_err_empty_or_invalid_image_buffer(locale).to_string());
     }
 
     let mut out = vec![255u8; expected_len];
@@ -699,37 +714,44 @@ fn build_rec_input_tensor_padded(
 fn extract_dbnet_probability_map(
     output_val: Value,
     rank_hint: Option<usize>,
+    locale: UiLocale,
 ) -> Result<(usize, usize, Vec<f32>), String> {
     match rank_hint {
-        Some(4) => extract_4d_prob_map(output_val),
-        Some(3) => extract_3d_prob_map(output_val),
-        _ => match extract_4d_prob_map(output_val.clone()) {
+        Some(4) => extract_4d_prob_map(output_val, locale),
+        Some(3) => extract_3d_prob_map(output_val, locale),
+        _ => match extract_4d_prob_map(output_val.clone(), locale) {
             Ok(res) => Ok(res),
-            Err(_) => extract_3d_prob_map(output_val),
+            Err(_) => extract_3d_prob_map(output_val, locale),
         },
     }
 }
 
-fn extract_4d_prob_map(val: Value) -> Result<(usize, usize, Vec<f32>), String> {
+fn extract_4d_prob_map(
+    val: Value,
+    locale: UiLocale,
+) -> Result<(usize, usize, Vec<f32>), String> {
     let ([b, c, map_h, map_w], mut data) = val
         .into_shape_vec::<f32, 4>()
-        .map_err(|e| format!("DBNet 4D出力テンソルの展開に失敗しました: {e}"))?;
+        .map_err(|e| i18n::format_ocr_paddle_dbnet_4d_unpack_err(&e, locale))?;
     if b == 0 || c == 0 || map_h == 0 || map_w == 0 {
-        return Err(format!(
-            "DBNet出力テンソルの形状が空です: [{b}, {c}, {map_h}, {map_w}]"
+        return Err(i18n::format_ocr_paddle_dbnet_4d_empty(
+            b, c, map_h, map_w, locale,
         ));
     }
     data.truncate(map_h * map_w);
     Ok((map_h, map_w, data))
 }
 
-fn extract_3d_prob_map(val: Value) -> Result<(usize, usize, Vec<f32>), String> {
+fn extract_3d_prob_map(
+    val: Value,
+    locale: UiLocale,
+) -> Result<(usize, usize, Vec<f32>), String> {
     let ([b, map_h, map_w], mut data) = val
         .into_shape_vec::<f32, 3>()
-        .map_err(|e| format!("DBNet 3D出力テンソルの展開に失敗しました: {e}"))?;
+        .map_err(|e| i18n::format_ocr_paddle_dbnet_3d_unpack_err(&e, locale))?;
     if b == 0 || map_h == 0 || map_w == 0 {
-        return Err(format!(
-            "DBNet出力テンソルの形状が空です: [{b}, {map_h}, {map_w}]"
+        return Err(i18n::format_ocr_paddle_dbnet_3d_empty(
+            b, map_h, map_w, locale,
         ));
     }
     data.truncate(map_h * map_w);

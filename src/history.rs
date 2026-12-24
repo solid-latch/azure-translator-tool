@@ -1,4 +1,5 @@
 use crate::alignment::SentenceCard;
+use crate::i18n::{OcrSourceKind, UiLocale, empty_history_row_ghost_preview};
 
 pub type HistoryEntryId = u64;
 
@@ -18,7 +19,7 @@ pub enum HistoryEntryKind {
     },
     OcrOnly {
         extracted_text: String,
-        source_label: String,
+        source: OcrSourceKind,
     },
     DictionarySummary {
         source_lang_badge: String,
@@ -103,7 +104,12 @@ pub fn extract_entry_redo_input_text(entry: &HistoryEntry) -> String {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn format_entry_ghost_preview_text(entry: &HistoryEntry) -> String {
+    format_entry_ghost_preview_text_locale(entry, UiLocale::Ja)
+}
+
+pub fn format_entry_ghost_preview_text_locale(entry: &HistoryEntry, locale: UiLocale) -> String {
     let primary = format_entry_primary_text(entry);
     let collapsed = primary
         .lines()
@@ -112,7 +118,7 @@ pub fn format_entry_ghost_preview_text(entry: &HistoryEntry) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     if collapsed.is_empty() {
-        "(空のロウ)".to_string()
+        empty_history_row_ghost_preview(locale).to_string()
     } else {
         collapsed
     }
@@ -240,11 +246,11 @@ mod tests {
 
         let id1 = log.push(HistoryEntryKind::OcrOnly {
             extracted_text: "First snip".to_string(),
-            source_label: "トレイメニュー".to_string(),
+            source: OcrSourceKind::TrayMenu,
         });
         let id2 = log.push(HistoryEntryKind::OcrOnly {
             extracted_text: "Second snip".to_string(),
-            source_label: "ホットキー".to_string(),
+            source: OcrSourceKind::GlobalHotkey,
         });
 
         assert_eq!(id1, 1);
@@ -268,7 +274,7 @@ mod tests {
 
         let id3 = log.push(HistoryEntryKind::OcrOnly {
             extracted_text: "Third snip after clear".to_string(),
-            source_label: "入力ペインOCRボタン".to_string(),
+            source: OcrSourceKind::InputPaneButton,
         });
         assert_eq!(id3, 3);
         assert!(id3 > id2);
@@ -300,7 +306,7 @@ mod tests {
 
         log.push(HistoryEntryKind::OcrOnly {
             extracted_text: "Extracted manga bubble line.".to_string(),
-            source_label: "ホットキー".to_string(),
+            source: OcrSourceKind::GlobalHotkey,
         });
 
         log.push(HistoryEntryKind::DictionarySummary {
@@ -353,7 +359,7 @@ mod tests {
         });
         let id2 = log.push(HistoryEntryKind::OcrOnly {
             extracted_text: "Middle typo OCR".to_string(),
-            source_label: "ホットキー".to_string(),
+            source: OcrSourceKind::GlobalHotkey,
         });
         let id3 = log.push(HistoryEntryKind::DictionarySummary {
             source_lang_badge: "EN".to_string(),
@@ -389,14 +395,14 @@ mod tests {
             id2,
             HistoryEntryKind::OcrOnly {
                 extracted_text: "Middle corrected OCR".to_string(),
-                source_label: "手動編集".to_string(),
+                source: OcrSourceKind::ManualEdit,
             }
         ));
         assert!(!log.replace_kind_in_place(
             999,
             HistoryEntryKind::OcrOnly {
                 extracted_text: "No-op".to_string(),
-                source_label: String::new(),
+                source: OcrSourceKind::ManualEdit,
             }
         ));
         assert_eq!(
@@ -419,7 +425,7 @@ mod tests {
 
         let id4 = log.push(HistoryEntryKind::OcrOnly {
             extracted_text: "Fourth entry".to_string(),
-            source_label: "トレイメニュー".to_string(),
+            source: OcrSourceKind::TrayMenu,
         });
         assert_eq!(id4, 4);
         assert_eq!(
@@ -435,7 +441,7 @@ mod tests {
             for label in ["A", "B", "C", "D"] {
                 log.push(HistoryEntryKind::OcrOnly {
                     extracted_text: label.to_string(),
-                    source_label: String::new(),
+                    source: OcrSourceKind::ManualEdit,
                 });
             }
             log
@@ -486,15 +492,15 @@ mod tests {
         let mut log = HistoryLog::new();
         let id_a = log.push(HistoryEntryKind::OcrOnly {
             extracted_text: "Row A".to_string(),
-            source_label: "ホットキー".to_string(),
+            source: OcrSourceKind::GlobalHotkey,
         });
         let id_b = log.push(HistoryEntryKind::OcrOnly {
             extracted_text: "  Line 1  \n\n   \n  Line 2 \n\n Line 3\n\nLine 4 ".to_string(),
-            source_label: "ホットキー".to_string(),
+            source: OcrSourceKind::GlobalHotkey,
         });
         let id_c = log.push(HistoryEntryKind::OcrOnly {
             extracted_text: "Row C".to_string(),
-            source_label: "ホットキー".to_string(),
+            source: OcrSourceKind::GlobalHotkey,
         });
 
         // Verify ghost preview helper collapses consecutive blank/whitespace lines into single '\n'.
@@ -526,7 +532,7 @@ mod tests {
         let mut single_log = HistoryLog::new();
         let sole_id = single_log.push(HistoryEntryKind::OcrOnly {
             extracted_text: "Only row".to_string(),
-            source_label: String::new(),
+            source: OcrSourceKind::ManualEdit,
         });
         let deleted_sole = single_log
             .remove_by_id_with_undo(sole_id)
@@ -553,8 +559,33 @@ mod tests {
         );
         let id_next = log.push(HistoryEntryKind::OcrOnly {
             extracted_text: "After restore".to_string(),
-            source_label: String::new(),
+            source: OcrSourceKind::ManualEdit,
         });
         assert!(id_next > id_c);
+    }
+
+    #[test]
+    fn ocr_source_kind_and_ghost_preview_relocalize_between_ja_and_en() {
+        let mut log = HistoryLog::new();
+        let id_blank = log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: "   \n  ".to_string(),
+            source: OcrSourceKind::TrayMenu,
+        });
+        let entry = log.get(id_blank).unwrap();
+        assert_eq!(
+            format_entry_ghost_preview_text_locale(entry, UiLocale::Ja),
+            "(空のロウ)"
+        );
+        assert_eq!(
+            format_entry_ghost_preview_text_locale(entry, UiLocale::En),
+            "(Empty row)"
+        );
+        match &entry.kind {
+            HistoryEntryKind::OcrOnly { source, .. } => {
+                assert_eq!(source.label(UiLocale::Ja), "トレイメニュー");
+                assert_eq!(source.label(UiLocale::En), "Tray Menu");
+            }
+            _ => panic!("Expected OcrOnly entry"),
+        }
     }
 }

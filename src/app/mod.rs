@@ -33,15 +33,17 @@ use crate::config::{
 };
 use crate::credentials::CredentialStore;
 use crate::history::{DeletedHistoryEntry, HistoryEntryId, HistoryLog};
+use crate::i18n::{self, OcrSourceKind, UiLocale};
 use crate::languages::{
-    AUTO_LANG_CODE, DEFAULT_PRIORITY_LANGS, build_source_dropdown_groups, canonical_lang_code,
-    language_display_name, matches_language_search,
+    AUTO_LANG_CODE, DEFAULT_PRIORITY_LANGS, build_source_dropdown_groups_locale,
+    canonical_lang_code, language_display_name_locale, matches_language_search,
 };
 use crate::ocr::{
     InstalledOcrModel, ModelsManifest, OcrWorkerCommand, OcrWorkerEvent,
-    list_ready_installed_models, load_effective_manifest, resolve_models_dir, spawn_ocr_worker,
+    list_ready_installed_models, load_effective_manifest, resolve_models_dir_locale,
+    spawn_ocr_worker,
 };
-use crate::quota::{QuotaStore, QuotaUsage, format_chars_with_commas};
+use crate::quota::{QuotaStore, QuotaUsage};
 use crate::routing::QueryMode;
 use crate::tray::{HotkeyRegStatus, TrayHandle};
 
@@ -58,6 +60,8 @@ use crate::history::{
     DictionarySummaryGroup, HistoryEntryKind, extract_entry_redo_input_text,
     format_entry_primary_text,
 };
+#[cfg(test)]
+use crate::languages::build_source_dropdown_groups;
 #[cfg(test)]
 use crate::ocr::OcrModelCatalogEntry;
 #[cfg(test)]
@@ -77,7 +81,7 @@ use settings_modal::SettingsModalLayoutMetrics;
 #[cfg(test)]
 use toolbar::TestToolbarMetrics;
 #[cfg(test)]
-use worker::execute_query_on_worker;
+use worker::{execute_query_on_worker, execute_query_on_worker_locale};
 
 const SPLITTER_THICKNESS: f32 = 10.0;
 const INPUT_TEXT_EDIT_ID: &str = "primary_source_input_text_edit";
@@ -143,12 +147,12 @@ impl SettingsTab {
         Self::ApiQuota,
     ];
 
-    pub(crate) const fn label(self) -> &'static str {
+    pub(crate) const fn label_locale(self, locale: UiLocale) -> &'static str {
         match self {
-            Self::AppearanceTray => "外観・常駐",
-            Self::TranslationLanguage => "翻訳・言語",
-            Self::Ocr => "OCR",
-            Self::ApiQuota => "API・クォータ",
+            Self::AppearanceTray => i18n::settings_tab_appearance_label(locale),
+            Self::TranslationLanguage => i18n::settings_tab_languages_label(locale),
+            Self::Ocr => i18n::settings_tab_ocr_label(locale),
+            Self::ApiQuota => i18n::settings_tab_api_quota_label(locale),
         }
     }
 }
@@ -173,7 +177,7 @@ enum ResultView {
     },
     OcrOnly {
         extracted_text: String,
-        source_label: String,
+        source: OcrSourceKind,
     },
     Dictionary(Box<DictionaryViewState>),
 }
@@ -202,7 +206,7 @@ struct ActiveOcrDownloadState {
 }
 
 impl ActiveOcrDownloadState {
-    fn progress_bar_and_label(&self) -> (f32, String) {
+    fn progress_bar_and_label(&self, locale: UiLocale) -> (f32, String) {
         let dl_mb = self.downloaded_bytes as f64 / (1024.0 * 1024.0);
         let idx = self.file_index.max(1);
         let count = self.file_count.max(1);
@@ -215,7 +219,7 @@ impl ActiveOcrDownloadState {
                 format!("{idx}/{count}: {dl_mb:.1} / {tot_mb:.1} MB ({pct}%)"),
             )
         } else if self.filename.is_empty() {
-            (0.0, "ダウンロードを準備中...".to_string())
+            (0.0, i18n::ocr_download_preparing(locale).to_string())
         } else {
             (0.0, format!("{idx}/{count}: {dl_mb:.1} MB"))
         }
@@ -305,7 +309,7 @@ pub struct TranslatorApp {
 impl TranslatorApp {
     pub fn new(
         ctx: &egui::Context,
-        config: AppConfig,
+        mut config: AppConfig,
         config_store: Option<ConfigStore>,
         quota_store: Option<QuotaStore>,
         cred_store: Arc<dyn CredentialStore>,
@@ -318,10 +322,25 @@ impl TranslatorApp {
         let (worker_tx, worker_rx) = spawn_azure_worker(Arc::clone(&window_hidden));
         let (ocr_tx, ocr_evt_tx, ocr_rx) = spawn_ocr_worker(Arc::clone(&window_hidden));
 
-        let sanitized_config = config.sanitized();
+        let needs_base_lang_heal = !config
+            .ui_language
+            .trim()
+            .eq_ignore_ascii_case(config.app_language.code());
+        if needs_base_lang_heal {
+            config.ui_language = config.app_language.code().to_string();
+        }
+        config.sanitize();
+        if needs_base_lang_heal
+            && startup_warning.is_none()
+            && let Some(store) = &config_store
+        {
+            let _ = store.save_locale(&config, config.app_language);
+        }
+        let sanitized_config = config;
         let app_dir_override = config_store.as_ref().map(|s| s.dir().to_path_buf());
-        let ocr_models_dir = resolve_models_dir(app_dir_override.as_deref())
-            .unwrap_or_else(|_| PathBuf::from("models"));
+        let ocr_models_dir =
+            resolve_models_dir_locale(app_dir_override.as_deref(), sanitized_config.app_language)
+                .unwrap_or_else(|_| PathBuf::from("models"));
         let ocr_manifest = load_effective_manifest(&ocr_models_dir);
         let installed_ocr_models = list_ready_installed_models(&ocr_models_dir, &ocr_manifest);
         let active_ocr_model_id_shared =
@@ -343,7 +362,11 @@ impl TranslatorApp {
             ctrl
         });
 
-        let has_saved_api_key = cred_store.get_api_key().ok().flatten().is_some();
+        let has_saved_api_key = cred_store
+            .get_api_key_locale(sanitized_config.app_language)
+            .ok()
+            .flatten()
+            .is_some();
 
         let (initial_source_lang, initial_target_lang) = if sanitized_config.pair_locked {
             (
@@ -364,22 +387,19 @@ impl TranslatorApp {
             .map(|q| q.usage().used_chars)
             .unwrap_or(0);
 
+        let app_locale = sanitized_config.app_language;
         let (status_message, status_is_error) = if let Some(warn) = startup_warning {
             (warn, true)
         } else if sanitized_config.ocr_only_mode {
-            (
-                "OCRのみモード（ローカル抽出・API消費なし）".to_string(),
-                false,
-            )
+            (i18n::startup_status_ocr_only(app_locale).to_string(), false)
         } else if has_saved_api_key {
             (
-                "準備完了（Azure Translator v3.0 / Windows資格情報マネージャー連携済み）"
-                    .to_string(),
+                i18n::startup_status_ready_with_key(app_locale).to_string(),
                 false,
             )
         } else {
             (
-                "APIキー未設定（設定から登録、または「OCRのみ」で利用可能）".to_string(),
+                i18n::startup_status_no_api_key(app_locale).to_string(),
                 false,
             )
         };
@@ -475,6 +495,25 @@ impl TranslatorApp {
         }
     }
 
+    pub(crate) fn apply_app_language_change(&mut self, new_locale: UiLocale) {
+        if self.config.app_language == new_locale
+            && self
+                .config
+                .ui_language
+                .eq_ignore_ascii_case(new_locale.code())
+        {
+            return;
+        }
+        self.config.app_language = new_locale;
+        self.config.ui_language = new_locale.code().to_string();
+        self.config.sanitize();
+        if !self.config.pair_locked {
+            self.reset_unlocked_pair_to_defaults();
+        }
+        self.save_config();
+        self.set_status(i18n::status_app_language_switched(new_locale), false);
+    }
+
     pub(super) fn resolve_auto_swap_partner_lang(&self) -> String {
         if let Some(code) = canonical_lang_code(&self.config.fallback_target_lang)
             && !code.eq_ignore_ascii_case(&self.config.ui_language)
@@ -515,10 +554,11 @@ impl TranslatorApp {
 
     pub(super) fn swap_button_tooltip(&self) -> String {
         let (next_src, next_tgt) = self.compute_next_swapped_pair();
-        format!(
-            "翻訳方向を入れ替え（{} → {} に切替）",
-            language_display_name(&next_src, &self.config.ui_language),
-            language_display_name(&next_tgt, &self.config.ui_language)
+        let locale = self.config.app_language;
+        i18n::format_swap_direction_tooltip(
+            language_display_name_locale(&next_src, locale),
+            language_display_name_locale(&next_tgt, locale),
+            locale,
         )
     }
 
@@ -551,9 +591,9 @@ impl TranslatorApp {
             .and_then(canonical_lang_code)
             == Some(canon)
         {
-            let (_, remaining_group) = build_source_dropdown_groups(
+            let (_, remaining_group) = build_source_dropdown_groups_locale(
                 &self.config.priority_languages,
-                &self.config.ui_language,
+                self.config.app_language,
             );
             let filtered_available: Vec<&'static str> = remaining_group
                 .into_iter()
@@ -769,7 +809,7 @@ impl TranslatorApp {
         self.refresh_fallback_hotkey_statuses();
         self.sync_tray_state();
         if let Some(store) = &self.config_store
-            && let Err(err) = store.save(&self.config)
+            && let Err(err) = store.save_locale(&self.config, self.config.app_language)
         {
             self.set_status(err, true);
         }
@@ -956,7 +996,10 @@ impl eframe::App for TranslatorApp {
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
             {
                 self.pending_replace_entry_id = None;
-                self.set_status("ロウの差し替え待機を解除しました。", false);
+                self.set_status(
+                    i18n::status_history_replace_canceled(self.config.app_language),
+                    false,
+                );
             } else if self.config.history_retain_mode
                 && self.list_edit_mode
                 && self.last_deleted_entry.is_some()
@@ -999,11 +1042,11 @@ impl eframe::App for TranslatorApp {
                 };
 
                 ui.label(
-                    RichText::new(format!(
-                        "F0 月次消費 ({} UTC): {} / 2,000,000 文字 ({:.2}%)",
-                        usage.period_utc_ym,
-                        format_chars_with_commas(usage.used_chars),
-                        pct
+                    RichText::new(i18n::format_bottom_quota_indicator(
+                        &usage.period_utc_ym,
+                        usage.used_chars,
+                        pct,
+                        self.config.app_language,
                     ))
                     .color(quota_color)
                     .strong(),

@@ -2,10 +2,12 @@ use std::path::Path;
 
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams, TextItem};
 
+use crate::i18n::{self, UiLocale};
 use crate::ocr::manifest::{LineJoinMode, ModelFileRole};
 use crate::ocr::storage::InstalledModelConfig;
 use crate::ocr::{
-    OcrEngineBackend, OcrLineBox, format_ocr_lines_with_mode, preprocess_crop_for_ocr_with_pad,
+    OcrEngineBackend, OcrLineBox, format_ocr_lines_with_mode,
+    preprocess_crop_for_ocr_with_pad_locale,
 };
 
 pub struct OcrsBackend {
@@ -16,35 +18,28 @@ pub struct OcrsBackend {
 }
 
 impl OcrsBackend {
+    #[allow(dead_code)]
     pub fn load(model_dir: &Path, config: &InstalledModelConfig) -> Result<Self, String> {
+        Self::load_locale(model_dir, config, UiLocale::Ja)
+    }
+
+    pub fn load_locale(
+        model_dir: &Path,
+        config: &InstalledModelConfig,
+        locale: UiLocale,
+    ) -> Result<Self, String> {
         let det_path = config
             .file_path(model_dir, ModelFileRole::DetectionOnnx)
-            .ok_or_else(|| {
-                format!(
-                    "モデル {} に検出用ONNXファイル定義がありません。",
-                    config.id
-                )
-            })?;
+            .ok_or_else(|| i18n::format_ocr_missing_det_onnx_def(&config.id, locale))?;
         let rec_path = config
             .file_path(model_dir, ModelFileRole::RecognitionOnnx)
-            .ok_or_else(|| {
-                format!(
-                    "モデル {} に認識用ONNXファイル定義がありません。",
-                    config.id
-                )
-            })?;
+            .ok_or_else(|| i18n::format_ocr_missing_rec_onnx_def(&config.id, locale))?;
 
         let det_model = rten::Model::load_file(&det_path).map_err(|e| {
-            format!(
-                "検出モデル ({}) のONNX初期化に失敗しました: {e}",
-                det_path.display()
-            )
+            i18n::format_ocr_det_onnx_init_err(&det_path.display(), &e, locale)
         })?;
         let rec_model = rten::Model::load_file(&rec_path).map_err(|e| {
-            format!(
-                "認識モデル ({}) のONNX初期化に失敗しました: {e}",
-                rec_path.display()
-            )
+            i18n::format_ocr_rec_onnx_init_err(&rec_path.display(), &e, locale)
         })?;
 
         let engine = OcrEngine::new(OcrEngineParams {
@@ -52,7 +47,7 @@ impl OcrsBackend {
             recognition_model: Some(rec_model),
             ..Default::default()
         })
-        .map_err(|e| format!("OCRエンジンの初期化に失敗しました: {e}"))?;
+        .map_err(|e| i18n::format_ocr_ocrs_engine_init_err(&e, locale))?;
 
         Ok(Self {
             model_id: config.id.clone(),
@@ -68,20 +63,31 @@ impl OcrEngineBackend for OcrsBackend {
         &self.model_id
     }
 
-    fn recognize_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> Result<String, String> {
-        let (prep_w, prep_h, prep_rgba) =
-            preprocess_crop_for_ocr_with_pad(width, height, rgba, self.border_pad_px)?;
+    fn recognize_rgba_locale(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        locale: UiLocale,
+    ) -> Result<String, String> {
+        let (prep_w, prep_h, prep_rgba) = preprocess_crop_for_ocr_with_pad_locale(
+            width,
+            height,
+            rgba,
+            self.border_pad_px,
+            locale,
+        )?;
         let img_src = ImageSource::from_bytes(&prep_rgba, (prep_w, prep_h))
-            .map_err(|e| format!("OCR入力画像の変換に失敗しました: {e}"))?;
+            .map_err(|e| i18n::format_ocr_ocrs_image_source_err(&e, locale))?;
         let ocr_input = self
             .engine
             .prepare_input(img_src)
-            .map_err(|e| format!("OCR入力テンソルの生成に失敗しました: {e}"))?;
+            .map_err(|e| i18n::format_ocr_ocrs_prepare_input_err(&e, locale))?;
 
         let word_rects = self
             .engine
             .detect_words(&ocr_input)
-            .map_err(|e| format!("テキスト領域検出に失敗しました: {e}"))?;
+            .map_err(|e| i18n::format_ocr_ocrs_detect_words_err(&e, locale))?;
         if word_rects.is_empty() {
             return Ok(String::new());
         }
@@ -90,7 +96,7 @@ impl OcrEngineBackend for OcrsBackend {
         let recognized = self
             .engine
             .recognize_text(&ocr_input, &line_rects)
-            .map_err(|e| format!("OCRテキスト認識に失敗しました: {e}"))?;
+            .map_err(|e| i18n::format_ocr_ocrs_recognize_text_err(&e, locale))?;
 
         let mut boxes = Vec::with_capacity(recognized.len());
         for line in recognized.into_iter().flatten() {

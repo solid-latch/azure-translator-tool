@@ -38,6 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_POPUP,
 };
 
+use crate::i18n::{self, UiLocale};
 use crate::ocr::is_ocr_model_ready;
 use crate::tray::{OcrTriggerSource, WM_UPDATE_TRAY_COUNTDOWN};
 
@@ -146,7 +147,12 @@ impl CaptureController {
     }
 
     /// Starts a screen capture session (immediate or `delay_secs` countdown) on a dedicated background thread.
-    pub fn trigger_capture(self: &Arc<Self>, delay_secs: u32, source: OcrTriggerSource) {
+    pub fn trigger_capture(
+        self: &Arc<Self>,
+        delay_secs: u32,
+        source: OcrTriggerSource,
+        locale: UiLocale,
+    ) {
         let main_hwnd = hwnd_from_raw(self.main_hwnd_raw);
 
         // Fast-fail pre-flight check: if the active OCR model profile is missing/not ready,
@@ -178,7 +184,7 @@ impl CaptureController {
         let _ = thread::Builder::new()
             .name("screen-capture-session".to_string())
             .spawn(move || {
-                this.run_capture_session_thread(delay_secs, source);
+                this.run_capture_session_thread(delay_secs, source, locale);
             });
     }
 
@@ -200,7 +206,12 @@ impl CaptureController {
         }
     }
 
-    fn run_capture_session_thread(&self, delay_secs: u32, source: OcrTriggerSource) {
+    fn run_capture_session_thread(
+        &self,
+        delay_secs: u32,
+        source: OcrTriggerSource,
+        locale: UiLocale,
+    ) {
         struct ActiveGuard<'a>(&'a CaptureController);
         impl Drop for ActiveGuard<'_> {
             fn drop(&mut self) {
@@ -264,7 +275,7 @@ impl CaptureController {
             return;
         }
 
-        match run_virtual_screen_selection_overlay() {
+        match run_virtual_screen_selection_overlay(locale) {
             OverlayOutcome::Cropped {
                 width,
                 height,
@@ -619,7 +630,7 @@ unsafe extern "system" fn overlay_wnd_proc(
     }
 }
 
-fn capture_virtual_desktop_bgra() -> Result<(i32, i32, i32, i32, Vec<u8>), String> {
+fn capture_virtual_desktop_bgra(locale: UiLocale) -> Result<(i32, i32, i32, i32, Vec<u8>), String> {
     // SAFETY: Queries multi-monitor physical virtual screen metrics and captures via GDI `BitBlt`.
     unsafe {
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -627,23 +638,23 @@ fn capture_virtual_desktop_bgra() -> Result<(i32, i32, i32, i32, Vec<u8>), Strin
         let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
         if vw <= 0 || vh <= 0 {
-            return Err("仮想デスクトップの画面サイズ取得に失敗しました。".to_string());
+            return Err(i18n::capture_err_virtual_screen_metrics(locale).to_string());
         }
 
         let total_bytes = (vw as usize)
             .checked_mul(vh as usize)
             .and_then(|px| px.checked_mul(4))
-            .ok_or_else(|| "仮想デスクトップ解像度が大きすぎます。".to_string())?;
+            .ok_or_else(|| i18n::capture_err_virtual_screen_too_large(locale).to_string())?;
 
         let screen_dc = GetDC(null_mut());
         if screen_dc.is_null() {
-            return Err("画面デバイスコンテキスト (GetDC) の取得に失敗しました。".to_string());
+            return Err(i18n::capture_err_get_dc(locale).to_string());
         }
 
         let mem_dc = CreateCompatibleDC(screen_dc);
         if mem_dc.is_null() {
             ReleaseDC(null_mut(), screen_dc);
-            return Err("互換DC (CreateCompatibleDC) の作成に失敗しました。".to_string());
+            return Err(i18n::capture_err_create_compatible_dc(locale).to_string());
         }
 
         let mut bmi: BITMAPINFO = zeroed();
@@ -669,7 +680,7 @@ fn capture_virtual_desktop_bgra() -> Result<(i32, i32, i32, i32, Vec<u8>), Strin
             }
             DeleteDC(mem_dc);
             ReleaseDC(null_mut(), screen_dc);
-            return Err("画面キャプチャ用 DIBSection の作成に失敗しました。".to_string());
+            return Err(i18n::capture_err_create_dib_section(locale).to_string());
         }
 
         let old_obj = SelectObject(mem_dc, hbm);
@@ -693,7 +704,7 @@ fn capture_virtual_desktop_bgra() -> Result<(i32, i32, i32, i32, Vec<u8>), Strin
             }
             Ok((vx, vy, vw, vh, bgra))
         } else {
-            Err("画面キャプチャ (BitBlt) に失敗しました。".to_string())
+            Err(i18n::capture_err_bitblt(locale).to_string())
         };
 
         SelectObject(mem_dc, old_obj);
@@ -705,8 +716,8 @@ fn capture_virtual_desktop_bgra() -> Result<(i32, i32, i32, i32, Vec<u8>), Strin
     }
 }
 
-fn run_virtual_screen_selection_overlay() -> OverlayOutcome {
-    let (vx, vy, vw, vh, orig_bgra) = match capture_virtual_desktop_bgra() {
+fn run_virtual_screen_selection_overlay(locale: UiLocale) -> OverlayOutcome {
+    let (vx, vy, vw, vh, orig_bgra) = match capture_virtual_desktop_bgra(locale) {
         Ok(res) => res,
         Err(err) => return OverlayOutcome::Failed(err),
     };
@@ -755,9 +766,7 @@ fn run_virtual_screen_selection_overlay() -> OverlayOutcome {
             if !canvas_dc.is_null() {
                 DeleteDC(canvas_dc);
             }
-            return OverlayOutcome::Failed(
-                "範囲選択オーバーレイ用キャンバスの作成に失敗しました。".to_string(),
-            );
+            return OverlayOutcome::Failed(i18n::capture_err_overlay_canvas(locale).to_string());
         }
 
         let old_obj = SelectObject(canvas_dc, canvas_bmp);
@@ -819,9 +828,7 @@ fn run_virtual_screen_selection_overlay() -> OverlayOutcome {
             null(),
         );
         if hwnd.is_null() {
-            return OverlayOutcome::Failed(
-                "範囲選択オーバーレイウィンドウの作成に失敗しました。".to_string(),
-            );
+            return OverlayOutcome::Failed(i18n::capture_err_overlay_window(locale).to_string());
         }
 
         SetWindowLongPtrW(
@@ -861,14 +868,24 @@ fn extract_masked_channel(pixel: u32, mask: u32) -> u8 {
 }
 
 /// Pure, unit-testable Win32 `CF_DIB` / `CF_DIBV5` decoder producing top-down straight RGBA (`width, height, Vec<u8>`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn decode_dib_to_rgba(dib_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    decode_dib_to_rgba_locale(dib_bytes, UiLocale::Ja)
+}
+
+pub fn decode_dib_to_rgba_locale(
+    dib_bytes: &[u8],
+    locale: UiLocale,
+) -> Result<(u32, u32, Vec<u8>), String> {
     if dib_bytes.len() < 40 {
-        return Err("クリップボード DIB ヘッダーが短すぎます。".to_string());
+        return Err(i18n::capture_err_dib_header_too_short(locale).to_string());
     }
 
     let bi_size = u32::from_le_bytes(dib_bytes[0..4].try_into().unwrap()) as usize;
     if bi_size < 40 || bi_size > dib_bytes.len() {
-        return Err(format!("不正な DIB ヘッダーサイズです (biSize={bi_size})"));
+        return Err(i18n::format_capture_err_dib_invalid_header_size(
+            bi_size, locale,
+        ));
     }
 
     let bi_width = i32::from_le_bytes(dib_bytes[4..8].try_into().unwrap());
@@ -883,13 +900,13 @@ pub fn decode_dib_to_rgba(dib_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Strin
         || bi_height == i32::MIN
         || bi_planes != 1
     {
-        return Err("DIB 画像の寸法またはプレーン数がサポート範囲外です。".to_string());
+        return Err(i18n::capture_err_dib_dimensions_unsupported(locale).to_string());
     }
 
     let top_down = bi_height < 0;
     let height_u32 = bi_height.unsigned_abs();
     if !(1..=16_384).contains(&height_u32) {
-        return Err("DIB 画像の高さがサポート範囲外です。".to_string());
+        return Err(i18n::capture_err_dib_height_unsupported(locale).to_string());
     }
 
     let width = bi_width as usize;
@@ -900,12 +917,12 @@ pub fn decode_dib_to_rgba(dib_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Strin
             let stride = (width * 3 + 3) & !3;
             let pixel_offset = bi_size
                 .checked_add(bi_clr_used.saturating_mul(4))
-                .ok_or_else(|| "DIB オフセット計算がオーバーフローしました。".to_string())?;
+                .ok_or_else(|| i18n::capture_err_dib_offset_overflow(locale).to_string())?;
             let needed = pixel_offset
                 .checked_add(stride.saturating_mul(height))
-                .ok_or_else(|| "DIB バッファ長計算がオーバーフローしました。".to_string())?;
+                .ok_or_else(|| i18n::capture_err_dib_buffer_len_overflow(locale).to_string())?;
             if dib_bytes.len() < needed {
-                return Err("24-bit DIB のピクセルデータが不足しています。".to_string());
+                return Err(i18n::capture_err_dib_24bit_truncated(locale).to_string());
             }
 
             let mut out = vec![0u8; width * height * 4];
@@ -928,11 +945,13 @@ pub fn decode_dib_to_rgba(dib_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Strin
             let stride = width * 4;
             let raw_px_bytes = stride
                 .checked_mul(height)
-                .ok_or_else(|| "DIB ピクセルサイズが大きすぎます。".to_string())?;
+                .ok_or_else(|| i18n::capture_err_dib_pixel_size_too_large(locale).to_string())?;
 
             let (r_mask, g_mask, b_mask, a_mask, pixel_offset) = if c == BI_BITFIELDS {
                 if dib_bytes.len() < 52 {
-                    return Err("32-bit BI_BITFIELDS マスクが不足しています。".to_string());
+                    return Err(
+                        i18n::capture_err_dib_32bit_bitfields_missing(locale).to_string(),
+                    );
                 }
                 let rm = u32::from_le_bytes(dib_bytes[40..44].try_into().unwrap());
                 let gm = u32::from_le_bytes(dib_bytes[44..48].try_into().unwrap());
@@ -963,7 +982,7 @@ pub fn decode_dib_to_rgba(dib_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Strin
             };
 
             if dib_bytes.len() < pixel_offset + raw_px_bytes {
-                return Err("32-bit DIB のピクセルデータが不足しています。".to_string());
+                return Err(i18n::capture_err_dib_32bit_truncated(locale).to_string());
             }
 
             let mut out = vec![0u8; width * height * 4];
@@ -1004,9 +1023,10 @@ pub fn decode_dib_to_rgba(dib_bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), Strin
             Ok((bi_width as u32, height_u32, out))
         }
 
-        _ => Err(format!(
-            "未対応のクリップボード DIB 形式です ({}bpp, compression={})",
-            bi_bit_count, bi_compression
+        _ => Err(i18n::format_capture_err_dib_unsupported_format(
+            bi_bit_count,
+            bi_compression,
+            locale,
         )),
     }
 }
@@ -1052,7 +1072,14 @@ unsafe fn copy_clipboard_hglobal_bytes(format: u32) -> Option<Vec<u8>> {
 
 /// Reads an image from the Windows clipboard (`"PNG"`, `"image/png"`, `CF_DIBV5`, or `CF_DIB`) ONLY when
 /// `CF_UNICODETEXT` is NOT present (returning `Ok(None)` whenever text is on the clipboard).
+#[allow(dead_code)]
 pub fn read_clipboard_image_rgba() -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    read_clipboard_image_rgba_locale(UiLocale::Ja)
+}
+
+pub fn read_clipboard_image_rgba_locale(
+    locale: UiLocale,
+) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     // SAFETY: Queries Win32 clipboard format availability and copies `HGLOBAL` bytes under RAII guards.
     unsafe {
         if IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT)) != 0 {
@@ -1084,7 +1111,7 @@ pub fn read_clipboard_image_rgba() -> Result<Option<(u32, u32, Vec<u8>)>, String
             }
         }
         if opened == 0 {
-            return Err("クリップボードが他アプリで使用中のため開けませんでした。".to_string());
+            return Err(i18n::capture_err_clipboard_busy(locale).to_string());
         }
         let _clip_guard = ClipboardOpenGuard;
 
@@ -1100,7 +1127,7 @@ pub fn read_clipboard_image_rgba() -> Result<Option<(u32, u32, Vec<u8>)>, String
             {
                 let decoded =
                     image::load_from_memory_with_format(&raw_png, image::ImageFormat::Png)
-                        .map_err(|e| format!("クリップボード PNG のデコードに失敗しました: {e}"))?
+                        .map_err(|e| i18n::format_capture_err_clipboard_png_decode(&e, locale))?
                         .into_rgba8();
                 let (w, h) = decoded.dimensions();
                 return Ok(Some((w, h, decoded.into_raw())));
@@ -1111,7 +1138,7 @@ pub fn read_clipboard_image_rgba() -> Result<Option<(u32, u32, Vec<u8>)>, String
             if IsClipboardFormatAvailable(dib_format) != 0
                 && let Some(raw_dib) = copy_clipboard_hglobal_bytes(dib_format)
             {
-                let (w, h, rgba) = decode_dib_to_rgba(&raw_dib)?;
+                let (w, h, rgba) = decode_dib_to_rgba_locale(&raw_dib, locale)?;
                 return Ok(Some((w, h, rgba)));
             }
         }

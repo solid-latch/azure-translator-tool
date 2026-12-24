@@ -1,30 +1,41 @@
 use std::fs;
 use std::path::Path;
 
+use crate::i18n::{self, UiLocale};
+
 /// Loads and parses a PaddleOCR character dictionary from disk (`inference.yml` or `dict.txt`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn load_paddle_dictionary_file(path: &Path) -> Result<Vec<String>, String> {
-    let bytes = fs::read(path).map_err(|e| {
-        format!(
-            "文字辞書ファイル ({}) の読み込みに失敗しました: {e}",
-            path.display()
-        )
-    })?;
-    let raw_utf8 = std::str::from_utf8(&bytes).map_err(|e| {
-        format!(
-            "文字辞書ファイル ({}) が有効なUTF-8テキストではありません: {e}",
-            path.display()
-        )
-    })?;
+    load_paddle_dictionary_file_locale(path, UiLocale::Ja)
+}
+
+pub fn load_paddle_dictionary_file_locale(
+    path: &Path,
+    locale: UiLocale,
+) -> Result<Vec<String>, String> {
+    let bytes =
+        fs::read(path).map_err(|e| i18n::format_ocr_dict_read_err(&path.display(), &e, locale))?;
+    let raw_utf8 = std::str::from_utf8(&bytes)
+        .map_err(|e| i18n::format_ocr_dict_utf8_err(&path.display(), &e, locale))?;
     let filename = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("dict.txt");
-    parse_paddle_dictionary(filename, raw_utf8)
+    parse_paddle_dictionary_locale(filename, raw_utf8, locale)
 }
 
 /// Parses either an official PaddleOCR `inference.yml` (`PostProcess.character_dict` YAML sequence)
 /// or a plain 1-character-per-line `dict.txt` file without external YAML crates.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_paddle_dictionary(filename: &str, raw_utf8: &str) -> Result<Vec<String>, String> {
+    parse_paddle_dictionary_locale(filename, raw_utf8, UiLocale::Ja)
+}
+
+pub fn parse_paddle_dictionary_locale(
+    filename: &str,
+    raw_utf8: &str,
+    locale: UiLocale,
+) -> Result<Vec<String>, String> {
     let content = raw_utf8.strip_prefix('\u{FEFF}').unwrap_or(raw_utf8);
 
     let lower_name = trim_ascii_spaces_and_tabs(filename).to_ascii_lowercase();
@@ -39,9 +50,9 @@ pub fn parse_paddle_dictionary(filename: &str, raw_utf8: &str) -> Result<Vec<Str
     });
 
     if has_yaml_ext || (has_character_dict_key && has_postprocess_marker) {
-        parse_yaml_character_dict(filename, content)
+        parse_yaml_character_dict(filename, content, locale)
     } else {
-        parse_plain_dict_txt(filename, content)
+        parse_plain_dict_txt(filename, content, locale)
     }
 }
 
@@ -82,7 +93,11 @@ fn strip_inline_yaml_comment(s: &str) -> &str {
     s
 }
 
-fn parse_yaml_character_dict(filename: &str, content: &str) -> Result<Vec<String>, String> {
+fn parse_yaml_character_dict(
+    filename: &str,
+    content: &str,
+    locale: UiLocale,
+) -> Result<Vec<String>, String> {
     let mut lines = content.split('\n');
     let mut base_indent: Option<usize> = None;
 
@@ -97,9 +112,7 @@ fn parse_yaml_character_dict(filename: &str, content: &str) -> Result<Vec<String
     }
 
     let Some(base_indent) = base_indent else {
-        return Err(format!(
-            "{filename} 内に `character_dict:` セクションが見つかりません。"
-        ));
+        return Err(i18n::format_ocr_dict_missing_yaml_section(filename, locale));
     };
 
     let mut entries = Vec::new();
@@ -121,8 +134,8 @@ fn parse_yaml_character_dict(filename: &str, content: &str) -> Result<Vec<String
         }
 
         if trimmed != "-" && !trimmed.starts_with("- ") && !trimmed.starts_with("-\t") {
-            return Err(format!(
-                "{filename} の `character_dict` に不正なYAMLシーケンス行があります: {trimmed}"
+            return Err(i18n::format_ocr_dict_invalid_yaml_seq_line(
+                filename, trimmed, locale,
             ));
         }
 
@@ -132,19 +145,23 @@ fn parse_yaml_character_dict(filename: &str, content: &str) -> Result<Vec<String
             trim_ascii_spaces_and_tabs(&trimmed[2..])
         };
 
-        if let Some(token) = parse_yaml_scalar_item(filename, raw_val)? {
+        if let Some(token) = parse_yaml_scalar_item(filename, raw_val, locale)? {
             entries.push(token);
         }
     }
 
     if entries.is_empty() {
-        return Err(format!("{filename} の `character_dict` が空です。"));
+        return Err(i18n::format_ocr_dict_empty_yaml_section(filename, locale));
     }
 
     Ok(entries)
 }
 
-fn verify_trailing_yaml_comment_or_empty(filename: &str, rest: &str) -> Result<(), String> {
+fn verify_trailing_yaml_comment_or_empty(
+    filename: &str,
+    rest: &str,
+    locale: UiLocale,
+) -> Result<(), String> {
     if rest.is_empty() {
         return Ok(());
     }
@@ -153,13 +170,17 @@ fn verify_trailing_yaml_comment_or_empty(filename: &str, rest: &str) -> Result<(
     if trimmed.is_empty() || (has_leading_ws && trimmed.starts_with('#')) {
         Ok(())
     } else {
-        Err(format!(
-            "{filename} のクォート文字列末尾に不正なトークンがあります: {rest}"
+        Err(i18n::format_ocr_dict_trailing_quote_token(
+            filename, rest, locale,
         ))
     }
 }
 
-fn parse_yaml_scalar_item(filename: &str, raw_val: &str) -> Result<Option<String>, String> {
+fn parse_yaml_scalar_item(
+    filename: &str,
+    raw_val: &str,
+    locale: UiLocale,
+) -> Result<Option<String>, String> {
     if raw_val.is_empty() {
         return Ok(None);
     }
@@ -184,15 +205,15 @@ fn parse_yaml_scalar_item(filename: &str, raw_val: &str) -> Result<Option<String
         }
 
         let rest = closed_rest.ok_or_else(|| {
-            format!("{filename} のシングルクォート文字列が閉じられていません: {raw_val}")
+            i18n::format_ocr_dict_unclosed_single_quote(filename, raw_val, locale)
         })?;
-        verify_trailing_yaml_comment_or_empty(filename, rest)?;
+        verify_trailing_yaml_comment_or_empty(filename, rest, locale)?;
         return Ok(Some(out));
     }
 
     if let Some(after_open) = raw_val.strip_prefix('"') {
-        let (unescaped, rest) = unescape_yaml_double_quoted(filename, after_open)?;
-        verify_trailing_yaml_comment_or_empty(filename, rest)?;
+        let (unescaped, rest) = unescape_yaml_double_quoted(filename, after_open, locale)?;
+        verify_trailing_yaml_comment_or_empty(filename, rest, locale)?;
         return Ok(Some(unescaped));
     }
 
@@ -208,17 +229,16 @@ fn parse_hex_u32(
     filename: &str,
     chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
     digits: usize,
+    locale: UiLocale,
 ) -> Result<u32, String> {
     let mut val = 0u32;
     for _ in 0..digits {
         let Some((_, ch)) = chars.next() else {
-            return Err(format!(
-                "{filename} のUnicode/16進エスケープの桁数が不足しています。"
-            ));
+            return Err(i18n::format_ocr_dict_short_hex_escape(filename, locale));
         };
-        let d = ch.to_digit(16).ok_or_else(|| {
-            format!("{filename} の16進エスケープに不正な文字 `{ch}` が含まれています。")
-        })?;
+        let d = ch
+            .to_digit(16)
+            .ok_or_else(|| i18n::format_ocr_dict_invalid_hex_char(filename, ch, locale))?;
         val = (val << 4) | d;
     }
     Ok(val)
@@ -227,6 +247,7 @@ fn parse_hex_u32(
 fn unescape_yaml_double_quoted<'a>(
     filename: &str,
     after_open: &'a str,
+    locale: UiLocale,
 ) -> Result<(String, &'a str), String> {
     let mut out = String::with_capacity(after_open.len());
     let mut chars = after_open.char_indices().peekable();
@@ -241,8 +262,8 @@ fn unescape_yaml_double_quoted<'a>(
         }
 
         let Some((_, esc)) = chars.next() else {
-            return Err(format!(
-                "{filename} のダブルクォート文字列末尾に未完了のエスケープがあります。"
+            return Err(i18n::format_ocr_dict_incomplete_double_quote_escape(
+                filename, locale,
             ));
         };
 
@@ -264,67 +285,71 @@ fn unescape_yaml_double_quoted<'a>(
             'N' => out.push('\u{0085}'),
             '_' => out.push('\u{00A0}'),
             'x' => {
-                let code = parse_hex_u32(filename, &mut chars, 2)?;
+                let code = parse_hex_u32(filename, &mut chars, 2, locale)?;
                 let decoded = char::from_u32(code).ok_or_else(|| {
-                    format!("{filename} の \\x{code:02X} が無効な文字コードです。")
+                    i18n::format_ocr_dict_invalid_hex_byte(filename, code, locale)
                 })?;
                 out.push(decoded);
             }
             'u' => {
-                let cu1 = parse_hex_u32(filename, &mut chars, 4)? as u16;
+                let cu1 = parse_hex_u32(filename, &mut chars, 4, locale)? as u16;
                 if (0xD800..=0xDBFF).contains(&cu1) {
                     // Expect immediately following `\uDDDD` UTF-16 low surrogate.
                     let has_backslash = chars.next().is_some_and(|(_, c)| c == '\\');
                     let has_u = has_backslash && chars.next().is_some_and(|(_, c)| c == 'u');
                     if !has_u {
-                        return Err(format!(
-                            "{filename} に単独の上位サロゲート \\u{cu1:04X} が含まれています。"
+                        return Err(i18n::format_ocr_dict_lone_high_surrogate(
+                            filename, cu1, locale,
                         ));
                     }
-                    let cu2 = parse_hex_u32(filename, &mut chars, 4)? as u16;
+                    let cu2 = parse_hex_u32(filename, &mut chars, 4, locale)? as u16;
                     if !(0xDC00..=0xDFFF).contains(&cu2) {
-                        return Err(format!(
-                            "{filename} のサロゲートペア下位コード \\u{cu2:04X} が不正です。"
+                        return Err(i18n::format_ocr_dict_invalid_low_surrogate(
+                            filename, cu2, locale,
                         ));
                     }
                     let scalar =
                         0x10000 + (((cu1 as u32 - 0xD800) << 10) | (cu2 as u32 - 0xDC00));
                     let decoded = char::from_u32(scalar).ok_or_else(|| {
-                        format!("{filename} のサロゲートペア U+{scalar:04X} が不正です。")
+                        i18n::format_ocr_dict_invalid_surrogate_pair(filename, scalar, locale)
                     })?;
                     out.push(decoded);
                 } else if (0xDC00..=0xDFFF).contains(&cu1) {
-                    return Err(format!(
-                        "{filename} に単独の下位サロゲート \\u{cu1:04X} が含まれています。"
+                    return Err(i18n::format_ocr_dict_lone_low_surrogate(
+                        filename, cu1, locale,
                     ));
                 } else {
                     let decoded = char::from_u32(cu1 as u32).ok_or_else(|| {
-                        format!("{filename} の \\u{cu1:04X} が無効なUnicode値です。")
+                        i18n::format_ocr_dict_invalid_u16_scalar(filename, cu1, locale)
                     })?;
                     out.push(decoded);
                 }
             }
             'U' => {
-                let scalar = parse_hex_u32(filename, &mut chars, 8)?;
+                let scalar = parse_hex_u32(filename, &mut chars, 8, locale)?;
                 let decoded = char::from_u32(scalar).ok_or_else(|| {
-                    format!("{filename} の \\U{scalar:08X} が無効なUnicodeスカラ値です。")
+                    i18n::format_ocr_dict_invalid_u32_scalar(filename, scalar, locale)
                 })?;
                 out.push(decoded);
             }
             other => {
-                return Err(format!(
-                    "{filename} に未対応のYAMLエスケープシーケンス `\\{other}` があります。"
+                return Err(i18n::format_ocr_dict_unsupported_yaml_escape(
+                    filename, other, locale,
                 ));
             }
         }
     }
 
-    Err(format!(
-        "{filename} のダブルクォート文字列が閉じられていません。"
+    Err(i18n::format_ocr_dict_unclosed_double_quote(
+        filename, locale,
     ))
 }
 
-fn parse_plain_dict_txt(filename: &str, content: &str) -> Result<Vec<String>, String> {
+fn parse_plain_dict_txt(
+    filename: &str,
+    content: &str,
+    locale: UiLocale,
+) -> Result<Vec<String>, String> {
     let mut entries = Vec::new();
     for raw_line in content.split('\n') {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
@@ -335,7 +360,7 @@ fn parse_plain_dict_txt(filename: &str, content: &str) -> Result<Vec<String>, St
     }
 
     if entries.is_empty() {
-        return Err(format!("{filename} の文字辞書が空です。"));
+        return Err(i18n::format_ocr_dict_empty_plain(filename, locale));
     }
 
     Ok(entries)

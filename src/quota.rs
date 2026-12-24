@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{resolve_portable_app_dir, write_json_atomic};
+use crate::config::{resolve_portable_app_dir_locale, write_json_atomic_locale};
+use crate::i18n::{self, UiLocale};
 
 pub const MONTHLY_F0_LIMIT_CHARS: u64 = 2_000_000;
 
@@ -183,41 +184,56 @@ pub struct QuotaStore {
 }
 
 impl QuotaStore {
+    #[allow(dead_code)]
     pub fn new_default() -> Result<Self, String> {
-        let dir = resolve_portable_app_dir()?;
-        Self::with_dir(dir)
+        Self::new_default_locale(UiLocale::Ja)
     }
 
+    pub fn new_default_locale(locale: UiLocale) -> Result<Self, String> {
+        let dir = resolve_portable_app_dir_locale(locale)?;
+        Self::with_dir_locale(dir, locale)
+    }
+
+    #[allow(dead_code)]
     pub fn with_dir(dir: PathBuf) -> Result<Self, String> {
-        let now = Utc::now();
-        Self::with_dir_at(dir, &format_utc_ym(now), &format_rfc3339_utc(now))
+        Self::with_dir_locale(dir, UiLocale::Ja)
     }
 
+    pub fn with_dir_locale(dir: PathBuf, locale: UiLocale) -> Result<Self, String> {
+        let now = Utc::now();
+        Self::with_dir_at_locale(
+            dir,
+            &format_utc_ym(now),
+            &format_rfc3339_utc(now),
+            locale,
+        )
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn with_dir_at(
         dir: PathBuf,
         current_utc_ym: &str,
         now_rfc3339: &str,
     ) -> Result<Self, String> {
-        fs::create_dir_all(&dir).map_err(|e| {
-            format!(
-                "クォータ保存ディレクトリ {} の作成に失敗しました: {e}",
-                dir.display()
-            )
-        })?;
+        Self::with_dir_at_locale(dir, current_utc_ym, now_rfc3339, UiLocale::Ja)
+    }
+
+    pub fn with_dir_at_locale(
+        dir: PathBuf,
+        current_utc_ym: &str,
+        now_rfc3339: &str,
+        locale: UiLocale,
+    ) -> Result<Self, String> {
+        fs::create_dir_all(&dir)
+            .map_err(|e| i18n::format_quota_create_dir_err(&dir.display(), &e, locale))?;
 
         let usage_path = dir.join("usage.json");
         let (mut usage, existed) = if usage_path.exists() {
             let raw = fs::read_to_string(&usage_path).map_err(|e| {
-                format!(
-                    "使用量ファイル {} の読み込みに失敗しました: {e}",
-                    usage_path.display()
-                )
+                i18n::format_quota_read_file_err(&usage_path.display(), &e, locale)
             })?;
             let parsed: QuotaUsage = serde_json::from_str(&raw).map_err(|e| {
-                format!(
-                    "使用量ファイル {} のJSON解析に失敗しました: {e}",
-                    usage_path.display()
-                )
+                i18n::format_quota_parse_file_err(&usage_path.display(), &e, locale)
             })?;
             (parsed, true)
         } else {
@@ -234,7 +250,7 @@ impl QuotaStore {
 
         let store = Self { dir, usage };
         if !existed || rolled_over {
-            store.save()?;
+            store.save_locale(locale)?;
         }
         Ok(store)
     }
@@ -247,22 +263,50 @@ impl QuotaStore {
         &self.usage
     }
 
+    #[allow(dead_code)]
     pub fn save(&self) -> Result<(), String> {
-        let serialized = serde_json::to_string_pretty(&self.usage)
-            .map_err(|e| format!("使用量JSONのシリアライズに失敗しました: {e}"))?;
-        write_json_atomic(&self.usage_path(), serialized.as_bytes())
+        self.save_locale(UiLocale::Ja)
     }
 
+    pub fn save_locale(&self, locale: UiLocale) -> Result<(), String> {
+        let serialized = serde_json::to_string_pretty(&self.usage)
+            .map_err(|e| i18n::format_quota_serialize_err(&e, locale))?;
+        write_json_atomic_locale(&self.usage_path(), serialized.as_bytes(), locale)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn sync_period(&mut self, current_utc_ym: &str, now_rfc3339: &str) -> Result<bool, String> {
+        self.sync_period_locale(current_utc_ym, now_rfc3339, UiLocale::Ja)
+    }
+
+    pub fn sync_period_locale(
+        &mut self,
+        current_utc_ym: &str,
+        now_rfc3339: &str,
+        locale: UiLocale,
+    ) -> Result<bool, String> {
         let rolled = self.usage.ensure_period(current_utc_ym, now_rfc3339);
         if rolled {
-            self.save()?;
+            self.save_locale(locale)?;
         }
         Ok(rolled)
     }
 
+    #[allow(dead_code)]
     pub fn sync_utc_now(&mut self, now_utc: DateTime<Utc>) -> Result<bool, String> {
-        self.sync_period(&format_utc_ym(now_utc), &format_rfc3339_utc(now_utc))
+        self.sync_utc_now_locale(now_utc, UiLocale::Ja)
+    }
+
+    pub fn sync_utc_now_locale(
+        &mut self,
+        now_utc: DateTime<Utc>,
+        locale: UiLocale,
+    ) -> Result<bool, String> {
+        self.sync_period_locale(
+            &format_utc_ym(now_utc),
+            &format_rfc3339_utc(now_utc),
+            locale,
+        )
     }
 
     #[cfg(test)]
@@ -279,11 +323,22 @@ impl QuotaStore {
             .would_exceed_hard_guard(estimated_cost, hard_guard_enabled))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn record_outcomes_at(
         &mut self,
         current_utc_ym: &str,
         now_rfc3339: &str,
         outcomes: &[QuotaOutcome],
+    ) -> Result<(), String> {
+        self.record_outcomes_at_locale(current_utc_ym, now_rfc3339, outcomes, UiLocale::Ja)
+    }
+
+    pub fn record_outcomes_at_locale(
+        &mut self,
+        current_utc_ym: &str,
+        now_rfc3339: &str,
+        outcomes: &[QuotaOutcome],
+        locale: UiLocale,
     ) -> Result<(), String> {
         let mut changed = self.usage.ensure_period(current_utc_ym, now_rfc3339);
         for outcome in outcomes {
@@ -295,19 +350,38 @@ impl QuotaStore {
             }
         }
         if changed {
-            self.save()?;
+            self.save_locale(locale)?;
         }
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_manual_usage(&mut self, chars: u64, now_utc: DateTime<Utc>) -> Result<(), String> {
-        self.usage.set_manual_usage(chars, now_utc);
-        self.save()
+        self.set_manual_usage_locale(chars, now_utc, UiLocale::Ja)
     }
 
+    pub fn set_manual_usage_locale(
+        &mut self,
+        chars: u64,
+        now_utc: DateTime<Utc>,
+        locale: UiLocale,
+    ) -> Result<(), String> {
+        self.usage.set_manual_usage(chars, now_utc);
+        self.save_locale(locale)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn reset_usage(&mut self, now_utc: DateTime<Utc>) -> Result<(), String> {
+        self.reset_usage_locale(now_utc, UiLocale::Ja)
+    }
+
+    pub fn reset_usage_locale(
+        &mut self,
+        now_utc: DateTime<Utc>,
+        locale: UiLocale,
+    ) -> Result<(), String> {
         self.usage.reset_usage(now_utc);
-        self.save()
+        self.save_locale(locale)
     }
 }
 

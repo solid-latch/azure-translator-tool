@@ -7,8 +7,10 @@ use eframe::egui::{
 use crate::alignment::SentenceCard;
 use crate::history::{
     DictionarySummaryGroup, HistoryEntry, HistoryEntryId, HistoryEntryKind,
-    extract_entry_redo_input_text, format_entry_ghost_preview_text, format_entry_primary_text,
+    extract_entry_redo_input_text, format_entry_ghost_preview_text_locale,
+    format_entry_primary_text,
 };
+use crate::i18n::{self, OcrSourceKind, UiLocale};
 use crate::icons::{
     copy_icon_button, history_delete_icon_button, history_drag_grip_handle,
     history_redo_icon_button, paint_static_grip_dots,
@@ -52,11 +54,11 @@ impl TranslatorApp {
                 }
                 ResultView::OcrOnly {
                     extracted_text,
-                    source_label,
+                    source,
                 } if !extracted_text.trim().is_empty() => {
                     self.history_log.push(HistoryEntryKind::OcrOnly {
                         extracted_text: extracted_text.clone(),
-                        source_label: source_label.clone(),
+                        source: *source,
                     });
                 }
                 ResultView::Dictionary(dict_state) => {
@@ -75,19 +77,17 @@ impl TranslatorApp {
         if self.list_edit_mode == enabled {
             return;
         }
+        let locale = self.config.app_language;
         if enabled {
             self.list_edit_mode = true;
-            self.set_status(
-                "リスト編集モード：ロウの並び替え・やり直し・削除が可能です。",
-                false,
-            );
+            self.set_status(i18n::status_list_edit_entered(locale), false);
         } else {
             self.list_edit_mode = false;
             self.pending_replace_entry_id = None;
             self.in_flight_replace_entry_id = None;
             self.last_deleted_entry = None;
             self.drag_ghost_anchor = None;
-            self.set_status("リスト編集モードを終了しました。", false);
+            self.set_status(i18n::status_list_edit_exited(locale), false);
         }
     }
 
@@ -108,7 +108,7 @@ impl TranslatorApp {
         }
         self.last_deleted_entry = Some(deleted);
         self.set_status(
-            "履歴ロウを削除しました（「元に戻す」または Ctrl+Z で復元可能）。",
+            i18n::status_history_row_deleted(self.config.app_language),
             false,
         );
     }
@@ -136,17 +136,20 @@ impl TranslatorApp {
                     }
                     HistoryEntryKind::OcrOnly {
                         extracted_text,
-                        source_label,
+                        source,
                     } => {
                         self.result_view = ResultView::OcrOnly {
                             extracted_text,
-                            source_label,
+                            source,
                         };
                     }
                     HistoryEntryKind::DictionarySummary { .. } => {}
                 }
             }
-            self.set_status("削除した履歴ロウを元の位置に復元しました。", false);
+            self.set_status(
+                i18n::status_history_row_restored(self.config.app_language),
+                false,
+            );
             true
         } else {
             false
@@ -158,9 +161,10 @@ impl TranslatorApp {
         ctx: &egui::Context,
         entry_id: HistoryEntryId,
     ) {
+        let locale = self.config.app_language;
         if self.pending_replace_entry_id == Some(entry_id) {
             self.pending_replace_entry_id = None;
-            self.set_status("ロウの差し替え待機を解除しました。", false);
+            self.set_status(i18n::status_history_replace_canceled(locale), false);
             return;
         }
         let Some(entry) = self.history_log.get(entry_id) else {
@@ -171,17 +175,10 @@ impl TranslatorApp {
         self.pending_replace_entry_id = Some(entry_id);
         self.input_text = redo_text;
         ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
-        if self.config.ocr_only_mode {
-            self.set_status(
-                "差し替え待機中：入力欄を編集して実行（▶ / Ctrl+Enter）するか、再OCRで上書きします。",
-                false,
-            );
-        } else {
-            self.set_status(
-                "差し替え待機中：入力欄を編集して翻訳するか、再OCRで元のロウを上書きします。",
-                false,
-            );
-        }
+        self.set_status(
+            i18n::status_history_replace_armed(self.config.ocr_only_mode, locale),
+            false,
+        );
     }
 
     pub(crate) fn commit_ocr_only_pending_replacement(&mut self) {
@@ -192,14 +189,15 @@ impl TranslatorApp {
             self.pending_replace_entry_id = None;
             return;
         }
+        let locale = self.config.app_language;
         if self.input_text.trim().is_empty() {
-            self.set_status("入力テキストが空のため上書きできません。", false);
+            self.set_status(i18n::status_cannot_overwrite_empty_input(locale), false);
             return;
         }
 
-        let source_label = match self.history_log.get(target_id).map(|e| &e.kind) {
-            Some(HistoryEntryKind::OcrOnly { source_label, .. }) => source_label.clone(),
-            _ => "手動編集".to_string(),
+        let source = match self.history_log.get(target_id).map(|e| &e.kind) {
+            Some(HistoryEntryKind::OcrOnly { source, .. }) => *source,
+            _ => OcrSourceKind::ManualEdit,
         };
         let updated_text = self.input_text.clone();
         self.latched_context_words
@@ -209,18 +207,22 @@ impl TranslatorApp {
             target_id,
             HistoryEntryKind::OcrOnly {
                 extracted_text: updated_text.clone(),
-                source_label: source_label.clone(),
+                source,
             },
         );
         self.result_view = ResultView::OcrOnly {
             extracted_text: updated_text,
-            source_label,
+            source,
         };
         self.pending_replace_entry_id = None;
-        self.set_status("選択中の履歴ロウを上書き更新しました。", false);
+        self.set_status(
+            i18n::status_history_row_overwritten_locally(locale),
+            false,
+        );
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_dictionary_summary_card(
     ui: &mut Ui,
@@ -233,6 +235,39 @@ pub(super) fn render_dictionary_summary_card(
     dark: bool,
     card_copied: bool,
     font_size: f32,
+    new_copy_feedback: &mut Option<CopyTargetId>,
+    copy_status: &mut Option<String>,
+) -> egui::Response {
+    render_dictionary_summary_card_locale(
+        ui,
+        ctx,
+        entry,
+        source_lang_badge,
+        target_lang,
+        headword,
+        groups,
+        dark,
+        card_copied,
+        font_size,
+        UiLocale::Ja,
+        new_copy_feedback,
+        copy_status,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_dictionary_summary_card_locale(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    entry: &HistoryEntry,
+    source_lang_badge: &str,
+    target_lang: &str,
+    headword: &str,
+    groups: &[DictionarySummaryGroup],
+    dark: bool,
+    card_copied: bool,
+    font_size: f32,
+    locale: UiLocale,
     new_copy_feedback: &mut Option<CopyTargetId>,
     copy_status: &mut Option<String>,
 ) -> egui::Response {
@@ -255,7 +290,7 @@ pub(super) fn render_dictionary_summary_card(
                 let copy_resp = ui
                     .horizontal(|ui| {
                         ui.label(
-                            RichText::new("辞書")
+                            RichText::new(i18n::dict_card_header_badge(locale))
                                 .size(11.5)
                                 .strong()
                                 .color(secondary_reading_fg),
@@ -282,16 +317,18 @@ pub(super) fn render_dictionary_summary_card(
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let tip = if card_copied {
-                                "コピーしました"
+                                i18n::copied_tooltip(locale)
                             } else {
-                                "この辞書要約をコピー"
+                                i18n::copy_this_dict_summary_tooltip(locale)
                             };
                             let btn_resp = copy_icon_button(ui, dark, card_copied, tip);
                             if btn_resp.clicked() {
                                 ctx.copy_text(format_entry_primary_text(entry));
                                 *new_copy_feedback = Some(CopyTargetId::HistoryEntry(entry.id));
                                 *copy_status =
-                                    Some(format!("「{headword}」の辞書要約をコピーしました。"));
+                                    Some(i18n::format_status_copied_dict_summary_short(
+                                        headword, locale,
+                                    ));
                             }
                             btn_resp
                         })
@@ -301,7 +338,7 @@ pub(super) fn render_dictionary_summary_card(
 
                 ui.add_space(4.0);
                 if groups.is_empty() {
-                    ui.small("辞書に登録がありません");
+                    ui.small(i18n::dict_empty_candidates_label(locale));
                 } else {
                     for (g_idx, group) in groups.iter().enumerate() {
                         ui.horizontal_wrapped(|ui| {
@@ -357,6 +394,7 @@ pub(super) fn render_editable_history_entry_row(
     font_size: f32,
     is_armed: bool,
     is_dragged: bool,
+    locale: UiLocale,
     redo_entry_target: &mut Option<HistoryEntryId>,
     delete_entry_target: &mut Option<HistoryEntryId>,
 ) -> EditableHistoryRowInfo {
@@ -418,8 +456,11 @@ pub(super) fn render_editable_history_entry_row(
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.style_mut().spacing.item_spacing.x = 5.0;
-                        let grip_resp =
-                            history_drag_grip_handle(ui, dark, "ドラッグして順番を入れ替え");
+                        let grip_resp = history_drag_grip_handle(
+                            ui,
+                            dark,
+                            i18n::history_drag_grip_tooltip(locale),
+                        );
                         #[cfg(test)]
                         {
                             grip_rect = grip_resp.rect;
@@ -439,11 +480,11 @@ pub(super) fn render_editable_history_entry_row(
                             } => {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(format!(
-                                            "対訳 [{} → {} / {}文]",
-                                            source_lang_badge.to_ascii_uppercase(),
-                                            target_lang.to_ascii_uppercase(),
-                                            cards.len()
+                                        RichText::new(i18n::format_history_translation_header(
+                                            &source_lang_badge.to_ascii_uppercase(),
+                                            &target_lang.to_ascii_uppercase(),
+                                            cards.len(),
+                                            locale,
                                         ))
                                         .size(11.5)
                                         .monospace()
@@ -454,28 +495,30 @@ pub(super) fn render_editable_history_entry_row(
                                 if *fallback_from_dictionary && !is_armed {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new("(辞書→対訳)")
-                                                .size(10.5)
-                                                .color(ui.visuals().weak_text_color()),
+                                            RichText::new(
+                                                i18n::fallback_from_dict_compact_badge(locale),
+                                            )
+                                            .size(10.5)
+                                            .color(ui.visuals().weak_text_color()),
                                         )
                                         .selectable(false),
                                     );
                                 }
                             }
-                            HistoryEntryKind::OcrOnly { source_label, .. } => {
+                            HistoryEntryKind::OcrOnly { source, .. } => {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new("OCR抽出")
+                                        RichText::new(i18n::ocr_card_header_badge(locale))
                                             .size(11.5)
                                             .strong()
                                             .color(secondary_reading_fg),
                                     )
                                     .selectable(false),
                                 );
-                                if !source_label.is_empty() && !is_armed {
+                                if !is_armed {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(format!("[{source_label}]"))
+                                            RichText::new(format!("[{}]", source.label(locale)))
                                                 .size(10.5)
                                                 .color(ui.visuals().weak_text_color()),
                                         )
@@ -490,10 +533,10 @@ pub(super) fn render_editable_history_entry_row(
                             } => {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(format!(
-                                            "辞書 [{} → {}]",
-                                            source_lang_badge.to_ascii_uppercase(),
-                                            target_lang.to_ascii_uppercase()
+                                        RichText::new(i18n::format_history_dict_header(
+                                            &source_lang_badge.to_ascii_uppercase(),
+                                            &target_lang.to_ascii_uppercase(),
+                                            locale,
                                         ))
                                         .size(11.5)
                                         .monospace()
@@ -522,10 +565,12 @@ pub(super) fn render_editable_history_entry_row(
                                 .show(ui, |ui| {
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new("差し替え待機中")
-                                                .size(10.5)
-                                                .strong()
-                                                .color(badge_fg),
+                                            RichText::new(i18n::history_armed_replace_badge(
+                                                locale,
+                                            ))
+                                            .size(10.5)
+                                            .strong()
+                                            .color(badge_fg),
                                         )
                                         .selectable(false),
                                     );
@@ -534,8 +579,11 @@ pub(super) fn render_editable_history_entry_row(
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.style_mut().spacing.item_spacing.x = 4.0;
-                            let del_resp =
-                                history_delete_icon_button(ui, dark, "このロウを削除");
+                            let del_resp = history_delete_icon_button(
+                                ui,
+                                dark,
+                                i18n::history_delete_row_tooltip(locale),
+                            );
                             #[cfg(test)]
                             {
                                 delete_rect = del_resp.rect;
@@ -548,7 +596,7 @@ pub(super) fn render_editable_history_entry_row(
                                 ui,
                                 dark,
                                 is_armed,
-                                "やり直し（原文を入力欄へ戻す／再OCRで上書き）",
+                                i18n::history_redo_row_tooltip(locale),
                             );
                             #[cfg(test)]
                             {
@@ -629,7 +677,7 @@ pub(super) fn render_editable_history_entry_row(
                             if groups.is_empty() {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new("辞書に登録がありません")
+                                        RichText::new(i18n::dict_empty_candidates_label(locale))
                                             .size(11.5)
                                             .color(ui.visuals().weak_text_color()),
                                     )
@@ -725,6 +773,7 @@ pub(super) fn render_floating_drag_ghost_card(
     pointer_pos: Pos2,
     dark: bool,
     font_size: f32,
+    locale: UiLocale,
 ) -> Rect {
     let (grab_offset, raw_width) = match anchor {
         Some((id, offset, width)) if id == entry.id => (offset, width),
@@ -763,27 +812,27 @@ pub(super) fn render_floating_drag_ghost_card(
             target_lang,
             cards,
             ..
-        } => format!(
-            "対訳 [{} → {} / {}文]",
-            source_lang_badge.to_ascii_uppercase(),
-            target_lang.to_ascii_uppercase(),
-            cards.len()
+        } => i18n::format_history_translation_header(
+            &source_lang_badge.to_ascii_uppercase(),
+            &target_lang.to_ascii_uppercase(),
+            cards.len(),
+            locale,
         ),
-        HistoryEntryKind::OcrOnly { source_label, .. } => {
-            if source_label.is_empty() {
-                "OCR抽出".to_string()
-            } else {
-                format!("OCR抽出 [{source_label}]")
-            }
+        HistoryEntryKind::OcrOnly { source, .. } => {
+            format!(
+                "{} [{}]",
+                i18n::ocr_card_header_badge(locale),
+                source.label(locale)
+            )
         }
         HistoryEntryKind::DictionarySummary {
             source_lang_badge,
             target_lang,
             ..
-        } => format!(
-            "辞書 [{} → {}]",
-            source_lang_badge.to_ascii_uppercase(),
-            target_lang.to_ascii_uppercase()
+        } => i18n::format_history_dict_header(
+            &source_lang_badge.to_ascii_uppercase(),
+            &target_lang.to_ascii_uppercase(),
+            locale,
         ),
     };
 
@@ -794,7 +843,7 @@ pub(super) fn render_floating_drag_ghost_card(
         .inner_margin(egui::Margin::symmetric(10, 8))
         .shadow(ghost_shadow);
     let inner_width = (ghost_width - ghost_frame.total_margin().sum().x).max(120.0);
-    let preview_text = format_entry_ghost_preview_text(entry);
+    let preview_text = format_entry_ghost_preview_text_locale(entry, locale);
 
     egui::Area::new(Id::new("history_dnd_floating_ghost_card"))
         .order(egui::Order::Tooltip)
@@ -852,11 +901,12 @@ pub(super) fn render_floating_drag_ghost_card(
         .rect
 }
 
-pub(super) fn render_card_context_menu(
+pub(super) fn render_card_context_menu_locale(
     ui: &mut Ui,
     ctx: &egui::Context,
     card: &SentenceCard,
     hovered_word: Option<&str>,
+    locale: UiLocale,
     deferred_action: &mut Option<DeferredUiAction>,
     copy_status: &mut Option<String>,
 ) {
@@ -864,38 +914,59 @@ pub(super) fn render_card_context_menu(
         && !word.trim().is_empty()
     {
         let clean = word.trim();
-        if ui.button(format!("「{clean}」をコピー")).clicked() {
+        if ui
+            .button(i18n::format_context_menu_copy_word(clean, locale))
+            .clicked()
+        {
             ctx.copy_text(clean.to_string());
-            *copy_status = Some(format!("「{clean}」をコピーしました。"));
+            *copy_status = Some(i18n::format_status_copied_quoted(clean, locale));
             ui.close_menu();
         }
-        if ui.button(format!("「{clean}」を辞書引き")).clicked() {
+        if ui
+            .button(i18n::format_context_menu_lookup_word(clean, locale))
+            .clicked()
+        {
             *deferred_action = Some(DeferredUiAction::LookupWordInDictionary(clean.to_string()));
             ui.close_menu();
         }
         ui.separator();
     }
 
-    if ui.button("訳文をコピー").clicked() {
+    if ui
+        .button(i18n::context_menu_copy_translation(locale))
+        .clicked()
+    {
         ctx.copy_text(card.translated_text.clone());
-        *copy_status = Some(format!("#{} の訳文をコピーしました。", card.index + 1));
-        ui.close_menu();
-    }
-    if ui.button("原文をコピー").clicked() {
-        ctx.copy_text(card.source_text.clone());
-        *copy_status = Some(format!("#{} の原文をコピーしました。", card.index + 1));
-        ui.close_menu();
-    }
-    if ui.button("原文＋訳文をペアでコピー").clicked() {
-        let pair = format!("{}\n{}", card.source_text, card.translated_text);
-        ctx.copy_text(pair);
-        *copy_status = Some(format!(
-            "#{} の原文＋訳文ペアをコピーしました。",
-            card.index + 1
+        *copy_status = Some(i18n::format_status_copied_sentence_translation(
+            card.index + 1,
+            locale,
         ));
         ui.close_menu();
     }
-    if ui.button("この原文を入力欄へセット").clicked() {
+    if ui.button(i18n::context_menu_copy_source(locale)).clicked() {
+        ctx.copy_text(card.source_text.clone());
+        *copy_status = Some(i18n::format_status_copied_sentence_source(
+            card.index + 1,
+            locale,
+        ));
+        ui.close_menu();
+    }
+    if ui
+        .button(i18n::context_menu_copy_source_and_translation(locale))
+        .clicked()
+    {
+        let pair = format!("{}\n{}", card.source_text, card.translated_text);
+        ctx.copy_text(pair);
+        *copy_status = Some(i18n::format_status_copied_sentence_pair(
+            card.index + 1,
+            locale,
+        ));
+        ui.close_menu();
+    }
+    if ui
+        .button(i18n::context_menu_send_source_to_input(locale))
+        .clicked()
+    {
         *deferred_action = Some(DeferredUiAction::SetInputText(card.source_text.clone()));
         ui.close_menu();
     }

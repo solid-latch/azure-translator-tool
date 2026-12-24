@@ -4,6 +4,7 @@ use std::time::Duration;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::i18n::{self, UiLocale};
 use crate::quota::{
     QuotaOutcome, cost_dictionary_examples, cost_dictionary_lookup, cost_translate,
 };
@@ -288,7 +289,17 @@ impl fmt::Display for AzureError {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn map_http_error(http_status: u16, body_text: &str, secret_to_redact: &str) -> AzureError {
+    map_http_error_locale(http_status, body_text, secret_to_redact, UiLocale::Ja)
+}
+
+pub fn map_http_error_locale(
+    http_status: u16,
+    body_text: &str,
+    secret_to_redact: &str,
+    locale: UiLocale,
+) -> AzureError {
     let parsed = serde_json::from_str::<AzureErrorEnvelope>(body_text).ok();
     let azure_code = parsed.as_ref().map(|e| e.error.code).filter(|c| *c != 0);
     let detail_msg = parsed
@@ -297,44 +308,20 @@ pub fn map_http_error(http_status: u16, body_text: &str, secret_to_redact: &str)
         .unwrap_or_default();
 
     let user_message = match (http_status, azure_code) {
-        (401, _) => {
-            "認証エラー (401): APIキーまたはリージョン指定が無効です。⚙ 設定からキーとリージョンを確認してください。"
-                .to_string()
-        }
-        (403, Some(403001)) => {
-            "月間クォータ上限または制限超過 (403 / code 403001): Azure F0 無料枠の上限に達したか、サブスクリプションが制限されています。"
-                .to_string()
-        }
+        (401, _) => i18n::azure_err_401(locale).to_string(),
+        (403, Some(403001)) => i18n::azure_err_403_403001(locale).to_string(),
         (403, _) => {
-            if detail_msg.to_ascii_lowercase().contains("quota")
-                || detail_msg.to_ascii_lowercase().contains("out of call volume")
-            {
-                "月間クォータ上限超過 (403): Azure F0 無料枠の上限に達した可能性があります。".to_string()
+            let lower = detail_msg.to_ascii_lowercase();
+            if lower.contains("quota") || lower.contains("out of call volume") {
+                i18n::azure_err_403_quota(locale).to_string()
             } else {
-                "アクセス拒否 (403): APIキー・リージョンまたはリソース権限を確認してください。".to_string()
+                i18n::azure_err_403_access_denied(locale).to_string()
             }
         }
-        (429, _) => {
-            "レート制限 (429): 短時間の送信上限（約3.3万文字/分）に達しました。少し待ってから再実行してください。"
-                .to_string()
-        }
-        (400, _) => {
-            if detail_msg.is_empty() {
-                "リクエスト不正 (400): 言語指定または入力テキストを確認してください。".to_string()
-            } else {
-                format!("リクエスト不正 (400): {detail_msg}")
-            }
-        }
-        (500..=599, _) => {
-            format!("Azure サーバーエラー ({http_status}): しばらく待ってから再試行してください。")
-        }
-        _ => {
-            if detail_msg.is_empty() {
-                format!("Azure API エラー (HTTP {http_status})")
-            } else {
-                format!("Azure API エラー (HTTP {http_status}): {detail_msg}")
-            }
-        }
+        (429, _) => i18n::azure_err_429(locale).to_string(),
+        (400, _) => i18n::format_azure_err_400(&detail_msg, locale),
+        (500..=599, _) => i18n::format_azure_err_5xx(http_status, locale),
+        _ => i18n::format_azure_err_other_http(http_status, &detail_msg, locale),
     };
 
     AzureError {
@@ -344,15 +331,23 @@ pub fn map_http_error(http_status: u16, body_text: &str, secret_to_redact: &str)
     }
 }
 
+#[allow(dead_code)]
 pub fn map_transport_error(err: &reqwest::Error, secret_to_redact: &str) -> AzureError {
+    map_transport_error_locale(err, secret_to_redact, UiLocale::Ja)
+}
+
+pub fn map_transport_error_locale(
+    err: &reqwest::Error,
+    secret_to_redact: &str,
+    locale: UiLocale,
+) -> AzureError {
     let reason = if err.is_timeout() {
-        "通信タイムアウト: Azure Translator から時間内に応答がありませんでした。".to_string()
+        i18n::azure_err_timeout(locale).to_string()
     } else if err.is_connect() {
-        "接続エラー: エンドポイントへ接続できませんでした。URLおよびネットワーク接続を確認してください。"
-            .to_string()
+        i18n::azure_err_connect(locale).to_string()
     } else {
         let sanitized = redact_secret(&err.to_string(), secret_to_redact);
-        format!("通信エラー: {sanitized}")
+        i18n::format_azure_err_network(&sanitized, locale)
     };
 
     AzureError {
@@ -364,23 +359,43 @@ pub fn map_transport_error(err: &reqwest::Error, secret_to_redact: &str) -> Azur
 
 pub struct AzureClient {
     http: Client,
+    locale: UiLocale,
 }
 
 impl AzureClient {
-    pub fn new() -> Result<Self, String> {
+    pub(crate) fn try_new_raw() -> Result<Self, String> {
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
             .build()
-            .map_err(|e| format!("HTTPクライアントの初期化に失敗しました: {e}"))?;
-        Ok(Self { http })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            http,
+            locale: UiLocale::Ja,
+        })
     }
 
-    fn post_json<B: Serialize + ?Sized>(
+    #[allow(dead_code)]
+    pub fn new() -> Result<Self, String> {
+        Self::new_with_locale(UiLocale::Ja)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn new_with_locale(locale: UiLocale) -> Result<Self, String> {
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+            .build()
+            .map_err(|e| i18n::format_http_client_init_err(&e, locale))?;
+        Ok(Self { http, locale })
+    }
+
+    fn post_json_locale<B: Serialize + ?Sized>(
         &self,
         url: &str,
         auth: &AzureAuth,
         body: &B,
+        locale: UiLocale,
     ) -> Result<(u16, String), AzureError> {
         let mut req = self
             .http
@@ -396,33 +411,46 @@ impl AzureClient {
         let resp = req
             .json(body)
             .send()
-            .map_err(|e| map_transport_error(&e, auth.api_key()))?;
+            .map_err(|e| map_transport_error_locale(&e, auth.api_key(), locale))?;
         let status = resp.status().as_u16();
         let text = resp
             .text()
-            .map_err(|e| map_transport_error(&e, auth.api_key()))?;
+            .map_err(|e| map_transport_error_locale(&e, auth.api_key(), locale))?;
         Ok((status, text))
     }
 
+    #[allow(dead_code)]
     pub fn detect(
         &self,
         auth: &AzureAuth,
         text: &str,
     ) -> (Result<DetectItem, AzureError>, QuotaOutcome) {
+        self.detect_locale(auth, text, self.locale)
+    }
+
+    pub fn detect_locale(
+        &self,
+        auth: &AzureAuth,
+        text: &str,
+        locale: UiLocale,
+    ) -> (Result<DetectItem, AzureError>, QuotaOutcome) {
         let url = build_detect_url(&auth.endpoint);
         let payload = [TextInputItem { text }];
-        match self.post_json(&url, auth, &payload) {
+        match self.post_json_locale(&url, auth, &payload, locale) {
             Ok((status, body)) => {
                 let outcome = QuotaOutcome::detect(status);
                 if status != 200 {
-                    return (Err(map_http_error(status, &body, auth.api_key())), outcome);
+                    return (
+                        Err(map_http_error_locale(status, &body, auth.api_key(), locale)),
+                        outcome,
+                    );
                 }
                 let parsed = serde_json::from_str::<Vec<DetectItem>>(&body)
                     .map_err(|e| AzureError {
                         http_status: Some(status),
                         azure_code: None,
                         user_message: redact_secret(
-                            &format!("言語検出レスポンスの解析に失敗しました: {e}"),
+                            &i18n::format_azure_detect_parse_err(&e, locale),
                             auth.api_key(),
                         ),
                     })
@@ -431,7 +459,7 @@ impl AzureClient {
                             Err(AzureError {
                                 http_status: Some(status),
                                 azure_code: None,
-                                user_message: "言語検出レスポンスが空でした。".to_string(),
+                                user_message: i18n::azure_detect_empty_err(locale).to_string(),
                             })
                         } else {
                             Ok(list.swap_remove(0))
@@ -443,13 +471,23 @@ impl AzureClient {
         }
     }
 
+    #[allow(dead_code)]
     pub fn test_connection(
         &self,
         auth: &AzureAuth,
     ) -> (Result<DetectItem, AzureError>, QuotaOutcome) {
-        self.detect(auth, "hello")
+        self.test_connection_locale(auth, self.locale)
     }
 
+    pub fn test_connection_locale(
+        &self,
+        auth: &AzureAuth,
+        locale: UiLocale,
+    ) -> (Result<DetectItem, AzureError>, QuotaOutcome) {
+        self.detect_locale(auth, "hello", locale)
+    }
+
+    #[allow(dead_code)]
     pub fn translate(
         &self,
         auth: &AzureAuth,
@@ -457,23 +495,37 @@ impl AzureClient {
         from: Option<&str>,
         to: &str,
     ) -> (Result<TranslateResponseItem, AzureError>, QuotaOutcome) {
+        self.translate_locale(auth, full_input_text, from, to, self.locale)
+    }
+
+    pub fn translate_locale(
+        &self,
+        auth: &AzureAuth,
+        full_input_text: &str,
+        from: Option<&str>,
+        to: &str,
+        locale: UiLocale,
+    ) -> (Result<TranslateResponseItem, AzureError>, QuotaOutcome) {
         let url = build_translate_url(&auth.endpoint, from, to);
         let cost = cost_translate(full_input_text);
         let payload = [TextInputItem {
             text: full_input_text,
         }];
-        match self.post_json(&url, auth, &payload) {
+        match self.post_json_locale(&url, auth, &payload, locale) {
             Ok((status, body)) => {
                 let outcome = QuotaOutcome::billable(status, cost);
                 if status != 200 {
-                    return (Err(map_http_error(status, &body, auth.api_key())), outcome);
+                    return (
+                        Err(map_http_error_locale(status, &body, auth.api_key(), locale)),
+                        outcome,
+                    );
                 }
                 let parsed = serde_json::from_str::<Vec<TranslateResponseItem>>(&body)
                     .map_err(|e| AzureError {
                         http_status: Some(status),
                         azure_code: None,
                         user_message: redact_secret(
-                            &format!("翻訳レスポンスの解析に失敗しました: {e}"),
+                            &i18n::format_azure_translate_parse_err(&e, locale),
                             auth.api_key(),
                         ),
                     })
@@ -482,7 +534,7 @@ impl AzureClient {
                             Err(AzureError {
                                 http_status: Some(status),
                                 azure_code: None,
-                                user_message: "翻訳結果が空でした。".to_string(),
+                                user_message: i18n::azure_translate_empty_err(locale).to_string(),
                             })
                         } else {
                             Ok(list.swap_remove(0))
@@ -494,6 +546,7 @@ impl AzureClient {
         }
     }
 
+    #[allow(dead_code)]
     pub fn dictionary_lookup(
         &self,
         auth: &AzureAuth,
@@ -501,23 +554,37 @@ impl AzureClient {
         from: &str,
         to: &str,
     ) -> (Result<DictionaryLookupItem, AzureError>, QuotaOutcome) {
+        self.dictionary_lookup_locale(auth, trimmed_input, from, to, self.locale)
+    }
+
+    pub fn dictionary_lookup_locale(
+        &self,
+        auth: &AzureAuth,
+        trimmed_input: &str,
+        from: &str,
+        to: &str,
+        locale: UiLocale,
+    ) -> (Result<DictionaryLookupItem, AzureError>, QuotaOutcome) {
         let url = build_dictionary_lookup_url(&auth.endpoint, from, to);
         let cost = cost_dictionary_lookup(trimmed_input);
         let payload = [TextInputItem {
             text: trimmed_input,
         }];
-        match self.post_json(&url, auth, &payload) {
+        match self.post_json_locale(&url, auth, &payload, locale) {
             Ok((status, body)) => {
                 let outcome = QuotaOutcome::billable(status, cost);
                 if status != 200 {
-                    return (Err(map_http_error(status, &body, auth.api_key())), outcome);
+                    return (
+                        Err(map_http_error_locale(status, &body, auth.api_key(), locale)),
+                        outcome,
+                    );
                 }
                 let parsed = serde_json::from_str::<Vec<DictionaryLookupItem>>(&body)
                     .map_err(|e| AzureError {
                         http_status: Some(status),
                         azure_code: None,
                         user_message: redact_secret(
-                            &format!("辞書レスポンスの解析に失敗しました: {e}"),
+                            &i18n::format_azure_dict_lookup_parse_err(&e, locale),
                             auth.api_key(),
                         ),
                     })
@@ -526,7 +593,7 @@ impl AzureClient {
                             Err(AzureError {
                                 http_status: Some(status),
                                 azure_code: None,
-                                user_message: "辞書レスポンスが空でした。".to_string(),
+                                user_message: i18n::azure_dict_lookup_empty_err(locale).to_string(),
                             })
                         } else {
                             Ok(list.swap_remove(0))
@@ -538,6 +605,7 @@ impl AzureClient {
         }
     }
 
+    #[allow(dead_code)]
     pub fn dictionary_examples(
         &self,
         auth: &AzureAuth,
@@ -546,24 +614,46 @@ impl AzureClient {
         from: &str,
         to: &str,
     ) -> (Result<DictionaryExamplesItem, AzureError>, QuotaOutcome) {
+        self.dictionary_examples_locale(
+            auth,
+            normalized_source,
+            normalized_target,
+            from,
+            to,
+            self.locale,
+        )
+    }
+
+    pub fn dictionary_examples_locale(
+        &self,
+        auth: &AzureAuth,
+        normalized_source: &str,
+        normalized_target: &str,
+        from: &str,
+        to: &str,
+        locale: UiLocale,
+    ) -> (Result<DictionaryExamplesItem, AzureError>, QuotaOutcome) {
         let url = build_dictionary_examples_url(&auth.endpoint, from, to);
         let cost = cost_dictionary_examples(normalized_source, normalized_target);
         let payload = [ExampleInputItem {
             text: normalized_source,
             translation: normalized_target,
         }];
-        match self.post_json(&url, auth, &payload) {
+        match self.post_json_locale(&url, auth, &payload, locale) {
             Ok((status, body)) => {
                 let outcome = QuotaOutcome::billable(status, cost);
                 if status != 200 {
-                    return (Err(map_http_error(status, &body, auth.api_key())), outcome);
+                    return (
+                        Err(map_http_error_locale(status, &body, auth.api_key(), locale)),
+                        outcome,
+                    );
                 }
                 let parsed = serde_json::from_str::<Vec<DictionaryExamplesItem>>(&body)
                     .map_err(|e| AzureError {
                         http_status: Some(status),
                         azure_code: None,
                         user_message: redact_secret(
-                            &format!("辞書例文レスポンスの解析に失敗しました: {e}"),
+                            &i18n::format_azure_dict_examples_parse_err(&e, locale),
                             auth.api_key(),
                         ),
                     })
@@ -773,5 +863,113 @@ mod tests {
         );
         assert!(err_400.is_http_bad_request());
         assert!(!err_401.is_http_bad_request());
+    }
+
+    #[test]
+    fn english_azure_http_errors_localize_all_codes_and_redact_api_secret() {
+        let secret = "EN_SECRET_AZURE_KEY_77777_NEVER_LEAK";
+
+        let err_401 = map_http_error_locale(
+            401,
+            &format!(
+                r#"{{"error":{{"code":401000,"message":"Unauthorized key {secret} for region."}}}}"#
+            ),
+            secret,
+            UiLocale::En,
+        );
+        assert_eq!(
+            err_401.user_message,
+            "Authentication error (401): Invalid API key or region. Check your key and region in Settings."
+        );
+        assert!(!err_401.user_message.contains(secret));
+        assert!(!err_401.to_string().contains(secret));
+        assert!(!format!("{err_401:?}").contains(secret));
+
+        let err_403_code = map_http_error_locale(
+            403,
+            &format!(
+                r#"{{"error":{{"code":403001,"message":"Free quota exceeded for key {secret}."}}}}"#
+            ),
+            secret,
+            UiLocale::En,
+        );
+        assert_eq!(err_403_code.azure_code, Some(403001));
+        assert!(err_403_code.user_message.contains("403"));
+        assert!(err_403_code.user_message.contains("403001"));
+        assert!(err_403_code.user_message.starts_with("Monthly quota or limit exceeded"));
+        assert!(!err_403_code.user_message.contains(secret));
+        assert!(!format!("{err_403_code:?}").contains(secret));
+
+        let err_403_quota = map_http_error_locale(
+            403,
+            r#"{"error":{"code":403000,"message":"Out of call volume quota."}}"#,
+            secret,
+            UiLocale::En,
+        );
+        assert_eq!(
+            err_403_quota.user_message,
+            "Monthly quota exceeded (403): You may have reached the Azure F0 free tier limit."
+        );
+
+        let err_403_denied = map_http_error_locale(
+            403,
+            r#"{"error":{"code":403000,"message":"Virtual network access denied."}}"#,
+            secret,
+            UiLocale::En,
+        );
+        assert_eq!(
+            err_403_denied.user_message,
+            "Access denied (403): Check your API key, region, or resource permissions."
+        );
+
+        let err_429 = map_http_error_locale(
+            429,
+            r#"{"error":{"code":429001,"message":"Too many requests."}}"#,
+            secret,
+            UiLocale::En,
+        );
+        assert!(err_429.user_message.contains("429"));
+        assert!(err_429.user_message.starts_with("Rate limit (429):"));
+
+        let err_400_with_secret = map_http_error_locale(
+            400,
+            &format!(
+                r#"{{"error":{{"code":400036,"message":"Target language invalid (key={secret})"}}}}"#
+            ),
+            secret,
+            UiLocale::En,
+        );
+        assert!(err_400_with_secret.is_http_bad_request());
+        assert!(err_400_with_secret.user_message.starts_with("Bad request (400):"));
+        assert!(err_400_with_secret.user_message.contains("[REDACTED]"));
+        assert!(!err_400_with_secret.user_message.contains(secret));
+        assert!(!err_400_with_secret.to_string().contains(secret));
+        assert!(!format!("{err_400_with_secret:?}").contains(secret));
+
+        let err_400_empty = map_http_error_locale(400, "", secret, UiLocale::En);
+        assert_eq!(
+            err_400_empty.user_message,
+            "Bad request (400): Check the selected languages or input text."
+        );
+
+        let err_503 = map_http_error_locale(503, "Service Unavailable", secret, UiLocale::En);
+        assert_eq!(
+            err_503.user_message,
+            "Azure server error (503): Please wait and try again."
+        );
+
+        let err_418 = map_http_error_locale(
+            418,
+            &format!(r#"{{"error":{{"code":418000,"message":"Teapot rejected {secret}"}}}}"#),
+            secret,
+            UiLocale::En,
+        );
+        assert!(err_418.user_message.contains("HTTP 418"));
+        assert!(err_418.user_message.contains("[REDACTED]"));
+        assert!(!err_418.user_message.contains(secret));
+        assert!(!format!("{err_418:?}").contains(secret));
+
+        let client_en = AzureClient::new_with_locale(UiLocale::En).unwrap();
+        assert_eq!(client_en.locale, UiLocale::En);
     }
 }

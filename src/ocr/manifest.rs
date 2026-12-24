@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::write_json_atomic;
+use crate::config::write_json_atomic_locale;
+use crate::i18n::{self, UiLocale};
 
 pub const DEFAULT_OCR_MODEL_ID: &str = "en-ocrs";
 pub const MANIFEST_CACHE_FILENAME: &str = "models_manifest_cache.json";
@@ -27,6 +28,10 @@ pub struct SemVer(pub u32, pub u32, pub u32);
 
 impl SemVer {
     pub fn parse(raw: &str) -> Result<Self, String> {
+        Self::parse_locale(raw, UiLocale::Ja)
+    }
+
+    pub fn parse_locale(raw: &str, locale: UiLocale) -> Result<Self, String> {
         let trimmed = raw.trim();
         let body = trimmed
             .strip_prefix('v')
@@ -35,13 +40,13 @@ impl SemVer {
         let mut parts = body.split('.');
         let major_s = parts
             .next()
-            .ok_or_else(|| format!("不正なバージョン形式です: {raw}"))?;
+            .ok_or_else(|| i18n::format_ocr_semver_invalid_format(raw, locale))?;
         let minor_s = parts
             .next()
-            .ok_or_else(|| format!("不正なバージョン形式です: {raw}"))?;
+            .ok_or_else(|| i18n::format_ocr_semver_invalid_format(raw, locale))?;
         let patch_s = parts
             .next()
-            .ok_or_else(|| format!("不正なバージョン形式です: {raw}"))?;
+            .ok_or_else(|| i18n::format_ocr_semver_invalid_format(raw, locale))?;
         if parts.next().is_some()
             || major_s.is_empty()
             || minor_s.is_empty()
@@ -50,17 +55,17 @@ impl SemVer {
             || !minor_s.bytes().all(|b| b.is_ascii_digit())
             || !patch_s.bytes().all(|b| b.is_ascii_digit())
         {
-            return Err(format!("不正なセマンティックバージョンです: {raw}"));
+            return Err(i18n::format_ocr_semver_invalid_version(raw, locale));
         }
         let major = major_s
             .parse::<u32>()
-            .map_err(|_| format!("メジャーバージョンが範囲外です: {raw}"))?;
+            .map_err(|_| i18n::format_ocr_semver_major_out_of_range(raw, locale))?;
         let minor = minor_s
             .parse::<u32>()
-            .map_err(|_| format!("マイナーバージョンが範囲外です: {raw}"))?;
+            .map_err(|_| i18n::format_ocr_semver_minor_out_of_range(raw, locale))?;
         let patch = patch_s
             .parse::<u32>()
-            .map_err(|_| format!("パッチバージョンが範囲外です: {raw}"))?;
+            .map_err(|_| i18n::format_ocr_semver_patch_out_of_range(raw, locale))?;
         Ok(Self(major, minor, patch))
     }
 }
@@ -119,6 +124,13 @@ pub fn is_safe_local_filename(filename: &str) -> bool {
 
 /// Normalizes an optional 64-character hex SHA-256 string (empty string -> `None`, valid -> lowercase).
 pub fn normalize_optional_sha256(raw: Option<&str>) -> Result<Option<String>, String> {
+    normalize_optional_sha256_locale(raw, UiLocale::Ja)
+}
+
+pub fn normalize_optional_sha256_locale(
+    raw: Option<&str>,
+    locale: UiLocale,
+) -> Result<Option<String>, String> {
     let Some(s) = raw else {
         return Ok(None);
     };
@@ -129,7 +141,7 @@ pub fn normalize_optional_sha256(raw: Option<&str>) -> Result<Option<String>, St
     if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(Some(trimmed.to_ascii_lowercase()))
     } else {
-        Err(format!("不正なSHA-256ハッシュ文字列です: {trimmed}"))
+        Err(i18n::format_ocr_invalid_sha256_string(trimmed, locale))
     }
 }
 
@@ -338,6 +350,25 @@ impl Default for OcrModelCatalogEntry {
 }
 
 impl OcrModelCatalogEntry {
+    pub fn localized_display_name(&self, locale: UiLocale) -> &str {
+        localized_builtin_ocr_meta(&self.id, locale)
+            .map(|m| m.display_name)
+            .unwrap_or(&self.display_name)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn localized_short_label(&self, locale: UiLocale) -> &str {
+        localized_builtin_ocr_meta(&self.id, locale)
+            .map(|m| m.short_label)
+            .unwrap_or(&self.short_label)
+    }
+
+    pub fn localized_description(&self, locale: UiLocale) -> &str {
+        localized_builtin_ocr_meta(&self.id, locale)
+            .map(|m| m.description)
+            .unwrap_or(&self.description)
+    }
+
     pub fn is_supported_and_compatible(&self) -> bool {
         self.engine_type.is_supported_in_current_build()
             && is_compatible_with_app(&self.min_app_version)
@@ -351,16 +382,20 @@ impl OcrModelCatalogEntry {
     }
 
     pub fn validate_and_normalize(&mut self) -> Result<(), String> {
+        self.validate_and_normalize_locale(UiLocale::Ja)
+    }
+
+    pub fn validate_and_normalize_locale(&mut self, locale: UiLocale) -> Result<(), String> {
         self.id = self.id.trim().to_string();
         if !is_safe_model_id(&self.id) {
-            return Err(format!("不正なモデルIDです: {}", self.id));
+            return Err(i18n::format_ocr_invalid_model_id(&self.id, locale));
         }
 
         self.version = self.version.trim().to_string();
-        SemVer::parse(&self.version)?;
+        SemVer::parse_locale(&self.version, locale)?;
 
         self.min_app_version = self.min_app_version.trim().to_string();
-        SemVer::parse(&self.min_app_version)?;
+        SemVer::parse_locale(&self.min_app_version, locale)?;
 
         self.display_name = self.display_name.trim().to_string();
         if self.display_name.is_empty() {
@@ -372,27 +407,25 @@ impl OcrModelCatalogEntry {
         }
 
         if self.files.is_empty() {
-            return Err(format!("モデル {} のファイル定義が空です。", self.id));
+            return Err(i18n::format_ocr_empty_model_files(&self.id, locale));
         }
 
         for i in 0..self.files.len() {
             let fname = self.files[i].filename.trim().to_string();
             if !is_safe_local_filename(&fname) {
-                return Err(format!(
-                    "モデル {} に不正なファイル名が含まれています: {}",
-                    self.id, fname
+                return Err(i18n::format_ocr_invalid_model_filename(
+                    &self.id, &fname, locale,
                 ));
             }
             if self.files[..i].iter().any(|prev| prev.filename == fname) {
-                return Err(format!(
-                    "モデル {} に重複するファイル名が含まれています: {}",
-                    self.id, fname
+                return Err(i18n::format_ocr_duplicate_model_filename(
+                    &self.id, &fname, locale,
                 ));
             }
             self.files[i].filename = fname;
             self.files[i].url = self.files[i].url.trim().to_string();
             self.files[i].sha256 =
-                normalize_optional_sha256(self.files[i].sha256.as_deref())?;
+                normalize_optional_sha256_locale(self.files[i].sha256.as_deref(), locale)?;
         }
 
         Ok(())
@@ -784,6 +817,90 @@ pub fn builtin_models_manifest() -> ModelsManifest {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalizedBuiltinOcrMeta {
+    pub display_name: &'static str,
+    pub short_label: &'static str,
+    pub description: &'static str,
+}
+
+/// Pure runtime metadata lookup for the 6 canonical built-in OCR model IDs without
+/// mutating `builtin_models_manifest()` or `model_config.json` on disk.
+/// Returns `None` for custom/external catalog model IDs so callers fall back to stored strings.
+pub fn localized_builtin_ocr_meta(
+    model_id: &str,
+    locale: UiLocale,
+) -> Option<LocalizedBuiltinOcrMeta> {
+    match locale {
+        UiLocale::Ja => match model_id {
+            "en-ocrs" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "英語OCR (高耐性・複雑背景)",
+                short_label: "英語(高耐性)",
+                description: "背景ノイズやゲームUIに強い英語・ラテン文字向け標準モデル",
+            }),
+            "ppocr-v6-tiny" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "高速マルチ49言語 (PP-OCRv6 Tiny)",
+                short_label: "高速マルチ",
+                description: "超軽量・高速な英語・欧文・中国語等49言語モデル（約6.3MB・日本語は非対応）",
+            }),
+            "ppocr-v6-small" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "常用マルチ50言語 (PP-OCRv6 Small・日本語対応)",
+                short_label: "マルチ50言語",
+                description: "日本語・英語・欧文・中国語など50言語を一括認識する標準マルチモデル（約31.3MB）",
+            }),
+            "ppocr-v5-korean" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "韓国語+英語 (PP-OCRv5 Korean)",
+                short_label: "韓国語+英語",
+                description: "韓国語（ハングル）と英数字を高精度に認識する専用モデル（約18.3MB）",
+            }),
+            "ppocr-v5-eslav" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "ロシア語+英語 (PP-OCRv5 East Slavic)",
+                short_label: "ロシア語+英",
+                description: "ロシア語・ウクライナ語・ベラルーシ語（キリル文字）と英数字を認識する専用モデル（約12.7MB）",
+            }),
+            "manga-ocr-2025" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "日本語・縦書き/漫画 (manga-ocr 2025)",
+                short_label: "日本語(漫画)",
+                description: "縦書き・ルビ飛ばし・漫画吹き出し・デザイン文字に強い日本語特化モデル（吹き出し・段落単位の切り取り向け・約140.4MB）",
+            }),
+            _ => None,
+        },
+        UiLocale::En => match model_id {
+            "en-ocrs" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "English OCR (High-Noise / UI)",
+                short_label: "EN Robust",
+                description: "Standard English & Latin model resilient to complex backgrounds and game UIs",
+            }),
+            "ppocr-v6-tiny" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Fast Multi-49 (PP-OCRv6 Tiny)",
+                short_label: "Fast 49",
+                description: "Ultra-light, fast 49-language model for English, European & Chinese (~6.3 MB, no Japanese)",
+            }),
+            "ppocr-v6-small" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Standard Multi-50 (PP-OCRv6 Small, JA)",
+                short_label: "Multi 50",
+                description: "Standard 50-language model supporting Japanese, English, European & Chinese (~31.3 MB)",
+            }),
+            "ppocr-v5-korean" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Korean + English (PP-OCRv5 Korean)",
+                short_label: "KO + EN",
+                description: "Dedicated high-accuracy model for Korean (Hangul) and alphanumeric text (~18.3 MB)",
+            }),
+            "ppocr-v5-eslav" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Russian + English (PP-OCRv5 East Slavic)",
+                short_label: "RU + EN",
+                description: "Dedicated model for Russian, Ukrainian & Belarusian (Cyrillic) plus alphanumeric text (~12.7 MB)",
+            }),
+            "manga-ocr-2025" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Japanese Vertical / Manga (manga-ocr 2025)",
+                short_label: "JA Manga",
+                description: "Specialized Japanese model for vertical text, furigana skipping, speech bubbles & stylized fonts (~140.4 MB)",
+            }),
+            _ => None,
+        },
+    }
+}
+
 /// Merges a cached/fetched remote `ModelsManifest` onto `base`, skipping any invalid/unsafe remote entry.
 pub fn merge_manifests(mut base: ModelsManifest, remote: ModelsManifest) -> ModelsManifest {
     for mut remote_entry in remote.models {
@@ -839,16 +956,22 @@ pub fn load_effective_manifest(models_dir: &Path) -> ModelsManifest {
     manifest
 }
 
+#[allow(dead_code)]
 pub fn fetch_and_cache_remote_manifest(
     manifest_url: &str,
     models_dir: &Path,
 ) -> Result<ModelsManifest, String> {
+    fetch_and_cache_remote_manifest_locale(manifest_url, models_dir, UiLocale::Ja)
+}
+
+pub fn fetch_and_cache_remote_manifest_locale(
+    manifest_url: &str,
+    models_dir: &Path,
+    locale: UiLocale,
+) -> Result<ModelsManifest, String> {
     let trimmed_url = manifest_url.trim();
     if !is_allowed_http_source_url(trimmed_url) {
-        return Err(
-            "カタログURLは https:// (またはローカル検証用 http://127.0.0.1) で始まる必要があります。"
-                .to_string(),
-        );
+        return Err(i18n::ocr_err_catalog_url_scheme(locale).to_string());
     }
 
     let mut builder = reqwest::blocking::Client::builder()
@@ -859,47 +982,52 @@ pub fn fetch_and_cache_remote_manifest(
     }
     let client = builder
         .build()
-        .map_err(|e| format!("HTTPクライアントの初期化に失敗しました: {e}"))?;
+        .map_err(|e| i18n::format_http_client_init_err(&e, locale))?;
 
     let resp = client
         .get(trimmed_url)
         .send()
-        .map_err(|e| format!("OCRカタログの取得通信に失敗しました: {e}"))?;
+        .map_err(|e| i18n::format_ocr_catalog_fetch_err(&e, locale))?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(format!("OCRカタログの取得に失敗しました (HTTP {status})"));
+        return Err(i18n::format_ocr_catalog_http_status_err(&status, locale));
     }
 
     let mut limited = resp.take(MAX_MANIFEST_RESPONSE_BYTES + 1);
     let mut bytes = Vec::new();
     limited
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("OCRカタログの受信中にエラーが発生しました: {e}"))?;
+        .map_err(|e| i18n::format_ocr_catalog_read_err(&e, locale))?;
     if bytes.len() as u64 > MAX_MANIFEST_RESPONSE_BYTES {
-        return Err("OCRカタログJSONのサイズが上限 (1 MB) を超えています。".to_string());
+        return Err(i18n::ocr_err_catalog_size_exceeded(locale).to_string());
     }
 
     let mut parsed: ModelsManifest = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("OCRカタログJSONの解析に失敗しました: {e}"))?;
+        .map_err(|e| i18n::format_ocr_catalog_parse_err(&e, locale))?;
     if parsed.models.is_empty() {
-        return Err("OCRカタログ内にモデル定義が含まれていません。".to_string());
+        return Err(i18n::ocr_err_catalog_no_models(locale).to_string());
     }
 
     for entry in &mut parsed.models {
-        entry.validate_and_normalize()?;
+        entry.validate_and_normalize_locale(locale)?;
         for file_spec in &entry.files {
             if !is_allowed_http_source_url(&file_spec.url) {
-                return Err(format!(
-                    "モデル {} のファイル {} に許可されていないURLスキームが指定されています。",
-                    entry.id, file_spec.filename
+                return Err(i18n::format_ocr_catalog_disallowed_file_url(
+                    &entry.id,
+                    &file_spec.filename,
+                    locale,
                 ));
             }
         }
     }
 
     let pretty = serde_json::to_string_pretty(&parsed)
-        .map_err(|e| format!("OCRカタログキャッシュのシリアライズに失敗しました: {e}"))?;
-    write_json_atomic(&models_dir.join(MANIFEST_CACHE_FILENAME), pretty.as_bytes())?;
+        .map_err(|e| i18n::format_ocr_catalog_cache_serialize_err(&e, locale))?;
+    write_json_atomic_locale(
+        &models_dir.join(MANIFEST_CACHE_FILENAME),
+        pretty.as_bytes(),
+        locale,
+    )?;
 
     Ok(load_effective_manifest(models_dir))
 }
@@ -1261,6 +1389,76 @@ mod tests {
                 .expect("manga-ocr-2025 file must specify SHA-256");
             assert_eq!(sha.len(), 64);
             assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+    }
+
+    #[test]
+    fn localized_builtin_ocr_metadata_provides_concise_english_labels_and_preserves_custom_fallbacks()
+    {
+        use crate::ocr::storage::InstalledModelConfig;
+
+        let manifest = builtin_models_manifest();
+        assert_eq!(manifest.models.len(), 6);
+
+        for entry in &manifest.models {
+            // Built-in Japanese struct fields on disk remain untouched.
+            assert_eq!(entry.localized_display_name(UiLocale::Ja), entry.display_name);
+            assert_eq!(entry.localized_short_label(UiLocale::Ja), entry.short_label);
+            assert_eq!(entry.localized_description(UiLocale::Ja), entry.description);
+
+            let en_meta = localized_builtin_ocr_meta(&entry.id, UiLocale::En)
+                .unwrap_or_else(|| panic!("Missing English OCR meta for {}", entry.id));
+            assert!(
+                en_meta.short_label.is_ascii(),
+                "English short_label `{}` for {} must be ASCII",
+                en_meta.short_label,
+                entry.id
+            );
+            assert!(
+                en_meta.short_label.chars().count() <= 9,
+                "English short_label `{}` for {} exceeds 9 ASCII chars",
+                en_meta.short_label,
+                entry.id
+            );
+            assert_ne!(en_meta.display_name, entry.display_name);
+            assert_ne!(en_meta.description, entry.description);
+
+            // InstalledModelConfig loaded from Japanese `model_config.json` resolves English dynamically.
+            let installed = InstalledModelConfig::from_catalog_entry(entry, Vec::new());
+            assert_eq!(
+                installed.localized_short_label(UiLocale::En),
+                en_meta.short_label
+            );
+            assert_eq!(
+                installed.localized_display_name(UiLocale::En),
+                en_meta.display_name
+            );
+            assert_eq!(
+                installed.localized_description(UiLocale::En),
+                en_meta.description
+            );
+        }
+
+        // Custom external model IDs return None and fall back to stored struct strings.
+        assert!(localized_builtin_ocr_meta("custom-external-ocr", UiLocale::En).is_none());
+        assert!(localized_builtin_ocr_meta("custom-external-ocr", UiLocale::Ja).is_none());
+        let custom_installed = InstalledModelConfig {
+            id: "custom-external-ocr".to_string(),
+            display_name: "Custom External OCR Model".to_string(),
+            short_label: "CustomOCR".to_string(),
+            description: "User-supplied external catalog profile".to_string(),
+            ..InstalledModelConfig::default()
+        };
+        for locale in [UiLocale::Ja, UiLocale::En] {
+            assert_eq!(
+                custom_installed.localized_display_name(locale),
+                "Custom External OCR Model"
+            );
+            assert_eq!(custom_installed.localized_short_label(locale), "CustomOCR");
+            assert_eq!(
+                custom_installed.localized_description(locale),
+                "User-supplied external catalog profile"
+            );
         }
     }
 }

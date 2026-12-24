@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::write_json_atomic;
+use crate::i18n::{self, UiLocale};
 use crate::ocr::manifest::{
     DEFAULT_OCR_MODEL_ID, DecodeConfig, EN_OCRS_DETECTION_FILENAME, EN_OCRS_RECOGNITION_FILENAME,
     MIN_DETECTION_MODEL_BYTES, MIN_RECOGNITION_MODEL_BYTES, ModelFileRole, ModelFileSpec,
     ModelsManifest, OcrEngineType, OcrModelCatalogEntry, PreprocessConfig, SemVer, TensorIoConfig,
     builtin_en_ocrs_entry, is_compatible_with_app, is_safe_local_filename, is_safe_model_id,
-    normalize_optional_sha256,
+    localized_builtin_ocr_meta, normalize_optional_sha256,
 };
 use crate::ocr::sha256::hash_file_hex;
 
@@ -59,6 +60,25 @@ impl Default for InstalledModelConfig {
 }
 
 impl InstalledModelConfig {
+    pub fn localized_display_name(&self, locale: UiLocale) -> &str {
+        localized_builtin_ocr_meta(&self.id, locale)
+            .map(|m| m.display_name)
+            .unwrap_or(&self.display_name)
+    }
+
+    pub fn localized_short_label(&self, locale: UiLocale) -> &str {
+        localized_builtin_ocr_meta(&self.id, locale)
+            .map(|m| m.short_label)
+            .unwrap_or(&self.short_label)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn localized_description(&self, locale: UiLocale) -> &str {
+        localized_builtin_ocr_meta(&self.id, locale)
+            .map(|m| m.description)
+            .unwrap_or(&self.description)
+    }
+
     pub fn from_catalog_entry(
         entry: &OcrModelCatalogEntry,
         installed_files: Vec<InstalledFileRecord>,
@@ -132,23 +152,34 @@ pub struct InstalledOcrModel {
 
 /// Resolves the portable `<exe_dir>\models\` directory (or `<app_dir_override>\models\` in isolated tests).
 pub fn resolve_models_dir(app_dir_override: Option<&Path>) -> Result<PathBuf, String> {
+    resolve_models_dir_locale(app_dir_override, UiLocale::Ja)
+}
+
+pub fn resolve_models_dir_locale(
+    app_dir_override: Option<&Path>,
+    locale: UiLocale,
+) -> Result<PathBuf, String> {
     if let Some(base) = app_dir_override {
         Ok(base.join("models"))
     } else {
-        Ok(crate::config::resolve_portable_app_dir()?.join("models"))
+        Ok(crate::config::resolve_portable_app_dir_locale(locale)?.join("models"))
     }
 }
 
 fn move_file_with_fallback(src: &Path, dst: &Path) -> Result<(), String> {
+    move_file_with_fallback_locale(src, dst, UiLocale::Ja)
+}
+
+fn move_file_with_fallback_locale(
+    src: &Path,
+    dst: &Path,
+    locale: UiLocale,
+) -> Result<(), String> {
     if fs::rename(src, dst).is_ok() {
         return Ok(());
     }
     fs::copy(src, dst).map_err(|e| {
-        format!(
-            "モデルファイル {} から {} への移行コピーに失敗しました: {e}",
-            src.display(),
-            dst.display()
-        )
+        i18n::format_ocr_migrate_copy_err(&src.display(), &dst.display(), &e, locale)
     })?;
     let _ = fs::remove_file(src);
     Ok(())
@@ -350,27 +381,37 @@ pub fn inspect_ready_installed_model_in_dir(
 }
 
 /// Loads and validates `<model_dir>\model_config.json` directly for `"onnx-ocr-worker"` inference.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn load_ready_model_config_from_model_dir(
     model_dir: &Path,
     expected_id: &str,
 ) -> Result<InstalledModelConfig, String> {
+    load_ready_model_config_from_model_dir_locale(model_dir, expected_id, UiLocale::Ja)
+}
+
+pub fn load_ready_model_config_from_model_dir_locale(
+    model_dir: &Path,
+    expected_id: &str,
+    locale: UiLocale,
+) -> Result<InstalledModelConfig, String> {
     let (cfg, _) = parse_and_check_installed_files(model_dir, expected_id, None).ok_or_else(|| {
-        format!(
-            "OCRモデル {} ({}) の構成ファイルまたはモデル本体が見つからないか破損しています。",
+        i18n::format_ocr_installed_config_missing_or_corrupt(
             expected_id,
-            model_dir.display()
+            &model_dir.display(),
+            locale,
         )
     })?;
     if !cfg.engine_type.is_supported_in_current_build() {
-        return Err(format!(
-            "OCRモデル {} のエンジン形式はこのバージョンでは非対応です。",
-            expected_id
+        return Err(i18n::format_ocr_installed_engine_unsupported(
+            expected_id,
+            locale,
         ));
     }
     if !is_compatible_with_app(&cfg.min_app_version) {
-        return Err(format!(
-            "OCRモデル {} はアプリのバージョン v{} 以上が必要です。",
-            expected_id, cfg.min_app_version
+        return Err(i18n::format_ocr_installed_requires_newer_app(
+            expected_id,
+            &cfg.min_app_version,
+            locale,
         ));
     }
     Ok(cfg)
@@ -432,18 +473,27 @@ pub fn is_ocr_model_ready(app_dir_override: Option<&Path>, model_id: &str) -> bo
 }
 
 /// Safely removes `<models_dir>\<model_id>\` after strict traversal and symlink checks.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn delete_installed_model_dir(models_dir: &Path, model_id: &str) -> Result<(), String> {
+    delete_installed_model_dir_locale(models_dir, model_id, UiLocale::Ja)
+}
+
+pub fn delete_installed_model_dir_locale(
+    models_dir: &Path,
+    model_id: &str,
+    locale: UiLocale,
+) -> Result<(), String> {
     if !is_safe_model_id(model_id) {
-        return Err(format!("不正なモデルIDのため削除を拒否しました: {model_id}"));
+        return Err(i18n::format_ocr_delete_invalid_id(model_id, locale));
     }
 
     let target = models_dir.join(model_id);
     if target.parent() != Some(models_dir)
         || target.file_name().and_then(|n| n.to_str()) != Some(model_id)
     {
-        return Err(format!(
-            "モデル削除先パスの検証に失敗しました: {}",
-            target.display()
+        return Err(i18n::format_ocr_delete_path_verify_err(
+            &target.display(),
+            locale,
         ));
     }
 
@@ -451,17 +501,14 @@ pub fn delete_installed_model_dir(models_dir: &Path, model_id: &str) -> Result<(
         return Ok(());
     };
     if sym_meta.file_type().is_symlink() {
-        return Err(format!(
-            "シンボリックリンク {} の削除は許可されていません。",
-            target.display()
+        return Err(i18n::format_ocr_delete_symlink_refused(
+            &target.display(),
+            locale,
         ));
     }
     if sym_meta.is_dir() {
         fs::remove_dir_all(&target).map_err(|e| {
-            format!(
-                "モデルフォルダ {} の削除に失敗しました: {e}",
-                target.display()
-            )
+            i18n::format_ocr_delete_dir_err(&target.display(), &e, locale)
         })?;
     }
     Ok(())

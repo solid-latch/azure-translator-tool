@@ -2,6 +2,7 @@ use encoding_rs as _;
 use serde::{Deserialize, Serialize};
 
 use crate::azure::DetectItem;
+use crate::i18n::{self, UiLocale};
 use crate::languages::{
     AUTO_LANG_CODE, canonical_lang_code, is_cjk_ideograph_char, is_japanese_kana_char,
     is_latin_alphabetic,
@@ -22,25 +23,45 @@ pub enum QueryMode {
 impl QueryMode {
     pub const ALL: [Self; 3] = [Self::Auto, Self::SentenceOnly, Self::DictionaryOnly];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Auto => "自動 (単語=辞書 / 文=対訳)",
-            Self::SentenceOnly => "対訳翻訳のみ",
-            Self::DictionaryOnly => "辞書引きのみ",
+    pub const fn label_locale(self, locale: UiLocale) -> &'static str {
+        match locale {
+            UiLocale::Ja => match self {
+                Self::Auto => "自動 (単語=辞書 / 文=対訳)",
+                Self::SentenceOnly => "対訳翻訳のみ",
+                Self::DictionaryOnly => "辞書引きのみ",
+            },
+            UiLocale::En => match self {
+                Self::Auto => "Auto (Dictionary / Translate)",
+                Self::SentenceOnly => "Sentence Translation Only",
+                Self::DictionaryOnly => "Dictionary Lookup Only",
+            },
         }
     }
 
-    pub fn tooltip(self) -> &'static str {
-        match self {
-            Self::Auto => {
-                "自動モード: 単語・短い熟語は二言語辞書を引き（該当なしなら対訳へ自動フォールバック）、文章は対訳翻訳を実行します。"
-            }
-            Self::SentenceOnly => {
-                "対訳翻訳専用モード: 単語でも辞書引きせず、常に文単位の対訳翻訳を実行します。"
-            }
-            Self::DictionaryOnly => {
-                "辞書引き専用モード: 英語（en）を含む言語ペアの二言語辞書のみを検索します（自動フォールバックなし）。"
-            }
+    pub const fn tooltip_locale(self, locale: UiLocale) -> &'static str {
+        match locale {
+            UiLocale::Ja => match self {
+                Self::Auto => {
+                    "自動モード: 単語・短い熟語は二言語辞書を引き（該当なしなら対訳へ自動フォールバック）、文章は対訳翻訳を実行します。"
+                }
+                Self::SentenceOnly => {
+                    "対訳翻訳専用モード: 単語でも辞書引きせず、常に文単位の対訳翻訳を実行します。"
+                }
+                Self::DictionaryOnly => {
+                    "辞書引き専用モード: 英語（en）を含む言語ペアの二言語辞書のみを検索します（自動フォールバックなし）。"
+                }
+            },
+            UiLocale::En => match self {
+                Self::Auto => {
+                    "Auto mode: looks up single words & short phrases in the bilingual dictionary (with automatic fallback to translation), and translates full sentences."
+                }
+                Self::SentenceOnly => {
+                    "Translation-only mode: always runs sentence-level translation without dictionary lookup."
+                }
+                Self::DictionaryOnly => {
+                    "Dictionary-only mode: searches the bilingual dictionary for language pairs including English (en) without automatic fallback."
+                }
+            },
         }
     }
 }
@@ -270,6 +291,7 @@ fn build_plan_for_languages(
     dict_pair: Option<(&str, &str)>,
     translate_from: Option<&str>,
     translate_to: &str,
+    locale: UiLocale,
 ) -> Result<ExecutionPlan, String> {
     let full_chars = input.chars().count();
     let trimmed_chars = trimmed.chars().count();
@@ -277,8 +299,8 @@ fn build_plan_for_languages(
     match mode {
         QueryMode::SentenceOnly => {
             if full_chars > MAX_TRANSLATE_CHARS {
-                return Err(format!(
-                    "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
+                return Err(i18n::format_routing_err_translate_too_long(
+                    full_chars, locale,
                 ));
             }
             Ok(ExecutionPlan::Translate {
@@ -288,14 +310,12 @@ fn build_plan_for_languages(
         }
         QueryMode::DictionaryOnly => {
             let Some((d_from, d_to)) = dict_pair else {
-                return Err(
-                    "辞書引きは英語（en）を含む言語ペアのみ対応しています。自動または対訳翻訳モードをご利用ください。"
-                        .to_string(),
-                );
+                return Err(i18n::routing_err_dict_requires_english(locale).to_string());
             };
             if trimmed_chars > MAX_DICTIONARY_CHARS {
-                return Err(format!(
-                    "辞書引きの上限は100文字です（現在 {trimmed_chars} 文字）。対訳翻訳モードをご利用ください。"
+                return Err(i18n::format_routing_err_dict_too_long(
+                    trimmed_chars,
+                    locale,
                 ));
             }
             Ok(ExecutionPlan::DictionaryOnly {
@@ -316,8 +336,8 @@ fn build_plan_for_languages(
                 });
             }
             if full_chars > MAX_TRANSLATE_CHARS {
-                return Err(format!(
-                    "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
+                return Err(i18n::format_routing_err_translate_too_long(
+                    full_chars, locale,
                 ));
             }
             Ok(ExecutionPlan::Translate {
@@ -335,7 +355,16 @@ fn into_initial_route(res: Result<ExecutionPlan, String>) -> InitialRoute {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn plan_request(raw_input: &str, params: &RoutingParams) -> InitialRoute {
+    plan_request_locale(raw_input, params, UiLocale::Ja)
+}
+
+pub fn plan_request_locale(
+    raw_input: &str,
+    params: &RoutingParams,
+    locale: UiLocale,
+) -> InitialRoute {
     let normalized = normalize_input_lines(raw_input);
     let trimmed = normalized.trim();
     if trimmed.is_empty() {
@@ -343,32 +372,31 @@ pub fn plan_request(raw_input: &str, params: &RoutingParams) -> InitialRoute {
     }
 
     let Some(tgt) = canonical_lang_code(&params.target_lang) else {
-        return InitialRoute::ValidationError(format!(
-            "翻訳先言語コード「{}」は未対応です。",
-            params.target_lang.trim()
+        return InitialRoute::ValidationError(i18n::format_routing_err_unsupported_target(
+            params.target_lang.trim(),
+            locale,
         ));
     };
 
     // Branch A — Explicit Source (`source_lang != "auto"`)
     if !params.source_lang.trim().eq_ignore_ascii_case(AUTO_LANG_CODE) {
         let Some(src) = canonical_lang_code(&params.source_lang) else {
-            return InitialRoute::ValidationError(format!(
-                "翻訳元言語コード「{}」は未対応です。",
-                params.source_lang.trim()
+            return InitialRoute::ValidationError(i18n::format_routing_err_unsupported_source(
+                params.source_lang.trim(),
+                locale,
             ));
         };
 
         if src == tgt {
             return match params.mode {
                 QueryMode::DictionaryOnly => InitialRoute::ValidationError(
-                    "翻訳元と翻訳先に同じ言語が指定されているため辞書引きできません。中央の入れ替えボタン（⇄）で翻訳方向を切り替えてください。"
-                        .to_string(),
+                    i18n::routing_err_same_lang_explicit(locale).to_string(),
                 ),
                 QueryMode::Auto | QueryMode::SentenceOnly => {
                     let full_chars = normalized.chars().count();
                     if full_chars > MAX_TRANSLATE_CHARS {
-                        InitialRoute::ValidationError(format!(
-                            "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
+                        InitialRoute::ValidationError(i18n::format_routing_err_translate_too_long(
+                            full_chars, locale,
                         ))
                     } else {
                         InitialRoute::Ready(ExecutionPlan::Translate {
@@ -392,6 +420,7 @@ pub fn plan_request(raw_input: &str, params: &RoutingParams) -> InitialRoute {
             dict_pair,
             Some(src),
             tgt,
+            locale,
         ));
     }
 
@@ -401,14 +430,13 @@ pub fn plan_request(raw_input: &str, params: &RoutingParams) -> InitialRoute {
         if tgt == "ja" {
             return match params.mode {
                 QueryMode::DictionaryOnly => InitialRoute::ValidationError(
-                    "翻訳元と翻訳先が同じ言語（日本語）のため辞書引きできません。中央の入れ替えボタン（⇄）で翻訳方向を切り替えてください。"
-                        .to_string(),
+                    i18n::routing_err_same_lang_kana_ja(locale).to_string(),
                 ),
                 QueryMode::Auto | QueryMode::SentenceOnly => {
                     let full_chars = normalized.chars().count();
                     if full_chars > MAX_TRANSLATE_CHARS {
-                        InitialRoute::ValidationError(format!(
-                            "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
+                        InitialRoute::ValidationError(i18n::format_routing_err_translate_too_long(
+                            full_chars, locale,
                         ))
                     } else {
                         InitialRoute::Ready(ExecutionPlan::Translate {
@@ -432,6 +460,7 @@ pub fn plan_request(raw_input: &str, params: &RoutingParams) -> InitialRoute {
             dict_pair,
             Some("ja"),
             tgt,
+            locale,
         ));
     }
 
@@ -441,8 +470,9 @@ pub fn plan_request(raw_input: &str, params: &RoutingParams) -> InitialRoute {
     // Sub-branch B2 — `QueryMode::DictionaryOnly` (no Kana)
     if params.mode == QueryMode::DictionaryOnly {
         if trimmed_chars > MAX_DICTIONARY_CHARS {
-            return InitialRoute::ValidationError(format!(
-                "辞書引きの上限は100文字です（現在 {trimmed_chars} 文字）。対訳翻訳モードをご利用ください。"
+            return InitialRoute::ValidationError(i18n::format_routing_err_dict_too_long(
+                trimmed_chars,
+                locale,
             ));
         }
         return InitialRoute::NeedsDetect {
@@ -452,8 +482,8 @@ pub fn plan_request(raw_input: &str, params: &RoutingParams) -> InitialRoute {
 
     // Sub-branch B3 — `QueryMode::Auto` or `QueryMode::SentenceOnly` (no Kana)
     if full_chars > MAX_TRANSLATE_CHARS {
-        return InitialRoute::ValidationError(format!(
-            "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
+        return InitialRoute::ValidationError(i18n::format_routing_err_translate_too_long(
+            full_chars, locale,
         ));
     }
 
@@ -473,34 +503,40 @@ pub fn plan_request(raw_input: &str, params: &RoutingParams) -> InitialRoute {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn resolve_after_detect(
     raw_input: &str,
     params: &RoutingParams,
     detect: &DetectItem,
 ) -> Result<ExecutionPlan, String> {
+    resolve_after_detect_locale(raw_input, params, detect, UiLocale::Ja)
+}
+
+pub fn resolve_after_detect_locale(
+    raw_input: &str,
+    params: &RoutingParams,
+    detect: &DetectItem,
+    locale: UiLocale,
+) -> Result<ExecutionPlan, String> {
     let normalized = normalize_input_lines(raw_input);
     let trimmed = normalized.trim();
 
     let tgt = canonical_lang_code(&params.target_lang).ok_or_else(|| {
-        format!(
-            "翻訳先言語コード「{}」は未対応です。",
-            params.target_lang.trim()
-        )
+        i18n::format_routing_err_unsupported_target(params.target_lang.trim(), locale)
     })?;
     let det_code_opt = canonical_lang_code(&detect.language);
 
     if let Some(det_src) = det_code_opt {
         if det_src == tgt {
             return match params.mode {
-                QueryMode::DictionaryOnly => Err(
-                    "翻訳元と翻訳先が同じ言語と判定されたため辞書引きできません。中央の入れ替えボタン（⇄）またはプルダウンで言語を切り替えてください。"
-                        .to_string(),
-                ),
+                QueryMode::DictionaryOnly => {
+                    Err(i18n::routing_err_same_lang_detected(locale).to_string())
+                }
                 QueryMode::Auto | QueryMode::SentenceOnly => {
                     let full_chars = normalized.chars().count();
                     if full_chars > MAX_TRANSLATE_CHARS {
-                        Err(format!(
-                            "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
+                        Err(i18n::format_routing_err_translate_too_long(
+                            full_chars, locale,
                         ))
                     } else {
                         Ok(ExecutionPlan::Translate {
@@ -519,18 +555,25 @@ pub fn resolve_after_detect(
         };
         // Keep `translate_from = None` so Azure `/translate` inspects the full text
         // (not just the 2,000-char detect sample) while still using `det_src` for dictionary lookup.
-        build_plan_for_languages(&normalized, trimmed, params.mode, dict_pair, None, tgt)
+        build_plan_for_languages(
+            &normalized,
+            trimmed,
+            params.mode,
+            dict_pair,
+            None,
+            tgt,
+            locale,
+        )
     } else {
         match params.mode {
-            QueryMode::DictionaryOnly => Err(
-                "辞書引きは英語（en）を含む言語ペアのみ対応しています。自動または対訳翻訳モードをご利用ください。"
-                    .to_string(),
-            ),
+            QueryMode::DictionaryOnly => {
+                Err(i18n::routing_err_dict_requires_english(locale).to_string())
+            }
             QueryMode::Auto | QueryMode::SentenceOnly => {
                 let full_chars = normalized.chars().count();
                 if full_chars > MAX_TRANSLATE_CHARS {
-                    Err(format!(
-                        "入力文字数が上限（50,000文字）を超えています（現在 {full_chars} 文字）。"
+                    Err(i18n::format_routing_err_translate_too_long(
+                        full_chars, locale,
                     ))
                 } else {
                     Ok(ExecutionPlan::Translate {
@@ -863,5 +906,117 @@ mod tests {
                 to: "ja".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn english_routing_validation_errors_cover_all_eight_templates() {
+        // 1. > 50,000 chars in SentenceOnly & Auto
+        let over_50k = "a".repeat(MAX_TRANSLATE_CHARS + 5);
+        match plan_request_locale(
+            &over_50k,
+            &base_ja_params(QueryMode::SentenceOnly),
+            UiLocale::En,
+        ) {
+            InitialRoute::ValidationError(msg) => {
+                assert!(msg.contains("50,000"));
+                assert!(msg.contains("50005"));
+                assert!(msg.starts_with("Input exceeds the 50,000-character limit"));
+            }
+            other => panic!("Expected >50k ValidationError in En, got {other:?}"),
+        }
+
+        // 2. > 100 chars in DictionaryOnly
+        let over_100 = "a".repeat(MAX_DICTIONARY_CHARS + 3);
+        let en_to_ja_dict = RoutingParams {
+            source_lang: "en".to_string(),
+            target_lang: "ja".to_string(),
+            mode: QueryMode::DictionaryOnly,
+        };
+        match plan_request_locale(&over_100, &en_to_ja_dict, UiLocale::En) {
+            InitialRoute::ValidationError(msg) => {
+                assert!(msg.contains("100"));
+                assert!(msg.contains("103"));
+                assert!(msg.starts_with("Dictionary lookup is limited to 100 characters"));
+            }
+            other => panic!("Expected >100 dict ValidationError in En, got {other:?}"),
+        }
+
+        // 3. Non-English pair in DictionaryOnly
+        let fr_to_ja_dict = RoutingParams {
+            source_lang: "fr".to_string(),
+            target_lang: "ja".to_string(),
+            mode: QueryMode::DictionaryOnly,
+        };
+        match plan_request_locale("bonjour", &fr_to_ja_dict, UiLocale::En) {
+            InitialRoute::ValidationError(msg) => {
+                assert!(msg.contains("English (en)"));
+            }
+            other => panic!("Expected English-pair ValidationError in En, got {other:?}"),
+        }
+
+        // 4. Unsupported target language code
+        let bad_tgt = RoutingParams {
+            source_lang: "en".to_string(),
+            target_lang: "xx-invalid".to_string(),
+            mode: QueryMode::Auto,
+        };
+        match plan_request_locale("hello", &bad_tgt, UiLocale::En) {
+            InitialRoute::ValidationError(msg) => {
+                assert_eq!(msg, "Unsupported target language code \"xx-invalid\".");
+            }
+            other => panic!("Expected unsupported target ValidationError in En, got {other:?}"),
+        }
+
+        // 5. Unsupported source language code
+        let bad_src = RoutingParams {
+            source_lang: "zz-unknown".to_string(),
+            target_lang: "ja".to_string(),
+            mode: QueryMode::Auto,
+        };
+        match plan_request_locale("hello", &bad_src, UiLocale::En) {
+            InitialRoute::ValidationError(msg) => {
+                assert_eq!(msg, "Unsupported source language code \"zz-unknown\".");
+            }
+            other => panic!("Expected unsupported source ValidationError in En, got {other:?}"),
+        }
+
+        // 6. Explicit same-language in DictionaryOnly
+        let en_to_en_dict = RoutingParams {
+            source_lang: "en".to_string(),
+            target_lang: "en".to_string(),
+            mode: QueryMode::DictionaryOnly,
+        };
+        match plan_request_locale("override", &en_to_en_dict, UiLocale::En) {
+            InitialRoute::ValidationError(msg) => {
+                assert!(msg.contains("identical"));
+                assert!(msg.contains("(⇄)"));
+            }
+            other => panic!("Expected explicit same-lang ValidationError in En, got {other:?}"),
+        }
+
+        // 7. Auto -> ja Kana fast-path same-language in DictionaryOnly
+        match plan_request_locale(
+            "おつかれ",
+            &base_ja_params(QueryMode::DictionaryOnly),
+            UiLocale::En,
+        ) {
+            InitialRoute::ValidationError(msg) => {
+                assert!(msg.contains("Japanese"));
+                assert!(msg.contains("(⇄)"));
+            }
+            other => panic!("Expected Kana same-lang ValidationError in En, got {other:?}"),
+        }
+
+        // 8. Post-detect same-language in DictionaryOnly
+        let auto_to_en_dict = RoutingParams {
+            source_lang: "auto".to_string(),
+            target_lang: "en".to_string(),
+            mode: QueryMode::DictionaryOnly,
+        };
+        let det_err =
+            resolve_after_detect_locale("override", &auto_to_en_dict, &make_detect("en"), UiLocale::En)
+                .unwrap_err();
+        assert!(det_err.contains("detected source language matches the target language"));
+        assert!(det_err.contains("(⇄)"));
     }
 }

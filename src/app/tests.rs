@@ -1028,7 +1028,7 @@ fn ocr_result_replaces_input_text_and_respects_ocr_auto_translate_flag() {
     let out1 = ctx.run(egui::RawInput::default(), |ctx| {
         app.apply_ocr_inference_result(
             ctx,
-            "トレイメニュー",
+            OcrSourceKind::TrayMenu,
             Ok("Recognized English paragraph from screen.".to_string()),
         );
     });
@@ -1046,7 +1046,7 @@ fn ocr_result_replaces_input_text_and_respects_ocr_auto_translate_flag() {
 
     // 2. Empty/whitespace OCR result leaves existing `input_text` untouched and consumes 0 F0 quota.
     let _ = ctx.run(egui::RawInput::default(), |ctx| {
-        app.apply_ocr_inference_result(ctx, "トレイメニュー", Ok("   \n\t  ".to_string()));
+        app.apply_ocr_inference_result(ctx, OcrSourceKind::TrayMenu, Ok("   \n\t  ".to_string()));
     });
     assert_eq!(app.input_text, "Recognized English paragraph from screen.");
     assert!(worker_cmd_rx.try_recv().is_err());
@@ -1061,7 +1061,7 @@ fn ocr_result_replaces_input_text_and_respects_ocr_auto_translate_flag() {
     let _ = ctx.run(egui::RawInput::default(), |ctx| {
         app.apply_ocr_inference_result(
             ctx,
-            "ホットキー",
+            OcrSourceKind::GlobalHotkey,
             Ok("Auto translate this sentence.".to_string()),
         );
     });
@@ -1136,7 +1136,7 @@ fn startup_without_api_key_does_not_force_settings_modal_and_ocr_only_clears_gea
     let out = ctx.run(egui::RawInput::default(), |ctx| {
         app_default.apply_ocr_inference_result(
             ctx,
-            "ホットキー",
+            OcrSourceKind::GlobalHotkey,
             Ok("No-key extracted sentence.".to_string()),
         );
     });
@@ -1248,7 +1248,7 @@ fn ocr_auto_copy_and_ocr_only_mode_populate_clipboard_and_history_without_azure_
     let out1 = ctx.run(egui::RawInput::default(), |ctx| {
         app.apply_ocr_inference_result(
             ctx,
-            "トレイメニュー",
+            OcrSourceKind::TrayMenu,
             Ok("First OCR paragraph.".to_string()),
         );
     });
@@ -1266,14 +1266,17 @@ fn ocr_auto_copy_and_ocr_only_mode_populate_clipboard_and_history_without_azure_
     assert!(app.scroll_history_to_bottom);
     assert!(matches!(
         &app.result_view,
-        ResultView::OcrOnly { extracted_text, source_label }
-            if extracted_text == "First OCR paragraph." && source_label == "トレイメニュー"
+        ResultView::OcrOnly { extracted_text, source }
+            if extracted_text == "First OCR paragraph."
+                && *source == OcrSourceKind::TrayMenu
+                && source.label(UiLocale::Ja) == "トレイメニュー"
+                && source.label(UiLocale::En) == "Tray Menu"
     ));
 
     let out2 = ctx.run(egui::RawInput::default(), |ctx| {
         app.apply_ocr_inference_result(
             ctx,
-            "ホットキー",
+            OcrSourceKind::GlobalHotkey,
             Ok("Second OCR paragraph.".to_string()),
         );
     });
@@ -1348,7 +1351,7 @@ fn history_retain_mode_renders_multiple_entries_with_hide_source_and_zero_id_col
     });
     let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Raw OCR line stays visible.".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     let id4 = app.history_log.push(HistoryEntryKind::DictionarySummary {
         source_lang_badge: "EN".to_string(),
@@ -1428,13 +1431,13 @@ fn history_retain_mode_renders_multiple_entries_with_hide_source_and_zero_id_col
                                 }
                                 HistoryEntryKind::OcrOnly {
                                     extracted_text,
-                                    source_label,
+                                    source,
                                 } => {
                                     let _ = render_ocr_only_card(
                                         ui,
                                         ctx,
                                         extracted_text,
-                                        source_label,
+                                        *source,
                                         Some(entry.id),
                                         true,
                                         false,
@@ -1606,7 +1609,7 @@ fn list_edit_mode_toggle_visibility_and_auto_reset_lifecycle() {
     app.set_history_retain_mode(true);
     let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Sample row 1".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     let _ = run_app_pass(&mut app, Vec::new());
     let m_retain = run_app_pass(&mut app, Vec::new());
@@ -1800,15 +1803,15 @@ fn list_edit_mode_delete_and_in_place_redo_via_ocr_only_and_re_ocr() {
 
     let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Row 1 text".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Row 2 typo".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Row 3 text".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
 
     let mut frame = eframe::Frame::_new_kittest();
@@ -1894,7 +1897,7 @@ fn list_edit_mode_delete_and_in_place_redo_via_ocr_only_and_re_ocr() {
     let _ = ctx.run(egui::RawInput::default(), |ctx| {
         app.apply_ocr_inference_result(
             ctx,
-            "再キャプチャ",
+            OcrSourceKind::InputPaneButton,
             Ok("Row 2 re-captured OCR".to_string()),
         );
     });
@@ -2172,15 +2175,15 @@ fn list_edit_mode_drag_grip_reorders_rows_via_egui_dnd() {
 
     let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "First bubble".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Second bubble".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Third bubble".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     assert_eq!([id1, id2, id3], [1, 2, 3]);
 
@@ -2290,15 +2293,15 @@ fn list_edit_mode_delete_undo_bar_restores_middle_and_last_row_and_clears_on_sco
 
     let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Row 1".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Row 2".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Row 3".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
 
     let mut frame = eframe::Frame::_new_kittest();
@@ -2465,7 +2468,7 @@ fn list_edit_mode_delete_undo_bar_restores_middle_and_last_row_and_clears_on_sco
     // 4. Automatic discard hooks on `set_list_edit_mode(false)`, `set_history_retain_mode(false)`, and `clear_all_outputs()`.
     let id_a = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Temp A".to_string(),
-        source_label: String::new(),
+        source: OcrSourceKind::ManualEdit,
     });
     app.delete_history_entry(id_a);
     assert!(app.last_deleted_entry.is_some());
@@ -2475,7 +2478,7 @@ fn list_edit_mode_delete_undo_bar_restores_middle_and_last_row_and_clears_on_sco
     app.set_list_edit_mode(true);
     let id_b = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Temp B".to_string(),
-        source_label: String::new(),
+        source: OcrSourceKind::ManualEdit,
     });
     app.delete_history_entry(id_b);
     assert!(app.last_deleted_entry.is_some());
@@ -2486,7 +2489,7 @@ fn list_edit_mode_delete_undo_bar_restores_middle_and_last_row_and_clears_on_sco
     app.set_list_edit_mode(true);
     let id_c = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Temp C".to_string(),
-        source_label: String::new(),
+        source: OcrSourceKind::ManualEdit,
     });
     app.delete_history_entry(id_c);
     assert!(app.last_deleted_entry.is_some());
@@ -2516,11 +2519,11 @@ fn list_edit_mode_ctrl_z_restores_deleted_row_only_when_text_input_unfocused() {
 
     let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "First row".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Second row".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     app.delete_history_entry(id1);
     assert!(app.last_deleted_entry.is_some());
@@ -2613,15 +2616,15 @@ fn list_edit_mode_active_drag_renders_non_interactable_translucent_ghost_with_cl
         .join("\n");
     let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: nine_lines,
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     let id2 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Short row 2".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
     let id3 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Short row 3".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
 
     let mut frame = eframe::Frame::_new_kittest();
@@ -3072,7 +3075,7 @@ fn pair_lock_lifecycle_resets_unlocked_on_tray_and_exit_without_config_leak_and_
     // does NOT call `hide_window_to_tray` and preserves the unlocked `zh-Hans -> fr` selection!
     app.window_hidden.store(true, Ordering::SeqCst);
     let _ = ctx.run(egui::RawInput::default(), |ctx| {
-        app.apply_ocr_inference_result(ctx, "入力欄ボタン", Ok("手紙".to_string()));
+        app.apply_ocr_inference_result(ctx, OcrSourceKind::InputPaneButton, Ok("手紙".to_string()));
     });
     assert_eq!(app.source_lang, "zh-Hans");
     assert_eq!(app.target_lang, "fr");
@@ -3142,7 +3145,7 @@ fn toolbar_and_output_bar_combos_stay_bounded_at_520px_and_22px_font_and_mode_po
     app.target_lang = "sr-Cyrl".to_string();
     app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Row 1".to_string(),
-        source_label: "ホットキー".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
     });
 
     let mut frame = eframe::Frame::_new_kittest();
@@ -3528,7 +3531,7 @@ fn orientation_adaptive_language_bar_tracks_lr_splitter_clamps_bumpers_and_moves
     for idx in 0..12 {
         app.history_log.push(HistoryEntryKind::OcrOnly {
             extracted_text: format!("Entry #{idx}"),
-            source_label: "ホットキー".to_string(),
+            source: OcrSourceKind::GlobalHotkey,
         });
     }
     let (tb_540_3icons, rp_540_3icons) = measure_at(&mut app, 540.0, 660.0);
@@ -4861,7 +4864,7 @@ fn output_bar_toggle_icons_preserve_fixed_30x26_width_across_entry_counts_and_fo
     for i in 0..12 {
         app.history_log.push(HistoryEntryKind::OcrOnly {
             extracted_text: format!("History item #{i}"),
-            source_label: "ホットキー".to_string(),
+            source: OcrSourceKind::GlobalHotkey,
         });
     }
     assert_eq!(app.history_log.len(), 12);
@@ -4918,4 +4921,1204 @@ fn output_bar_toggle_icons_preserve_fixed_30x26_width_across_entry_counts_and_fo
         );
     }
     assert!(app.hide_source_text);
+}
+
+fn collect_painted_texts(shapes: &[egui::epaint::ClippedShape], out: &mut Vec<String>) {
+    fn walk_shape(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(text_shape) => {
+                out.push(text_shape.galley.job.text.clone());
+            }
+            egui::epaint::Shape::Vec(nested) => {
+                for s in nested {
+                    walk_shape(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for clipped in shapes {
+        walk_shape(&clipped.shape, out);
+    }
+}
+
+#[test]
+fn app_language_startup_self_healing_syncs_ui_language_and_swap_partner_with_corrupted_file_safety()
+{
+    use std::sync::atomic::AtomicU64;
+
+    static HEAL_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = HEAL_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_i18n_self_heal_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir).unwrap();
+    fs::write(
+        store.config_path(),
+        r#"{"app_language": "en", "ui_language": "ja", "fallback_target_lang": "en"}"#,
+    )
+    .unwrap();
+    let loaded_unhealed = store.load().unwrap();
+    assert_eq!(loaded_unhealed.app_language, UiLocale::En);
+    assert_eq!(loaded_unhealed.ui_language, "ja");
+    assert_eq!(loaded_unhealed.fallback_target_lang, "en");
+
+    let ctx = egui::Context::default();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        loaded_unhealed,
+        Some(store.clone()),
+        None,
+        Arc::clone(&cred_store),
+        None,
+        None,
+    );
+
+    // Startup self-heals `ui_language` -> `"en"`, `fallback_target_lang` -> `"ja"`,
+    // unlocked live pair -> `"auto" -> "en"`, and persists the healed config to disk.
+    assert_eq!(app.config.app_language, UiLocale::En);
+    assert_eq!(app.config.ui_language, "en");
+    assert_eq!(app.config.fallback_target_lang, "ja");
+    assert_eq!(app.source_lang, "auto");
+    assert_eq!(app.target_lang, "en");
+    assert_eq!(
+        app.status_message,
+        "Ready (Azure Translator v3.0 / Windows Credential Manager linked)"
+    );
+    assert_eq!(
+        app.swap_button_tooltip(),
+        "Swap direction (switch to English → Japanese)"
+    );
+
+    let healed_disk = store.load().unwrap();
+    assert_eq!(healed_disk.app_language, UiLocale::En);
+    assert_eq!(healed_disk.ui_language, "en");
+    assert_eq!(healed_disk.fallback_target_lang, "ja");
+    assert_eq!(healed_disk.target_lang, "en");
+
+    // Swapping `[auto, en]` transitions to `[en, ja]`, and hiding to tray resets to `["auto", "en"]`.
+    app.swap_translation_languages();
+    assert_eq!(
+        (app.source_lang.as_str(), app.target_lang.as_str()),
+        ("en", "ja")
+    );
+    assert_eq!(
+        app.swap_button_tooltip(),
+        "Swap direction (switch to Japanese → English)"
+    );
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.hide_window_to_tray(ctx);
+    });
+    assert_eq!(
+        (app.source_lang.as_str(), app.target_lang.as_str()),
+        ("auto", "en")
+    );
+
+    // Corrupted-file safety: when `startup_warning.is_some()`, `TranslatorApp::new` heals in-memory
+    // state without overwriting the raw file on disk.
+    let raw_corrupt_sentinel = "{ broken json sentinel";
+    fs::write(store.config_path(), raw_corrupt_sentinel).unwrap();
+    let warn_app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            app_language: UiLocale::En,
+            ui_language: "ja".to_string(),
+            fallback_target_lang: "en".to_string(),
+            ..AppConfig::default()
+        },
+        Some(store.clone()),
+        None,
+        cred_store,
+        Some("Corrupt config warning".to_string()),
+        None,
+    );
+    assert_eq!(warn_app.config.ui_language, "en");
+    assert_eq!(warn_app.config.fallback_target_lang, "ja");
+    assert_eq!(
+        fs::read_to_string(store.config_path()).unwrap(),
+        raw_corrupt_sentinel
+    );
+}
+
+#[test]
+fn apply_app_language_change_syncs_unlocked_pair_swap_partner_and_priority_dropdowns() {
+    use crate::languages::{build_target_dropdown_groups_locale, language_display_name_locale};
+    use std::sync::atomic::AtomicU64;
+
+    static SYNC_UNLOCKED_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = SYNC_UNLOCKED_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_i18n_sync_unlocked_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir).unwrap();
+    let ctx = egui::Context::default();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            app_language: UiLocale::Ja,
+            pair_locked: false,
+            ..AppConfig::default()
+        },
+        Some(store.clone()),
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    assert_eq!(app.config.ui_language, "ja");
+    assert_eq!(app.config.fallback_target_lang, "en");
+    assert_eq!(app.source_lang, "auto");
+    assert_eq!(app.target_lang, "ja");
+
+    // 1. Switch Ja -> En while unlocked: syncs `ui_language = "en"`, `fallback_target_lang = "ja"`,
+    //    and live unlocked pair `"auto" -> "en"`.
+    app.source_lang = "fr".to_string();
+    app.target_lang = "de".to_string();
+    app.apply_app_language_change(UiLocale::En);
+    assert_eq!(app.config.app_language, UiLocale::En);
+    assert_eq!(app.config.ui_language, "en");
+    assert_eq!(app.config.fallback_target_lang, "ja");
+    assert_eq!(app.source_lang, "auto");
+    assert_eq!(app.target_lang, "en");
+    assert_eq!(app.status_message, "App language switched to English.");
+
+    let disk_en = store.load().unwrap();
+    assert_eq!(disk_en.app_language, UiLocale::En);
+    assert_eq!(disk_en.ui_language, "en");
+    assert_eq!(disk_en.fallback_target_lang, "ja");
+    assert_eq!(disk_en.target_lang, "en");
+
+    // Verify `"ja"` (`"Japanese"`) is in `priority_group` (and absent from `remaining_group`
+    // without duplicates) while `"en"` is excluded from both `priority_group` and `remaining_group`.
+    let (top_en, prio_en, rem_en) = build_target_dropdown_groups_locale(
+        &app.config.ui_language,
+        &app.config.priority_languages,
+        UiLocale::En,
+    );
+    assert_eq!(top_en.code, "en");
+    assert_eq!(
+        language_display_name_locale(top_en.code, UiLocale::En),
+        "English"
+    );
+    assert_eq!(
+        prio_en.iter().filter(|l| l.code == "ja").count(),
+        1,
+        "Expected 'ja' ('Japanese') once in upper priority_group"
+    );
+    assert!(!rem_en.iter().any(|l| l.code == "ja"));
+    assert!(!prio_en.iter().any(|l| l.code == "en"));
+    assert!(!rem_en.iter().any(|l| l.code == "en"));
+
+    // 2. Switch En -> Ja while unlocked: restores `ui_language = "ja"`, `fallback_target_lang = "en"`,
+    //    and live unlocked pair `"auto" -> "ja"`.
+    app.apply_app_language_change(UiLocale::Ja);
+    assert_eq!(app.config.app_language, UiLocale::Ja);
+    assert_eq!(app.config.ui_language, "ja");
+    assert_eq!(app.config.fallback_target_lang, "en");
+    assert_eq!(app.source_lang, "auto");
+    assert_eq!(app.target_lang, "ja");
+    assert_eq!(app.status_message, "表示言語を日本語に切り替えました。");
+
+    let disk_ja = store.load().unwrap();
+    assert_eq!(disk_ja.app_language, UiLocale::Ja);
+    assert_eq!(disk_ja.ui_language, "ja");
+    assert_eq!(disk_ja.fallback_target_lang, "en");
+    assert_eq!(disk_ja.target_lang, "ja");
+
+    // 3. Non-colliding custom swap partner (e.g. `"ko"`) is preserved across Ja <-> En transitions.
+    app.config.fallback_target_lang = "ko".to_string();
+    app.save_config();
+    app.apply_app_language_change(UiLocale::En);
+    assert_eq!(app.config.ui_language, "en");
+    assert_eq!(app.config.fallback_target_lang, "ko");
+    app.apply_app_language_change(UiLocale::Ja);
+    assert_eq!(app.config.ui_language, "ja");
+    assert_eq!(app.config.fallback_target_lang, "ko");
+}
+
+#[test]
+fn apply_app_language_change_preserves_locked_pair_while_updating_base_and_swap_partner() {
+    use std::sync::atomic::AtomicU64;
+
+    static SYNC_LOCKED_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = SYNC_LOCKED_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_i18n_sync_locked_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir).unwrap();
+    let ctx = egui::Context::default();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            app_language: UiLocale::Ja,
+            ui_language: "ja".to_string(),
+            fallback_target_lang: "en".to_string(),
+            pair_locked: true,
+            source_lang: "en".to_string(),
+            target_lang: "ja".to_string(),
+            ..AppConfig::default()
+        },
+        Some(store.clone()),
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    assert!(app.config.pair_locked);
+    assert_eq!(app.source_lang, "en");
+    assert_eq!(app.target_lang, "ja");
+
+    app.apply_app_language_change(UiLocale::En);
+    assert_eq!(app.config.app_language, UiLocale::En);
+    assert_eq!(app.config.ui_language, "en");
+    assert_eq!(app.config.fallback_target_lang, "ja");
+    assert!(app.config.pair_locked);
+    assert_eq!(app.source_lang, "en");
+    assert_eq!(app.target_lang, "ja");
+
+    let disk_locked = store.load().unwrap();
+    assert_eq!(disk_locked.app_language, UiLocale::En);
+    assert_eq!(disk_locked.ui_language, "en");
+    assert_eq!(disk_locked.fallback_target_lang, "ja");
+    assert!(disk_locked.pair_locked);
+    assert_eq!(disk_locked.source_lang, "en");
+    assert_eq!(disk_locked.target_lang, "ja");
+}
+
+#[test]
+fn ocr_source_kind_live_relocalizes_rendered_result_and_history_badges_on_locale_switch() {
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            app_language: UiLocale::Ja,
+            ocr_only_mode: true,
+            history_retain_mode: true,
+            ..AppConfig::default()
+        },
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.apply_ocr_inference_result(
+            ctx,
+            OcrSourceKind::TrayMenu,
+            Ok("Live relocalized OCR line.".to_string()),
+        );
+    });
+    assert_eq!(app.history_log.len(), 1);
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 480.0));
+    let mut render_and_collect = |app: &mut TranslatorApp| -> Vec<String> {
+        let mut texts = Vec::new();
+        for pass in 0..2 {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, &mut frame);
+                },
+            );
+            if pass == 1 {
+                collect_painted_texts(&out.shapes, &mut texts);
+            }
+        }
+        texts
+    };
+
+    // 1. History retain view: Ja renders `[トレイメニュー]`, switching to En immediately renders `[Tray Menu]`.
+    let ja_history_texts = render_and_collect(&mut app);
+    assert!(ja_history_texts.iter().any(|t| t == "[トレイメニュー]"));
+    assert!(!ja_history_texts.iter().any(|t| t == "[Tray Menu]"));
+
+    app.config.app_language = UiLocale::En;
+    let en_history_texts = render_and_collect(&mut app);
+    assert!(en_history_texts.iter().any(|t| t == "[Tray Menu]"));
+    assert!(!en_history_texts.iter().any(|t| t == "[トレイメニュー]"));
+
+    // 2. One-shot `ResultView::OcrOnly` view (retain OFF): also switches live between `[Tray Menu]` and `[トレイメニュー]`.
+    app.config.history_retain_mode = false;
+    let en_oneshot_texts = render_and_collect(&mut app);
+    assert!(en_oneshot_texts.iter().any(|t| t == "[Tray Menu]"));
+    assert!(!en_oneshot_texts.iter().any(|t| t == "[トレイメニュー]"));
+
+    app.config.app_language = UiLocale::Ja;
+    let ja_oneshot_texts = render_and_collect(&mut app);
+    assert!(ja_oneshot_texts.iter().any(|t| t == "[トレイメニュー]"));
+    assert!(!ja_oneshot_texts.iter().any(|t| t == "[Tray Menu]"));
+}
+
+#[test]
+fn english_ui_layout_geometry_at_520px_expands_dynamic_badges_and_switches_settings_app_language() {
+    use crate::icons::{
+        example_toggle_badge_button, query_mode_menu_row_locale, retranslate_sentence_badge_button,
+    };
+    use crate::ocr::manifest::builtin_en_ocrs_entry;
+    use crate::ocr::storage::{InstalledFileRecord, InstalledModelConfig, InstalledOcrModel};
+    use std::sync::atomic::AtomicU64;
+
+    static EN_LAYOUT_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = EN_LAYOUT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_en_layout_520_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir.clone()).unwrap();
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            app_language: UiLocale::En,
+            split_orientation: SplitOrientation::TopBottom,
+            history_retain_mode: true,
+            font_size: 22.0,
+            ..AppConfig::default()
+        },
+        Some(store.clone()),
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    app.installed_ocr_models.push(InstalledOcrModel {
+        model_dir: temp_dir.join("models").join("en-ocrs"),
+        config: InstalledModelConfig::from_catalog_entry(
+            &builtin_en_ocrs_entry(),
+            Vec::<InstalledFileRecord>::new(),
+        ),
+        total_bytes: 12_240_000,
+    });
+    app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Sample OCR entry".to_string(),
+        source: OcrSourceKind::TrayMenu,
+    });
+    app.input_text = "Sample English input text for character count.".to_string();
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let min_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WINDOW_WIDTH, 360.0));
+    for _ in 0..2 {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(min_viewport),
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(&mut app, ctx, &mut frame);
+            },
+        );
+    }
+
+    // 1. Single-row non-overlapping Input Pane header fit at 520.0 px and 22.0 px font under UiLocale::En.
+    let im: TestInputPaneMetrics = ctx
+        .data(|d| d.get_temp(Id::new("test_input_pane_metrics")))
+        .unwrap();
+    let input_ordered = [
+        ("input_label", im.input_label_rect),
+        ("char_count", im.char_count_rect),
+        ("ocr_only_pill", im.ocr_only_pill_rect),
+        ("play_btn", im.play_btn_rect),
+        ("enter_toggle", im.enter_toggle_rect),
+        ("ocr_model_combo", im.ocr_model_combo_rect),
+        ("ocr_viewfinder", im.ocr_viewfinder_rect),
+        ("trash_clear", im.trash_clear_rect),
+    ];
+    let ref_input_cy = im.ocr_viewfinder_rect.center().y;
+    for (name, r) in input_ordered {
+        assert!(
+            r.width() > 8.0 && r.height() > 10.0,
+            "Invalid English Input header rect {name}: {r:?}"
+        );
+        assert!(
+            r.min.x >= 0.0 && r.max.x <= MIN_WINDOW_WIDTH,
+            "English Input header widget {name} ({r:?}) overflowed 520px viewport"
+        );
+        assert!(
+            (r.center().y - ref_input_cy).abs() < 1.5,
+            "English Input header widget {name} ({r:?}) wrapped off single row"
+        );
+    }
+    for pair in input_ordered.windows(2) {
+        assert!(
+            pair[0].1.max.x <= pair[1].1.min.x + 0.5,
+            "English Input header widgets {} ({:?}) and {} ({:?}) overlapped at 520px",
+            pair[0].0,
+            pair[0].1,
+            pair[1].0,
+            pair[1].1
+        );
+    }
+
+    // 2. TopBottom middle output bar keeps `copy_all_rect.width() == 58.0` and `middle_source_combo_rect.width() >= 130.0`.
+    let rp = read_test_result_pane_metrics(&ctx);
+    assert!(rp.has_middle_language_bar);
+    assert!(
+        (rp.copy_all_rect.width() - 58.0).abs() < 1e-3
+            && (rp.copy_all_rect.height() - 26.0).abs() < 1e-3,
+        "English \"All\" output copy badge must preserve 58.0x26.0 footprint: {:?}",
+        rp.copy_all_rect
+    );
+    assert!(
+        rp.middle_source_combo_rect.width() >= 130.0
+            && rp.middle_target_combo_rect.width() >= 130.0,
+        "English TopBottom middle dropdowns must stay >= 130.0px at 520px: {:?} / {:?}",
+        rp.middle_source_combo_rect,
+        rp.middle_target_combo_rect
+    );
+
+    // 3. Dynamic badge expansion: `Translate` > 68.0 and `Examples` > 56.0 under En, exact 68.0 and 56.0 under Ja.
+    let mut ja_retrans_w = 0.0_f32;
+    let mut ja_example_w = 0.0_f32;
+    let mut en_retrans_w = 0.0_f32;
+    let mut en_example_w = 0.0_f32;
+    let mut en_mode_row_w = 0.0_f32;
+    let badge_screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(520.0, 240.0));
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(badge_screen),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ja_retrans_w =
+                        retranslate_sentence_badge_button(ui, true, true, UiLocale::Ja).rect.width();
+                    ja_example_w =
+                        example_toggle_badge_button(ui, true, false, false, true, UiLocale::Ja)
+                            .rect
+                            .width();
+                    en_retrans_w =
+                        retranslate_sentence_badge_button(ui, true, true, UiLocale::En).rect.width();
+                    en_example_w =
+                        example_toggle_badge_button(ui, true, false, false, true, UiLocale::En)
+                            .rect
+                            .width();
+                });
+                ui.set_max_width(212.0);
+                let row_r =
+                    query_mode_menu_row_locale(ui, QueryMode::Auto, true, true, UiLocale::En).rect;
+                en_mode_row_w = row_r.width();
+                assert!((row_r.height() - 28.0).abs() < 1e-3);
+            });
+        },
+    );
+    assert!(
+        (ja_retrans_w - 68.0).abs() < 1e-3 && (ja_example_w - 56.0).abs() < 1e-3,
+        "Ja badges must remain exact 68.0 and 56.0, got {ja_retrans_w} and {ja_example_w}"
+    );
+    assert!(
+        en_retrans_w > 68.0 && en_example_w > 56.0,
+        "En badges must dynamically expand above 68.0 and 56.0, got {en_retrans_w} and {en_example_w}"
+    );
+    assert!(en_mode_row_w >= 212.0);
+
+    // 4. Settings modal under `UiLocale::En` across [520.0, 580.0] widths:
+    //    preserves [2, 1, 2, 2] 7-card alignment, flush OCR check & API toggle right edges,
+    //    and live-switches `settings_app_language` on Tab 1 Card 1 Row 1 + persists to `config.json`.
+    let modal_ctx = egui::Context::default();
+    modal_ctx.options_mut(|o| o.warn_on_id_clash = true);
+    app.sync_fonts_and_visuals(&modal_ctx);
+
+    for modal_width in [520.0_f32, 580.0_f32] {
+        let mut all_col2_x = Vec::new();
+        for tab in SettingsTab::ALL {
+            app.active_settings_tab = tab;
+            let mut m = SettingsModalLayoutMetrics::default();
+            for _ in 0..2 {
+                let _ = modal_ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            Pos2::ZERO,
+                            egui::vec2(modal_width, 1480.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ctx, |ui| {
+                                ui.set_min_width(modal_width);
+                                ui.set_max_width(modal_width);
+                                m = app.render_settings_modal_contents(ctx, ui);
+                            });
+                    },
+                );
+            }
+
+            let expected_cards = match tab {
+                SettingsTab::AppearanceTray => 2,
+                SettingsTab::TranslationLanguage => 1,
+                SettingsTab::Ocr => 2,
+                SettingsTab::ApiQuota => 2,
+            };
+            assert_eq!(m.card_rects.len(), expected_cards);
+            assert_eq!(m.col2_left_x.len(), expected_cards);
+            assert!(m.tab_rects[3].right() <= modal_width + 0.5);
+
+            if tab == SettingsTab::AppearanceTray {
+                assert!(
+                    m.app_language_combo_rect.width() >= 160.0
+                        && m.app_language_combo_rect.min.y < m.font_slider_rect.min.y,
+                    "Expected settings_app_language combo on Tab 1 Card 1 Row 1: {:?}",
+                    m.app_language_combo_rect
+                );
+            } else if tab == SettingsTab::Ocr {
+                assert!(m.ocr_catalog_check_btn_rect.width() >= 78.0);
+                let card2_inner_right = m.card_rects[1].max.x - 16.0;
+                assert!(
+                    m.ocr_catalog_check_btn_rect.max.x <= card2_inner_right + 1.5,
+                    "OCR catalog Check button overflowed Card 2 at width={modal_width}: {:?} vs {card2_inner_right}",
+                    m.ocr_catalog_check_btn_rect
+                );
+            } else if tab == SettingsTab::ApiQuota {
+                assert!(
+                    (m.endpoint_rect.max.x - m.api_toggle_btn_rect.max.x).abs() < 1.0,
+                    "API Show/Hide button right edge misaligned from Endpoint right edge under En at width={modal_width}: {:?} vs {:?}",
+                    m.endpoint_rect,
+                    m.api_toggle_btn_rect
+                );
+            }
+
+            all_col2_x.extend_from_slice(&m.col2_left_x);
+        }
+        assert_eq!(all_col2_x.len(), 7);
+        for &x in &all_col2_x[1..] {
+            assert!((all_col2_x[0] - x).abs() < 1.0);
+        }
+    }
+
+    // Exercise live UI click on `settings_app_language` (switching Ja -> En via ComboBox popup)
+    app.apply_app_language_change(UiLocale::Ja);
+    assert_eq!(store.load().unwrap().app_language, UiLocale::Ja);
+    assert_eq!(store.load().unwrap().ui_language, "ja");
+    app.active_settings_tab = SettingsTab::AppearanceTray;
+
+    let switch_screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(580.0, 900.0));
+    let run_settings_ui = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let mut m = SettingsModalLayoutMetrics::default();
+        let _ = modal_ctx.run(
+            egui::RawInput {
+                screen_rect: Some(switch_screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        ui.set_min_width(580.0);
+                        ui.set_max_width(580.0);
+                        m = app.render_settings_modal_contents(ctx, ui);
+                    });
+            },
+        );
+        m
+    };
+    let click_pos = |app: &mut TranslatorApp, pos: Pos2| {
+        for pressed in [true, false] {
+            let _ = run_settings_ui(
+                app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        run_settings_ui(app, Vec::new())
+    };
+
+    let m_init = run_settings_ui(&mut app, Vec::new());
+    let combo_pos = m_init.app_language_combo_rect.center();
+    let _ = click_pos(&mut app, combo_pos);
+    // Second item ("English") sits directly below "日本語" inside `settings_app_language` popup.
+    let en_option_pos = Pos2::new(
+        m_init.app_language_combo_rect.min.x + 48.0,
+        m_init.app_language_combo_rect.max.y + 38.0,
+    );
+    let _ = click_pos(&mut app, en_option_pos);
+
+    assert_eq!(app.config.app_language, UiLocale::En);
+    assert_eq!(app.config.ui_language, "en");
+    assert_eq!(app.config.fallback_target_lang, "ja");
+    assert_eq!(app.target_lang, "en");
+    assert_eq!(app.status_message, "App language switched to English.");
+    let persisted_after_click = store.load().unwrap();
+    assert_eq!(persisted_after_click.app_language, UiLocale::En);
+    assert_eq!(persisted_after_click.ui_language, "en");
+    assert_eq!(persisted_after_click.fallback_target_lang, "ja");
+    assert_eq!(persisted_after_click.target_lang, "en");
+
+    let snap = crate::tray::TraySharedSnapshot::from_config(&app.config);
+    assert_eq!(snap.app_language, UiLocale::En);
+}
+
+#[test]
+fn settings_modal_window_width_stays_constant_across_frames_tabs_locales_and_dpi_scales() {
+    use super::settings_modal::SETTINGS_MODAL_WINDOW_ID;
+
+    let boot_ctx = egui::Context::default();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &boot_ctx,
+        AppConfig::default(),
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    #[cfg(target_os = "windows")]
+    assert!(
+        !app.loaded_system_fonts.is_empty(),
+        "Expected real Windows candidate UI fonts (e.g. Meiryo / Yu Gothic) to be loaded"
+    );
+
+    let viewport_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    let tab_cases: &[(SettingsTab, bool)] = &[
+        (SettingsTab::AppearanceTray, false),
+        (SettingsTab::TranslationLanguage, false),
+        (SettingsTab::Ocr, false),
+        (SettingsTab::ApiQuota, false),
+        (SettingsTab::ApiQuota, true),
+    ];
+
+    for locale in [UiLocale::Ja, UiLocale::En] {
+        app.config.app_language = locale;
+        app.config.ui_language = locale.code().to_string();
+
+        for ppp in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let mut api_quota_false_w: Option<f32> = None;
+
+            for &(tab, show_api_key) in tab_cases {
+                let ctx = egui::Context::default();
+                ctx.options_mut(|o| o.warn_on_id_clash = true);
+
+                app.applied_font_key = None;
+                app.applied_theme_key = None;
+                app.sync_fonts_and_visuals(&ctx);
+                ctx.all_styles_mut(|style| {
+                    style.animation_time = 0.0;
+                });
+
+                app.show_settings_modal = true;
+                app.active_settings_tab = tab;
+                app.show_api_key = show_api_key;
+                app.ocr_manifest_fetch_in_flight = false;
+                app.active_ocr_download = None;
+                app.active_conn_test_id = None;
+
+                let mut widths = [0.0_f32; 12];
+                let mut frame_11_requested_repaint = false;
+
+                for (frame_idx, slot) in widths.iter_mut().enumerate() {
+                    let mut raw_input = egui::RawInput {
+                        screen_rect: Some(viewport_rect),
+                        ..Default::default()
+                    };
+                    raw_input
+                        .viewports
+                        .entry(egui::ViewportId::ROOT)
+                        .or_default()
+                        .native_pixels_per_point = Some(ppp);
+
+                    let _ = ctx.run(raw_input, |ctx| {
+                        assert!(
+                            (ctx.pixels_per_point() - ppp).abs() < 1e-4,
+                            "Expected pixels_per_point={ppp}, got {}",
+                            ctx.pixels_per_point()
+                        );
+                        app.render_settings_modal(ctx);
+                    });
+
+                    let win_rect = ctx
+                        .memory(|mem| mem.area_rect(Id::new(SETTINGS_MODAL_WINDOW_ID)))
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "Missing Settings modal window area_rect at frame={frame_idx}, locale={locale:?}, ppp={ppp}, tab={tab:?}"
+                            )
+                        });
+                    *slot = win_rect.width();
+
+                    if frame_idx == 11 {
+                        frame_11_requested_repaint = ctx.has_requested_repaint();
+                    }
+                }
+
+                let baseline_w = widths[2];
+                assert!(
+                    (520.0..700.0).contains(&baseline_w),
+                    "Unexpected Settings window width {baseline_w} for locale={locale:?}, ppp={ppp}, tab={tab:?}"
+                );
+                for (k, &w_k) in widths.iter().enumerate().skip(3) {
+                    assert_eq!(
+                        (w_k - baseline_w).abs(),
+                        0.0,
+                        "Settings modal width drifted on frame {k} (frame2={baseline_w}, frame{k}={w_k}, all={widths:?}) for locale={locale:?}, ppp={ppp}, tab={tab:?}, show_api_key={show_api_key}"
+                    );
+                }
+                assert!(
+                    !frame_11_requested_repaint,
+                    "Autonomous repaint loop detected on frame 11 for locale={locale:?}, ppp={ppp}, tab={tab:?}, show_api_key={show_api_key}"
+                );
+
+                if tab == SettingsTab::ApiQuota {
+                    if !show_api_key {
+                        api_quota_false_w = Some(baseline_w);
+                    } else if let Some(w_false) = api_quota_false_w {
+                        assert_eq!(
+                            (baseline_w - w_false).abs(),
+                            0.0,
+                            "Settings modal width changed between Show and Hide for locale={locale:?}, ppp={ppp}: false={w_false}, true={baseline_w}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Verify Ja 54.0 px toggle width preservation and En dynamic expansion + flush alignment with real Windows fonts at ppp = 1.0.
+    for (locale, expect_exact_54) in [(UiLocale::Ja, true), (UiLocale::En, false)] {
+        app.config.app_language = locale;
+        app.config.ui_language = locale.code().to_string();
+        app.active_settings_tab = SettingsTab::ApiQuota;
+        app.show_api_key = false;
+
+        let metrics_ctx = egui::Context::default();
+        metrics_ctx.set_pixels_per_point(1.0);
+        app.applied_font_key = None;
+        app.applied_theme_key = None;
+        app.sync_fonts_and_visuals(&metrics_ctx);
+
+        let mut m = SettingsModalLayoutMetrics::default();
+        for _ in 0..2 {
+            let _ = metrics_ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(580.0, 900.0))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            ui.set_min_width(580.0);
+                            ui.set_max_width(580.0);
+                            m = app.render_settings_modal_contents(ctx, ui);
+                        });
+                },
+            );
+        }
+
+        if expect_exact_54 {
+            assert!(
+                (m.api_toggle_btn_rect.width() - SETTINGS_API_TOGGLE_BTN_WIDTH).abs() < 1e-3,
+                "Expected Ja API toggle button width to stay 54.0 px, got {:?}",
+                m.api_toggle_btn_rect
+            );
+        } else {
+            assert!(
+                m.api_toggle_btn_rect.width() >= SETTINGS_API_TOGGLE_BTN_WIDTH,
+                "Expected En API toggle button width >= 54.0 px, got {:?}",
+                m.api_toggle_btn_rect
+            );
+        }
+        assert!(
+            (m.endpoint_rect.max.x - m.api_toggle_btn_rect.max.x).abs() < 1.0,
+            "Expected flush right-edge alignment between Endpoint URL and API Key toggle button under {locale:?}: {:?} vs {:?}",
+            m.endpoint_rect,
+            m.api_toggle_btn_rect
+        );
+    }
+}
+
+#[test]
+fn hotkey_failure_reasons_relocalize_live_on_app_language_switch() {
+    use crate::tray::{HotkeyFailReason, TrayEvent};
+
+    let ctx = egui::Context::default();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut cfg = AppConfig {
+        app_language: UiLocale::Ja,
+        toggle_window_hotkey: HotkeyBinding {
+            enabled: true,
+            ctrl: true,
+            alt: true,
+            shift: false,
+            win: false,
+            vk: Some(0x54),
+        },
+        ocr_capture_hotkey: HotkeyBinding {
+            enabled: true,
+            ctrl: true,
+            alt: false,
+            shift: true,
+            win: false,
+            vk: Some(0x4F),
+        },
+        ..AppConfig::default()
+    };
+    cfg.sanitize();
+
+    let mut app = TranslatorApp::new(&ctx, cfg, None, None, cred_store, None, None);
+    app.open_settings_modal(Some(SettingsTab::AppearanceTray));
+
+    // Deliver typed hotkey failure statuses (`AlreadyInUse` and `DuplicateToggleHotkey`).
+    app.handle_tray_event(
+        &ctx,
+        TrayEvent::HotkeyStatusUpdated {
+            toggle_status: HotkeyRegStatus::Failed(HotkeyFailReason::AlreadyInUse),
+            ocr_status: HotkeyRegStatus::Failed(HotkeyFailReason::DuplicateToggleHotkey),
+        },
+    );
+
+    let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 960.0));
+    let render_settings_texts = |app: &mut TranslatorApp| -> Vec<String> {
+        let mut texts = Vec::new();
+        for pass in 0..2 {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let _ = app.render_settings_modal_contents(ctx, ui);
+                    });
+                },
+            );
+            if pass == 1 {
+                collect_painted_texts(&out.shapes, &mut texts);
+            }
+        }
+        texts
+    };
+
+    // 1. Initial Ja rendering shows Japanese failure badges.
+    let ja_texts = render_settings_texts(&mut app);
+    assert!(ja_texts.iter().any(|t| t == "▲ 他アプリで使用中のため登録不可"));
+    assert!(ja_texts.iter().any(|t| t == "▲ 表示切替ホットキーと重複しています"));
+
+    // 2. Live switch to En immediately re-localizes both failure badges without re-registering.
+    app.apply_app_language_change(UiLocale::En);
+    let en_texts = render_settings_texts(&mut app);
+    assert!(en_texts.iter().any(|t| t == "▲ Already in use by another app"));
+    assert!(
+        en_texts
+            .iter()
+            .any(|t| t == "▲ Duplicates the toggle window hotkey")
+    );
+    assert!(!en_texts.iter().any(|t| t == "▲ 他アプリで使用中のため登録不可"));
+
+    // 3. Verify `Win32Error(1409)` also re-localizes live from En back to Ja while preserving error code 1409.
+    app.handle_tray_event(
+        &ctx,
+        TrayEvent::HotkeyStatusUpdated {
+            toggle_status: HotkeyRegStatus::Failed(HotkeyFailReason::Win32Error(1409)),
+            ocr_status: HotkeyRegStatus::Disabled,
+        },
+    );
+    let en_win32_texts = render_settings_texts(&mut app);
+    assert!(
+        en_win32_texts
+            .iter()
+            .any(|t| t == "▲ Registration failed (Win32 error 1409)")
+    );
+
+    app.apply_app_language_change(UiLocale::Ja);
+    let ja_win32_texts = render_settings_texts(&mut app);
+    assert!(
+        ja_win32_texts
+            .iter()
+            .any(|t| t == "▲ 登録失敗 (Win32 error 1409)")
+    );
+}
+
+#[test]
+fn step2_worker_storage_credentials_capture_and_ocr_errors_localize_to_english() {
+    use crate::azure::{AzureAuth, AzureClient};
+    use crate::capture::decode_dib_to_rgba_locale;
+    use crate::config::write_json_atomic_locale;
+    use crate::ocr::manifest::{
+        SemVer, fetch_and_cache_remote_manifest_locale, normalize_optional_sha256_locale,
+    };
+    use crate::ocr::storage::delete_installed_model_dir_locale;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicU64;
+
+    // 1. Worker empty input & worker-side monthly quota hard-guard block in English.
+    let client = AzureClient::new_with_locale(UiLocale::En).unwrap();
+    let dummy_auth = AzureAuth::new("http://127.0.0.1:9", "", "dummy-secret");
+    let tr_routing = crate::routing::RoutingParams {
+        source_lang: "en".to_string(),
+        target_lang: "ja".to_string(),
+        mode: QueryMode::SentenceOnly,
+    };
+
+    match execute_query_on_worker_locale(
+        &client,
+        10,
+        &dummy_auth,
+        "   \n\t  ",
+        &tr_routing,
+        0,
+        2_000_000,
+        true,
+        UiLocale::En,
+    ) {
+        WorkerEvent::QueryFailed { error_message, .. } => {
+            assert_eq!(error_message, "Input text is empty.");
+        }
+        _ => panic!("Expected empty input QueryFailed"),
+    }
+
+    match execute_query_on_worker_locale(
+        &client,
+        11,
+        &dummy_auth,
+        "hello world",
+        &tr_routing,
+        1_999_995,
+        2_000_000,
+        true,
+        UiLocale::En,
+    ) {
+        WorkerEvent::QueryFailed { error_message, .. } => {
+            assert_eq!(
+                error_message,
+                "Blocked by local quota guard (would exceed the monthly 2,000,000-char limit)."
+            );
+        }
+        _ => panic!("Expected hard-guard QueryFailed"),
+    }
+
+    // 2. Worker `DictionaryOnly` HTTP 400 unsupported pair & post-dictionary fallback quota block in English.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_handle = std::thread::spawn(move || {
+        for step in 0..2 {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let (status_line, body) = if step == 0 {
+                    (
+                        "HTTP/1.1 400 Bad Request",
+                        r#"{"error":{"code":400005,"message":"Language pair not valid"}}"#,
+                    )
+                } else {
+                    (
+                        "HTTP/1.1 200 OK",
+                        r#"[{"normalizedSource":"pain","displaySource":"pain","translations":[]}]"#,
+                    )
+                };
+                let resp = format!(
+                    "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        }
+    });
+
+    let local_auth = AzureAuth::new(format!("http://{addr}"), "", "dummy-secret");
+    let dict_only_routing = crate::routing::RoutingParams {
+        source_lang: "iu-Latn".to_string(),
+        target_lang: "en".to_string(),
+        mode: QueryMode::DictionaryOnly,
+    };
+    match execute_query_on_worker_locale(
+        &client,
+        12,
+        &local_auth,
+        "pain",
+        &dict_only_routing,
+        0,
+        2_000_000,
+        true,
+        UiLocale::En,
+    ) {
+        WorkerEvent::QueryFailed { error_message, .. } => {
+            assert!(error_message.contains("iu-Latn → en"));
+            assert!(error_message.contains("not supported by the Azure bilingual dictionary"));
+        }
+        _ => panic!("Expected English DictionaryOnly HTTP 400 unsupported pair error"),
+    }
+
+    // HTTP 200 empty dictionary lookup ("pain" = 4 chars billed -> 1_999_996 + 4 = 2_000_000)
+    // followed by fallback `/translate` (+4 chars > 2_000_000) blocked by post-dictionary hard guard in English!
+    let auto_routing = crate::routing::RoutingParams {
+        source_lang: "fr".to_string(),
+        target_lang: "en".to_string(),
+        mode: QueryMode::Auto,
+    };
+    match execute_query_on_worker_locale(
+        &client,
+        13,
+        &local_auth,
+        "pain",
+        &auto_routing,
+        1_999_996,
+        2_000_000,
+        true,
+        UiLocale::En,
+    ) {
+        WorkerEvent::QueryFailed { error_message, .. } => {
+            assert_eq!(
+                error_message,
+                "Stopped fallback translation after empty dictionary result because it would exceed the local quota limit (2,000,000 chars)."
+            );
+        }
+        _ => panic!("Expected English post-dictionary fallback quota block"),
+    }
+    srv_handle.join().unwrap();
+
+    // 3. CredentialStore empty key error in English vs Japanese.
+    let mem_cred = crate::credentials::InMemoryCredStore::new();
+    let en_cred_err = mem_cred.set_api_key_locale("   ", UiLocale::En).unwrap_err();
+    assert_eq!(en_cred_err, "API key is empty. Please enter a valid API key.");
+    let ja_cred_err = mem_cred.set_api_key_locale("   ", UiLocale::Ja).unwrap_err();
+    assert_eq!(ja_cred_err, "APIキーが空です。有効なAPIキーを入力してください。");
+
+    // 4. ConfigStore invalid JSON & atomic write failure in English.
+    static STEP2_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let id = STEP2_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_step2_en_test_{}_{}",
+        std::process::id(),
+        id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct DirCleanup(PathBuf);
+    impl Drop for DirCleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = DirCleanup(temp_dir.clone());
+
+    let cfg_store = ConfigStore::with_dir_locale(temp_dir.clone(), UiLocale::En).unwrap();
+    fs::write(cfg_store.config_path(), b"{ invalid json ").unwrap();
+    let en_cfg_parse_err = cfg_store.load_locale(UiLocale::En).unwrap_err();
+    assert!(
+        en_cfg_parse_err.starts_with("Failed to parse JSON in config file"),
+        "Got: {en_cfg_parse_err}"
+    );
+
+    let dir_target = temp_dir.join("occupied_dir");
+    fs::create_dir_all(&dir_target).unwrap();
+    let en_atomic_err = write_json_atomic_locale(&dir_target, b"{}", UiLocale::En).unwrap_err();
+    assert!(
+        en_atomic_err.starts_with("Failed to atomically replace file"),
+        "Got: {en_atomic_err}"
+    );
+
+    // 5. Clipboard DIB decoder errors in English.
+    let short_dib_err = decode_dib_to_rgba_locale(&[0u8; 12], UiLocale::En).unwrap_err();
+    assert_eq!(short_dib_err, "Clipboard DIB header is too short.");
+
+    let mut bad_bisize = vec![0u8; 44];
+    bad_bisize[0..4].copy_from_slice(&12u32.to_le_bytes());
+    let bisize_err = decode_dib_to_rgba_locale(&bad_bisize, UiLocale::En).unwrap_err();
+    assert_eq!(bisize_err, "Invalid DIB header size (biSize=12)");
+
+    // 6. OCR manifest, SHA-256, and storage deletion errors in English.
+    let semver_err = SemVer::parse_locale("1.2.x", UiLocale::En).unwrap_err();
+    assert_eq!(semver_err, "Invalid semantic version: 1.2.x");
+
+    let sha_err = normalize_optional_sha256_locale(Some("not-a-sha"), UiLocale::En).unwrap_err();
+    assert!(sha_err.contains("SHA-256"));
+    assert_eq!(sha_err, "Invalid SHA-256 hash string: not-a-sha");
+
+    let scheme_err =
+        fetch_and_cache_remote_manifest_locale("http://example.com/manifest.json", &temp_dir, UiLocale::En)
+            .unwrap_err();
+    assert!(scheme_err.starts_with("Catalog URL must start with https://"));
+
+    let del_err =
+        delete_installed_model_dir_locale(&temp_dir, "../escape", UiLocale::En).unwrap_err();
+    assert_eq!(
+        del_err,
+        "Refused deletion due to invalid model ID: ../escape"
+    );
 }

@@ -20,25 +20,42 @@ use eframe::egui;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
+use crate::i18n::{self, OcrSourceKind, UiLocale};
 pub use crate::ocr::downloader::spawn_ocr_model_download;
 use crate::ocr::engine_manga::MangaOcrBackend;
 use crate::ocr::engine_ocrs::OcrsBackend;
 use crate::ocr::engine_paddle::PaddleCtcBackend;
 pub use crate::ocr::manifest::{
     DEFAULT_OCR_MODEL_ID, LineJoinMode, ModelsManifest, OcrEngineType, OcrModelCatalogEntry,
-    fetch_and_cache_remote_manifest, is_newer_version, is_safe_model_id, load_effective_manifest,
+    fetch_and_cache_remote_manifest_locale, is_newer_version, is_safe_model_id,
+    load_effective_manifest,
 };
 pub use crate::ocr::storage::{
-    InstalledModelConfig, InstalledOcrModel, delete_installed_model_dir, is_ocr_model_ready,
-    list_ready_installed_models, load_ready_model_config_from_model_dir, resolve_models_dir,
+    InstalledModelConfig, InstalledOcrModel, delete_installed_model_dir_locale,
+    is_ocr_model_ready, list_ready_installed_models,
+    load_ready_model_config_from_model_dir_locale, resolve_models_dir_locale,
 };
+
+#[cfg(test)]
+use crate::ocr::storage::resolve_models_dir;
 
 #[cfg(test)]
 const TIGHT_CROP_BORDER_PAD_PX: u32 = 16;
 
 pub trait OcrEngineBackend: Send {
     fn model_id(&self) -> &str;
-    fn recognize_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> Result<String, String>;
+    fn recognize_rgba_locale(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        locale: UiLocale,
+    ) -> Result<String, String>;
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn recognize_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> Result<String, String> {
+        self.recognize_rgba_locale(width, height, rgba, UiLocale::Ja)
+    }
 }
 
 #[cfg(test)]
@@ -80,14 +97,18 @@ pub fn inspect_ocr_models(app_dir_override: Option<&Path>) -> OcrModelAvailabili
     }
 }
 
+#[allow(dead_code)]
 pub fn open_models_root_directory(models_dir: &Path) -> Result<PathBuf, String> {
+    open_models_root_directory_locale(models_dir, UiLocale::Ja)
+}
+
+pub fn open_models_root_directory_locale(
+    models_dir: &Path,
+    locale: UiLocale,
+) -> Result<PathBuf, String> {
     let dir = models_dir.to_path_buf();
-    fs::create_dir_all(&dir).map_err(|e| {
-        format!(
-            "モデル配置フォルダ {} の作成に失敗しました: {e}",
-            dir.display()
-        )
-    })?;
+    fs::create_dir_all(&dir)
+        .map_err(|e| i18n::format_ocr_create_models_dir_err(&dir.display(), &e, locale))?;
 
     let op_w: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
     let dir_str = dir.to_string_lossy();
@@ -105,10 +126,10 @@ pub fn open_models_root_directory(models_dir: &Path) -> Result<PathBuf, String> 
         )
     };
     if (res as isize) <= 32 {
-        return Err(format!(
-            "エクスプローラーでフォルダ {} を開けませんでした (code={})",
-            dir.display(),
-            res as isize
+        return Err(i18n::format_ocr_open_explorer_err(
+            &dir.display(),
+            res as isize,
+            locale,
         ));
     }
     Ok(dir)
@@ -116,18 +137,29 @@ pub fn open_models_root_directory(models_dir: &Path) -> Result<PathBuf, String> 
 
 /// Pads tight crops by `border_pad_px` using median perimeter RGB color (compositing non-opaque alpha onto white)
 /// and upscales tiny crops (`padded_h < 64 || padded_w < 160`) by 2x via bilinear/triangle filtering.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn preprocess_crop_for_ocr_with_pad(
     width: u32,
     height: u32,
     rgba: &[u8],
     border_pad_px: u32,
 ) -> Result<(u32, u32, Vec<u8>), String> {
+    preprocess_crop_for_ocr_with_pad_locale(width, height, rgba, border_pad_px, UiLocale::Ja)
+}
+
+pub fn preprocess_crop_for_ocr_with_pad_locale(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    border_pad_px: u32,
+    locale: UiLocale,
+) -> Result<(u32, u32, Vec<u8>), String> {
     let expected_len = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| "画像サイズが不正です。".to_string())?;
+        .ok_or_else(|| i18n::ocr_err_invalid_image_dimensions(locale).to_string())?;
     if width == 0 || height == 0 || rgba.len() != expected_len {
-        return Err("OCR対象の画像バッファが空または不正なサイズです。".to_string());
+        return Err(i18n::ocr_err_empty_or_invalid_image_buffer(locale).to_string());
     }
 
     let w = width as usize;
@@ -209,7 +241,7 @@ pub fn preprocess_crop_for_ocr_with_pad(
 
     if (padded_h < 64 || padded_w < 160) && padded_w * 2 <= 4096 && padded_h * 2 <= 4096 {
         let img = image::RgbaImage::from_raw(padded_w, padded_h, padded)
-            .ok_or_else(|| "OCR前処理画像の構築に失敗しました。".to_string())?;
+            .ok_or_else(|| i18n::ocr_err_build_preprocessed_image(locale).to_string())?;
         let upscaled = image::imageops::resize(
             &img,
             padded_w * 2,
@@ -440,12 +472,14 @@ struct CachedBackendSession {
 fn build_session_cache_key(
     model_dir: &Path,
     cfg: &InstalledModelConfig,
+    locale: UiLocale,
 ) -> Result<SessionCacheKey, String> {
     let mut files = Vec::with_capacity(cfg.installed_files.len());
     for rec in &cfg.installed_files {
         let fpath = model_dir.join(&rec.filename);
-        let meta = fs::metadata(&fpath)
-            .map_err(|e| format!("モデルファイル {} が読み込めません: {e}", fpath.display()))?;
+        let meta = fs::metadata(&fpath).map_err(|e| {
+            i18n::format_ocr_cannot_read_model_file(&fpath.display(), &e, locale)
+        })?;
         files.push((fpath, meta.len(), meta.modified().ok()));
     }
     Ok(SessionCacheKey {
@@ -458,19 +492,19 @@ fn build_session_cache_key(
 fn create_backend_for_config(
     model_dir: &Path,
     cfg: &InstalledModelConfig,
+    locale: UiLocale,
 ) -> Result<Box<dyn OcrEngineBackend>, String> {
     match cfg.engine_type {
-        OcrEngineType::Ocrs => Ok(Box::new(OcrsBackend::load(model_dir, cfg)?)),
-        OcrEngineType::PaddleCtc => {
-            Ok(Box::new(PaddleCtcBackend::from_installed(model_dir, cfg)?))
+        OcrEngineType::Ocrs => Ok(Box::new(OcrsBackend::load_locale(model_dir, cfg, locale)?)),
+        OcrEngineType::PaddleCtc => Ok(Box::new(PaddleCtcBackend::from_installed_locale(
+            model_dir, cfg, locale,
+        )?)),
+        OcrEngineType::MangaOcr => Ok(Box::new(MangaOcrBackend::from_installed_locale(
+            model_dir, cfg, locale,
+        )?)),
+        OcrEngineType::Unsupported => {
+            Err(i18n::format_ocr_unsupported_engine_for_model(&cfg.id, locale))
         }
-        OcrEngineType::MangaOcr => {
-            Ok(Box::new(MangaOcrBackend::from_installed(model_dir, cfg)?))
-        }
-        OcrEngineType::Unsupported => Err(format!(
-            "モデル {} のOCRエンジン形式はこのバージョンでは非対応です。",
-            cfg.id
-        )),
     }
 }
 
@@ -481,9 +515,10 @@ fn run_single_resident_ocr(
     width: u32,
     height: u32,
     rgba: &[u8],
+    locale: UiLocale,
 ) -> Result<String, String> {
-    let cfg = load_ready_model_config_from_model_dir(model_dir, model_id)?;
-    let desired_key = build_session_cache_key(model_dir, &cfg)?;
+    let cfg = load_ready_model_config_from_model_dir_locale(model_dir, model_id, locale)?;
+    let desired_key = build_session_cache_key(model_dir, &cfg, locale)?;
 
     let reuse_cached = cached_session
         .as_ref()
@@ -493,7 +528,7 @@ fn run_single_resident_ocr(
         // CRITICAL: Drop any previously cached backend BEFORE loading the next ONNX model into RAM
         // so `"onnx-ocr-worker"` never holds two model sessions simultaneously.
         *cached_session = None;
-        let backend = create_backend_for_config(model_dir, &cfg)?;
+        let backend = create_backend_for_config(model_dir, &cfg, locale)?;
         *cached_session = Some(CachedBackendSession {
             key: desired_key,
             backend,
@@ -502,8 +537,10 @@ fn run_single_resident_ocr(
 
     let session = cached_session
         .as_ref()
-        .ok_or_else(|| "OCRエンジンセッションが未初期化です。".to_string())?;
-    session.backend.recognize_rgba(width, height, rgba)
+        .ok_or_else(|| i18n::ocr_err_session_uninitialized(locale).to_string())?;
+    session
+        .backend
+        .recognize_rgba_locale(width, height, rgba, locale)
 }
 
 pub enum OcrWorkerCommand {
@@ -513,7 +550,8 @@ pub enum OcrWorkerCommand {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
-        source_label: &'static str,
+        source: OcrSourceKind,
+        locale: UiLocale,
         ctx: egui::Context,
     },
     InvalidateModel {
@@ -540,7 +578,7 @@ pub enum OcrWorkerEvent {
     },
     ManifestUpdateFinished(Result<ModelsManifest, String>),
     InferenceFinished {
-        source_label: &'static str,
+        source: OcrSourceKind,
         result: Result<String, String>,
     },
 }
@@ -569,7 +607,8 @@ pub fn spawn_ocr_worker(
                         width,
                         height,
                         rgba,
-                        source_label,
+                        source,
+                        locale,
                         ctx,
                     } => {
                         let result = run_single_resident_ocr(
@@ -579,9 +618,10 @@ pub fn spawn_ocr_worker(
                             width,
                             height,
                             &rgba,
+                            locale,
                         );
                         let _ = worker_evt_tx.send(OcrWorkerEvent::InferenceFinished {
-                            source_label,
+                            source,
                             result,
                         });
                         if !window_hidden.load(Ordering::SeqCst) {
@@ -612,13 +652,14 @@ pub fn spawn_remote_manifest_check(
     manifest_url: String,
     models_dir: PathBuf,
     window_hidden: Arc<AtomicBool>,
+    locale: UiLocale,
     ctx: egui::Context,
     evt_tx: Sender<OcrWorkerEvent>,
 ) {
     let _ = thread::Builder::new()
         .name("ocr-manifest-updater".to_string())
         .spawn(move || {
-            let res = fetch_and_cache_remote_manifest(&manifest_url, &models_dir);
+            let res = fetch_and_cache_remote_manifest_locale(&manifest_url, &models_dir, locale);
             let _ = evt_tx.send(OcrWorkerEvent::ManifestUpdateFinished(res));
             if !window_hidden.load(Ordering::SeqCst) {
                 ctx.request_repaint();

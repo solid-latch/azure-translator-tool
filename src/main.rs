@@ -7,6 +7,7 @@ mod capture;
 mod config;
 mod credentials;
 mod history;
+mod i18n;
 mod icons;
 mod languages;
 mod ocr;
@@ -54,7 +55,7 @@ fn main() -> eframe::Result<()> {
         None => AppConfig::default(),
     };
 
-    let quota_store = match QuotaStore::new_default() {
+    let quota_store = match QuotaStore::new_default_locale(config.app_language) {
         Ok(qs) => Some(qs),
         Err(err) => {
             if startup_warning.is_none() {

@@ -1,13 +1,14 @@
 use eframe::egui::{self, Align, FontId, Layout, Rect, Sense, TextStyle, Ui, UiBuilder};
 
 use crate::config::SplitOrientation;
+use crate::i18n;
 use crate::icons::{
     SWAP_ICON_BTN_SIZE, ToolbarIcon, language_swap_icon_button, language_swap_icon_button_sized,
-    query_mode_menu_row, ratio_reset_badge_button, toolbar_icon_button,
+    query_mode_menu_row_locale, ratio_reset_badge_button, toolbar_icon_button,
 };
 use crate::languages::{
-    AUTO_LANG_CODE, build_source_dropdown_groups, build_target_dropdown_groups,
-    language_display_name,
+    AUTO_LANG_CODE, build_source_dropdown_groups_locale, build_target_dropdown_groups_locale,
+    language_display_name_locale,
 };
 use crate::routing::QueryMode;
 
@@ -75,7 +76,8 @@ impl TranslatorApp {
         swap_rect: egui::Rect,
         target_rect: egui::Rect,
     ) -> RenderedLanguagePairRects {
-        let ui_lang = self.config.ui_language.clone();
+        let pinned_base_target = self.config.ui_language.clone();
+        let locale = self.config.app_language;
         let row_h = source_rect.height();
         let btn_padding = if row_h <= 26.5 {
             egui::vec2(6.0, 3.0)
@@ -87,7 +89,7 @@ impl TranslatorApp {
         let source_combo_rect = {
             let combo_w = source_rect.width();
             let (src_priority_group, src_remaining_group) =
-                build_source_dropdown_groups(&self.config.priority_languages, &ui_lang);
+                build_source_dropdown_groups_locale(&self.config.priority_languages, locale);
             let mut next_source_lang = self.source_lang.clone();
             let mut source_ui = ui.new_child(
                 UiBuilder::new()
@@ -104,13 +106,13 @@ impl TranslatorApp {
                     .width(combo_w)
                     .truncate()
                     .height(340.0)
-                    .selected_text(language_display_name(&next_source_lang, &ui_lang))
+                    .selected_text(language_display_name_locale(&next_source_lang, locale))
                     .show_ui(&mut source_ui, |popup_ui| {
                         popup_ui.set_min_width(220.0);
                         popup_ui.selectable_value(
                             &mut next_source_lang,
                             AUTO_LANG_CODE.to_string(),
-                            language_display_name(AUTO_LANG_CODE, &ui_lang),
+                            language_display_name_locale(AUTO_LANG_CODE, locale),
                         );
                         if !src_priority_group.is_empty() {
                             popup_ui.separator();
@@ -118,7 +120,7 @@ impl TranslatorApp {
                                 popup_ui.selectable_value(
                                     &mut next_source_lang,
                                     info.code.to_string(),
-                                    language_display_name(info.code, &ui_lang),
+                                    language_display_name_locale(info.code, locale),
                                 );
                             }
                         }
@@ -128,7 +130,7 @@ impl TranslatorApp {
                                 popup_ui.selectable_value(
                                     &mut next_source_lang,
                                     info.code.to_string(),
-                                    language_display_name(info.code, &ui_lang),
+                                    language_display_name_locale(info.code, locale),
                                 );
                             }
                         }
@@ -141,9 +143,9 @@ impl TranslatorApp {
                     self.save_config();
                 }
             }
-            src_combo_resp.on_hover_text(format!(
-                "翻訳元言語: {}",
-                language_display_name(&self.source_lang, &ui_lang)
+            src_combo_resp.on_hover_text(i18n::format_source_lang_tooltip(
+                language_display_name_locale(&self.source_lang, locale),
+                locale,
             ));
             rect
         };
@@ -177,7 +179,11 @@ impl TranslatorApp {
         let target_combo_rect = {
             let combo_w = target_rect.width();
             let (top_ui_lang, tgt_priority_group, tgt_remaining_group) =
-                build_target_dropdown_groups(&ui_lang, &self.config.priority_languages);
+                build_target_dropdown_groups_locale(
+                    &pinned_base_target,
+                    &self.config.priority_languages,
+                    locale,
+                );
             let mut next_target_lang = self.target_lang.clone();
             let mut target_ui = ui.new_child(
                 UiBuilder::new()
@@ -194,13 +200,13 @@ impl TranslatorApp {
                     .width(combo_w)
                     .truncate()
                     .height(340.0)
-                    .selected_text(language_display_name(&next_target_lang, &ui_lang))
+                    .selected_text(language_display_name_locale(&next_target_lang, locale))
                     .show_ui(&mut target_ui, |popup_ui| {
                         popup_ui.set_min_width(220.0);
                         popup_ui.selectable_value(
                             &mut next_target_lang,
                             top_ui_lang.code.to_string(),
-                            language_display_name(top_ui_lang.code, &ui_lang),
+                            language_display_name_locale(top_ui_lang.code, locale),
                         );
                         if !tgt_priority_group.is_empty() {
                             popup_ui.separator();
@@ -208,7 +214,7 @@ impl TranslatorApp {
                                 let item_resp = popup_ui.selectable_value(
                                     &mut next_target_lang,
                                     info.code.to_string(),
-                                    language_display_name(info.code, &ui_lang),
+                                    language_display_name_locale(info.code, locale),
                                 );
                                 if idx == 0 {
                                     target_first_priority_item_rect = item_resp.rect;
@@ -221,7 +227,7 @@ impl TranslatorApp {
                                 popup_ui.selectable_value(
                                     &mut next_target_lang,
                                     info.code.to_string(),
-                                    language_display_name(info.code, &ui_lang),
+                                    language_display_name_locale(info.code, locale),
                                 );
                             }
                         }
@@ -234,9 +240,9 @@ impl TranslatorApp {
                     self.save_config();
                 }
             }
-            tgt_combo_resp.on_hover_text(format!(
-                "翻訳先言語: {}",
-                language_display_name(&self.target_lang, &ui_lang)
+            tgt_combo_resp.on_hover_text(i18n::format_target_lang_tooltip(
+                language_display_name_locale(&self.target_lang, locale),
+                locale,
             ));
             rect
         };
@@ -273,6 +279,7 @@ impl TranslatorApp {
 
             // Step A — Left Fixed Cluster:
             // [SplitLeftRight] [SplitTopBottom] [50:50] [AutoResizeWindow] | [QueryModeIcon] [PairLock]
+            let locale = self.config.app_language;
             let left_cluster_right_x = {
                 let mut left_ui = ui.new_child(
                     UiBuilder::new()
@@ -284,14 +291,14 @@ impl TranslatorApp {
                 let dark = self.config.dark_mode;
 
                 if toolbar_icon_button(&mut left_ui, ToolbarIcon::SplitLeftRight, dark, is_lr)
-                    .on_hover_text("左右分割 (ワイド) — 長文の入力・対訳比較向け")
+                    .on_hover_text(i18n::split_lr_tooltip(locale))
                     .clicked()
                 {
                     self.switch_orientation(ctx, SplitOrientation::LeftRight);
                 }
 
                 if toolbar_icon_button(&mut left_ui, ToolbarIcon::SplitTopBottom, dark, !is_lr)
-                    .on_hover_text("上下分割 (コンパクト) — 単語・短文の辞書引き向け")
+                    .on_hover_text(i18n::split_tb_tooltip(locale))
                     .clicked()
                 {
                     self.switch_orientation(ctx, SplitOrientation::TopBottom);
@@ -301,8 +308,10 @@ impl TranslatorApp {
                 let first_pct = (active_ratio * 100.0).round() as i32;
                 let second_pct = 100 - first_pct;
                 if ratio_reset_badge_button(&mut left_ui, dark, active_ratio)
-                    .on_hover_text(format!(
-                        "現在の分割比率 {first_pct}:{second_pct} — クリックで 50:50 にリセット"
+                    .on_hover_text(i18n::format_split_ratio_reset_tooltip(
+                        first_pct,
+                        second_pct,
+                        locale,
                     ))
                     .clicked()
                 {
@@ -310,18 +319,16 @@ impl TranslatorApp {
                     self.save_config();
                 }
 
-                let auto_resize_state = if self.config.auto_resize_window {
-                    "ON"
-                } else {
-                    "OFF"
-                };
                 if toolbar_icon_button(
                     &mut left_ui,
                     ToolbarIcon::AutoResizeWindow,
                     dark,
                     self.config.auto_resize_window,
                 )
-                .on_hover_text(format!("切替時に窓幅も連動: {auto_resize_state}"))
+                .on_hover_text(i18n::format_auto_resize_tooltip(
+                    self.config.auto_resize_window,
+                    locale,
+                ))
                 .clicked()
                 {
                     self.config.auto_resize_window = !self.config.auto_resize_window;
@@ -355,11 +362,12 @@ impl TranslatorApp {
                         popup_ui.set_min_width(220.0);
                         popup_ui.style_mut().spacing.item_spacing.y = 3.0;
                         for mode_opt in QueryMode::ALL {
-                            if query_mode_menu_row(
+                            if query_mode_menu_row_locale(
                                 popup_ui,
                                 mode_opt,
                                 self.query_mode == mode_opt,
                                 dark,
+                                locale,
                             )
                             .clicked()
                             {
@@ -370,19 +378,21 @@ impl TranslatorApp {
                     },
                 );
                 if !left_ui.memory(|mem| mem.is_popup_open(mode_popup_id)) {
-                    let mode_tooltip = format!(
-                        "翻訳・辞書モード: {}\n{}",
-                        self.query_mode.label(),
-                        self.query_mode.tooltip()
+                    let mode_tooltip = i18n::format_query_mode_button_tooltip(
+                        self.query_mode.label_locale(locale),
+                        self.query_mode.tooltip_locale(locale),
+                        locale,
                     );
                     mode_btn_raw.on_hover_text(mode_tooltip);
                 }
 
-                let lock_tooltip = if self.config.pair_locked {
-                    "言語ペア固定: オン（ウィンドウを閉じても翻訳元・翻訳先を保持します）"
-                } else {
-                    "言語ペア固定: オフ（ウィンドウを閉じると「自動 → アプリ設定言語」に戻ります）"
-                };
+                let base_target_name =
+                    language_display_name_locale(&self.config.ui_language, locale);
+                let lock_tooltip = i18n::format_pair_lock_tooltip(
+                    self.config.pair_locked,
+                    base_target_name,
+                    locale,
+                );
                 let pair_lock_response = toolbar_icon_button(
                     &mut left_ui,
                     ToolbarIcon::PairLock {
@@ -415,13 +425,11 @@ impl TranslatorApp {
                 );
                 let dark = self.config.dark_mode;
                 let gear_needs_attention = self.settings_gear_needs_attention();
-                let gear_tooltip = if self.has_saved_api_key {
-                    "設定 (外観・常駐・ホットキー・OCR・Azure APIキー・月次クォータ)"
-                } else if self.config.ocr_only_mode {
-                    "設定 (外観・常駐・ホットキー・OCR・Azure APIキー・月次クォータ) — OCRのみモード中"
-                } else {
-                    "設定 (外観・常駐・ホットキー・OCR・Azure APIキー・月次クォータ) — APIキー未設定"
-                };
+                let gear_tooltip = i18n::settings_gear_tooltip(
+                    self.has_saved_api_key,
+                    self.config.ocr_only_mode,
+                    locale,
+                );
                 let gear_resp = toolbar_icon_button(
                     &mut right_ui,
                     ToolbarIcon::SettingsGear {
@@ -445,18 +453,16 @@ impl TranslatorApp {
                     }
                 }
 
-                let pin_state = if self.config.always_on_top {
-                    "ON"
-                } else {
-                    "OFF"
-                };
                 let pin_resp = toolbar_icon_button(
                     &mut right_ui,
                     ToolbarIcon::AlwaysOnTopPin,
                     dark,
                     self.config.always_on_top,
                 )
-                .on_hover_text(format!("最前面固定: {pin_state}"));
+                .on_hover_text(i18n::format_always_on_top_tooltip(
+                    self.config.always_on_top,
+                    locale,
+                ));
                 if pin_resp.clicked() {
                     self.config.always_on_top = !self.config.always_on_top;
                     let level = if self.config.always_on_top {
@@ -468,11 +474,7 @@ impl TranslatorApp {
                     self.save_config();
                 }
 
-                let theme_tooltip = if dark {
-                    "テーマ切替: 現在 Dark (クリックで Light)"
-                } else {
-                    "テーマ切替: 現在 Light (クリックで Dark)"
-                };
+                let theme_tooltip = i18n::theme_toggle_tooltip(dark, locale);
                 let theme_toggle_response = toolbar_icon_button(
                     &mut right_ui,
                     ToolbarIcon::ThemeToggle { dark_mode: dark },

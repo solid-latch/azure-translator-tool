@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::i18n::font_family_display_name;
+use crate::i18n::{self, UiLocale, unassigned_hotkey_label};
 use crate::languages::{
     AUTO_LANG_CODE, DEFAULT_FALLBACK_TARGET_LANG, DEFAULT_PRIORITY_LANGS, DEFAULT_UI_LANGUAGE,
     canonical_lang_code, canonical_source_code,
@@ -83,12 +85,17 @@ impl HotkeyBinding {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn format_display(&self) -> String {
+        self.format_display_locale(UiLocale::Ja)
+    }
+
+    pub fn format_display_locale(&self, locale: UiLocale) -> String {
         if !self.is_valid_combo() {
-            return "未設定".to_string();
+            return unassigned_hotkey_label(locale).to_string();
         }
         let Some(key_name) = self.vk.and_then(hotkey_vk_display_name) else {
-            return "未設定".to_string();
+            return unassigned_hotkey_label(locale).to_string();
         };
         let mut parts: Vec<&str> = Vec::with_capacity(5);
         if self.ctrl {
@@ -170,6 +177,8 @@ fn default_target_lang() -> String {
 pub struct AppConfig {
     pub azure_endpoint: String,
     pub azure_region: String,
+    #[serde(default)]
+    pub app_language: UiLocale,
     #[serde(default = "default_ui_language")]
     pub ui_language: String,
     #[serde(default = "default_fallback_target_lang")]
@@ -212,6 +221,7 @@ impl Default for AppConfig {
         Self {
             azure_endpoint: DEFAULT_AZURE_ENDPOINT.to_string(),
             azure_region: String::new(),
+            app_language: UiLocale::Ja,
             ui_language: default_ui_language(),
             fallback_target_lang: default_fallback_target_lang(),
             priority_languages: default_priority_languages(),
@@ -365,30 +375,35 @@ fn clamp_or_default(val: f32, min: f32, max: f32, default: f32) -> f32 {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn resolve_portable_app_dir() -> Result<PathBuf, String> {
+    resolve_portable_app_dir_locale(UiLocale::Ja)
+}
+
+pub fn resolve_portable_app_dir_locale(locale: UiLocale) -> Result<PathBuf, String> {
     let exe_path = std::env::current_exe()
-        .map_err(|e| format!("実行ファイルパスの取得に失敗しました: {e}"))?;
+        .map_err(|e| i18n::format_storage_exe_path_err(&e, locale))?;
     let dir = exe_path
         .parent()
-        .ok_or_else(|| "実行ファイルの親ディレクトリを特定できません".to_string())?
+        .ok_or_else(|| i18n::storage_exe_parent_dir_err(locale).to_string())?
         .to_path_buf();
-    fs::create_dir_all(&dir).map_err(|e| {
-        format!(
-            "設定ディレクトリ {} の作成に失敗しました: {e}",
-            dir.display()
-        )
-    })?;
+    fs::create_dir_all(&dir)
+        .map_err(|e| i18n::format_storage_create_config_dir_err(&dir.display(), &e, locale))?;
     Ok(dir)
 }
 
 pub fn write_json_atomic(target_path: &Path, json_bytes: &[u8]) -> Result<(), String> {
+    write_json_atomic_locale(target_path, json_bytes, UiLocale::Ja)
+}
+
+pub fn write_json_atomic_locale(
+    target_path: &Path,
+    json_bytes: &[u8],
+    locale: UiLocale,
+) -> Result<(), String> {
     if let Some(parent) = target_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "ディレクトリ {} の作成に失敗しました: {e}",
-                parent.display()
-            )
-        })?;
+        fs::create_dir_all(parent)
+            .map_err(|e| i18n::format_storage_create_dir_err(&parent.display(), &e, locale))?;
     }
 
     let file_name = target_path
@@ -399,31 +414,19 @@ pub fn write_json_atomic(target_path: &Path, json_bytes: &[u8]) -> Result<(), St
 
     {
         let mut file = File::create(&tmp_path).map_err(|e| {
-            format!(
-                "一時ファイル {} の作成に失敗しました: {e}",
-                tmp_path.display()
-            )
+            i18n::format_storage_create_temp_file_err(&tmp_path.display(), &e, locale)
         })?;
         file.write_all(json_bytes).map_err(|e| {
-            format!(
-                "一時ファイル {} への書き込みに失敗しました: {e}",
-                tmp_path.display()
-            )
+            i18n::format_storage_write_temp_file_err(&tmp_path.display(), &e, locale)
         })?;
         file.flush().map_err(|e| {
-            format!(
-                "一時ファイル {} のフラッシュに失敗しました: {e}",
-                tmp_path.display()
-            )
+            i18n::format_storage_flush_temp_file_err(&tmp_path.display(), &e, locale)
         })?;
         let _ = file.sync_all();
     }
 
     fs::rename(&tmp_path, target_path).map_err(|e| {
-        format!(
-            "ファイル {} へのアトミック置換に失敗しました: {e}",
-            target_path.display()
-        )
+        i18n::format_storage_atomic_replace_err(&target_path.display(), &e, locale)
     })
 }
 
@@ -434,17 +437,22 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn new_default() -> Result<Self, String> {
-        let dir = resolve_portable_app_dir()?;
-        Self::with_dir(dir)
+        Self::new_default_locale(UiLocale::Ja)
     }
 
+    pub fn new_default_locale(locale: UiLocale) -> Result<Self, String> {
+        let dir = resolve_portable_app_dir_locale(locale)?;
+        Self::with_dir_locale(dir, locale)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn with_dir(dir: PathBuf) -> Result<Self, String> {
-        fs::create_dir_all(&dir).map_err(|e| {
-            format!(
-                "設定ディレクトリ {} の作成に失敗しました: {e}",
-                dir.display()
-            )
-        })?;
+        Self::with_dir_locale(dir, UiLocale::Ja)
+    }
+
+    pub fn with_dir_locale(dir: PathBuf, locale: UiLocale) -> Result<Self, String> {
+        fs::create_dir_all(&dir)
+            .map_err(|e| i18n::format_storage_create_config_dir_err(&dir.display(), &e, locale))?;
         Ok(Self { dir })
     }
 
@@ -457,30 +465,31 @@ impl ConfigStore {
     }
 
     pub fn load(&self) -> Result<AppConfig, String> {
+        self.load_locale(UiLocale::Ja)
+    }
+
+    pub fn load_locale(&self, locale: UiLocale) -> Result<AppConfig, String> {
         let path = self.config_path();
         if !path.exists() {
             return Ok(AppConfig::default());
         }
-        let raw = fs::read_to_string(&path).map_err(|e| {
-            format!(
-                "設定ファイル {} の読み込みに失敗しました: {e}",
-                path.display()
-            )
-        })?;
-        let cfg: AppConfig = serde_json::from_str(&raw).map_err(|e| {
-            format!(
-                "設定ファイル {} のJSON解析に失敗しました: {e}",
-                path.display()
-            )
-        })?;
+        let raw = fs::read_to_string(&path)
+            .map_err(|e| i18n::format_storage_read_config_err(&path.display(), &e, locale))?;
+        let cfg: AppConfig = serde_json::from_str(&raw)
+            .map_err(|e| i18n::format_storage_parse_config_err(&path.display(), &e, locale))?;
         Ok(cfg.sanitized())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn save(&self, config: &AppConfig) -> Result<(), String> {
+        self.save_locale(config, UiLocale::Ja)
+    }
+
+    pub fn save_locale(&self, config: &AppConfig, locale: UiLocale) -> Result<(), String> {
         let clean = config.clone().sanitized();
         let serialized = serde_json::to_string_pretty(&clean)
-            .map_err(|e| format!("設定JSONのシリアライズに失敗しました: {e}"))?;
-        write_json_atomic(&self.config_path(), serialized.as_bytes())
+            .map_err(|e| i18n::format_storage_serialize_config_err(&e, locale))?;
+        write_json_atomic_locale(&self.config_path(), serialized.as_bytes(), locale)
     }
 }
 
@@ -938,5 +947,77 @@ mod tests {
             reloaded.ocr_manifest_url,
             "https://example.com/ocr/models_manifest.json"
         );
+    }
+
+    #[test]
+    fn app_language_persists_defaults_on_missing_and_falls_back_lossily_without_touching_ui_language()
+    {
+        let def = AppConfig::default();
+        assert_eq!(def.app_language, UiLocale::Ja);
+        assert_eq!(def.ui_language, "ja");
+        assert_eq!(
+            def.toggle_window_hotkey.format_display_locale(UiLocale::Ja),
+            "未設定"
+        );
+        assert_eq!(
+            def.toggle_window_hotkey.format_display_locale(UiLocale::En),
+            "Unassigned"
+        );
+
+        let assigned = HotkeyBinding {
+            enabled: true,
+            ctrl: false,
+            alt: true,
+            shift: true,
+            win: false,
+            vk: Some(0x53),
+        };
+        assert_eq!(assigned.format_display_locale(UiLocale::Ja), "Alt + Shift + S");
+        assert_eq!(assigned.format_display_locale(UiLocale::En), "Alt + Shift + S");
+
+        let tmp = TempTestDir::new("app_lang_i18n");
+        let store = ConfigStore::with_dir(tmp.0.clone()).unwrap();
+
+        // 1. Missing `app_language` defaults to `UiLocale::Ja`.
+        fs::write(store.config_path(), r#"{"dark_mode": true}"#).unwrap();
+        let missing_loaded = store.load().unwrap();
+        assert_eq!(missing_loaded.app_language, UiLocale::Ja);
+        assert_eq!(missing_loaded.ui_language, "ja");
+        assert_eq!(missing_loaded.target_lang, "ja");
+
+        // 2. Case-insensitive `"EN"` / `"en-US"` loads as `UiLocale::En` without mutating `ui_language` or unlocked `target_lang`.
+        for raw_en in ["en", "EN", "en-US"] {
+            fs::write(
+                store.config_path(),
+                format!(r#"{{"app_language": "{raw_en}", "ui_language": "ja"}}"#),
+            )
+            .unwrap();
+            let en_loaded = store.load().unwrap();
+            assert_eq!(en_loaded.app_language, UiLocale::En);
+            assert_eq!(en_loaded.ui_language, "ja");
+            assert_eq!(en_loaded.target_lang, "ja");
+            assert_eq!(en_loaded.fallback_target_lang, "en");
+        }
+
+        // 3. Unknown `"app_language"` value falls back lossily to `UiLocale::Ja` without failing `ConfigStore::load()`.
+        fs::write(
+            store.config_path(),
+            r#"{"app_language": "unknown", "azure_region": "japaneast"}"#,
+        )
+        .unwrap();
+        let fallback_loaded = store.load().unwrap();
+        assert_eq!(fallback_loaded.app_language, UiLocale::Ja);
+        assert_eq!(fallback_loaded.azure_region, "japaneast");
+
+        // 4. Saving `UiLocale::En` writes `"app_language": "en"` and zero API key fields.
+        let mut en_cfg = fallback_loaded;
+        en_cfg.app_language = UiLocale::En;
+        store.save(&en_cfg).unwrap();
+        let raw_json = fs::read_to_string(store.config_path()).unwrap();
+        assert!(raw_json.contains(r#""app_language": "en""#));
+        assert!(raw_json.contains(r#""ui_language": "ja""#));
+        assert!(!raw_json.to_ascii_lowercase().contains("api_key"));
+        assert!(!raw_json.to_ascii_lowercase().contains("subscription"));
+        assert_eq!(store.load().unwrap().app_language, UiLocale::En);
     }
 }

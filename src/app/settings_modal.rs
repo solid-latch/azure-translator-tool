@@ -7,15 +7,15 @@ use eframe::egui::{
 
 use crate::config::{
     FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, HotkeyBinding, OCR_DELAY_SECS_MAX,
-    OCR_DELAY_SECS_MIN,
+    OCR_DELAY_SECS_MIN, font_family_display_name,
 };
+use crate::i18n::{self, UiLocale};
 use crate::icons::spinner_arc_points;
 use crate::languages::{
-    LanguageInfo, build_source_dropdown_groups, build_target_dropdown_groups,
-    language_display_name, matches_language_search,
+    LanguageInfo, build_source_dropdown_groups_locale, build_target_dropdown_groups_locale,
+    language_display_name_locale, matches_language_search,
 };
-use crate::ocr::{OcrModelCatalogEntry, is_newer_version, open_models_root_directory};
-use crate::quota::format_chars_with_commas;
+use crate::ocr::{OcrModelCatalogEntry, is_newer_version, open_models_root_directory_locale};
 use crate::tray::HotkeyRegStatus;
 
 use super::{
@@ -29,6 +29,18 @@ const SETTINGS_TAB_GAP: f32 = 6.0;
 const SETTINGS_TAB_BAR_CHROME_HEIGHT: f32 = SETTINGS_TAB_HEIGHT + 6.0 + 1.0 + 8.0;
 
 pub(crate) const SETTINGS_MODAL_WINDOW_ID: &str = "settings_modal_window";
+
+#[inline]
+fn floor_to_pixel(points: f32, ppp: f32) -> f32 {
+    let p = ppp.max(1.0);
+    (points * p).floor() / p
+}
+
+#[inline]
+fn ceil_to_pixel(points: f32, ppp: f32) -> f32 {
+    let p = ppp.max(1.0);
+    (points * p).ceil() / p
+}
 
 fn settings_modal_backdrop(dark: bool) -> Color32 {
     if dark {
@@ -96,7 +108,7 @@ impl TranslatorApp {
         });
 
         let mut open = self.show_settings_modal;
-        let mut window = egui::Window::new("設定")
+        let mut window = egui::Window::new(i18n::settings_window_title(self.config.app_language))
             .id(window_id)
             .open(&mut open)
             .collapsible(false)
@@ -123,6 +135,7 @@ impl TranslatorApp {
         ui: &mut Ui,
         slot: HotkeySlot,
         secondary_reading_fg: Color32,
+        locale: UiLocale,
     ) {
         let is_recording = self.recording_hotkey == Some(slot);
         let (binding, status) = match slot {
@@ -144,7 +157,10 @@ impl TranslatorApp {
                 ui.style_mut().spacing.item_spacing.x = 6.0;
 
                 if ui
-                    .add_enabled(valid_combo, egui::Checkbox::new(&mut enabled, "有効"))
+                    .add_enabled(
+                        valid_combo,
+                        egui::Checkbox::new(&mut enabled, i18n::hotkey_enable_checkbox(locale)),
+                    )
                     .changed()
                 {
                     match slot {
@@ -159,9 +175,9 @@ impl TranslatorApp {
                 }
 
                 let btn_label = if is_recording {
-                    "キーを入力... (Esc中止)".to_string()
+                    i18n::hotkey_recording_prompt(locale).to_string()
                 } else {
-                    binding.format_display()
+                    binding.format_display_locale(locale)
                 };
                 if ui
                     .add_sized(
@@ -180,7 +196,10 @@ impl TranslatorApp {
                 }
 
                 if ui
-                    .add_enabled(valid_combo || is_recording, egui::Button::new("解除"))
+                    .add_enabled(
+                        valid_combo || is_recording,
+                        egui::Button::new(i18n::hotkey_clear_btn(locale)),
+                    )
                     .clicked()
                 {
                     match slot {
@@ -200,11 +219,15 @@ impl TranslatorApp {
 
                 match &status {
                     HotkeyRegStatus::Disabled => {
-                        ui.label(RichText::new("無効").size(11.5).color(secondary_reading_fg));
+                        ui.label(
+                            RichText::new(i18n::hotkey_status_disabled(locale))
+                                .size(11.5)
+                                .color(secondary_reading_fg),
+                        );
                     }
                     HotkeyRegStatus::Registered => {
                         ui.label(
-                            RichText::new("● 登録済み")
+                            RichText::new(i18n::hotkey_status_registered(locale))
                                 .size(11.5)
                                 .color(Color32::from_rgb(34, 197, 94))
                                 .strong(),
@@ -212,7 +235,7 @@ impl TranslatorApp {
                     }
                     HotkeyRegStatus::Failed(reason) => {
                         ui.label(
-                            RichText::new(format!("▲ {reason}"))
+                            RichText::new(format!("▲ {}", reason.message(locale)))
                                 .size(11.5)
                                 .color(Color32::from_rgb(239, 68, 68))
                                 .strong(),
@@ -349,7 +372,7 @@ impl TranslatorApp {
                     painter.text(
                         tab_rect.center(),
                         Align2::CENTER_CENTER,
-                        tab.label(),
+                        tab.label_locale(self.config.app_language),
                         FontId::proportional(12.5),
                         fg,
                     );
@@ -437,14 +460,17 @@ impl TranslatorApp {
             let screen_h = ctx.screen_rect().height();
             let target_body_h = (screen_h - 125.0).clamp(210.0, 480.0);
             let body_top_y = ui.cursor().top();
+            let scroll_avail_w = ui.available_width();
 
             let scroll_out = ScrollArea::vertical()
                 .id_salt(("settings_modal_scroll", self.active_settings_tab))
                 .max_height(target_body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.set_max_width(scroll_avail_w);
                     ui.scope(|ui| {
                         ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 0.0);
+                        let mut locale = self.config.app_language;
 
                         match self.active_settings_tab {
                             SettingsTab::AppearanceTray => {
@@ -454,7 +480,7 @@ impl TranslatorApp {
                             dark,
                             primary_reading_fg,
                             secondary_reading_fg,
-                            "外観・フォント設定",
+                            i18n::settings_appearance_card_title(locale),
                             None,
                             |ui| {
                                 ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
@@ -464,20 +490,61 @@ impl TranslatorApp {
                                     .show(ui, |ui| {
                                         render_settings_grid_label(
                                             ui,
-                                            "日本語フォント",
+                                            i18n::settings_app_language_label(locale),
                                             secondary_reading_fg,
                                         );
-                                        let row1 = ui.horizontal(|ui| {
+                                        let lang_row = ui.horizontal(|ui| {
+                                            let mut next_locale = self.config.app_language;
+                                            let combo_resp = egui::ComboBox::from_id_salt(
+                                                "settings_app_language",
+                                            )
+                                            .width(165.0)
+                                            .selected_text(next_locale.endonym())
+                                            .show_ui(ui, |ui| {
+                                                for &cand in UiLocale::ALL {
+                                                    ui.selectable_value(
+                                                        &mut next_locale,
+                                                        cand,
+                                                        cand.endonym(),
+                                                    );
+                                                }
+                                            })
+                                            .response;
+                                            #[cfg(test)]
+                                            {
+                                                metrics.app_language_combo_rect = combo_resp.rect;
+                                            }
+                                            let _ = combo_resp;
+                                            if next_locale != self.config.app_language {
+                                                self.apply_app_language_change(next_locale);
+                                                locale = self.config.app_language;
+                                                ctx.request_repaint();
+                                            }
+                                        });
+                                        metrics.col2_left_x.push(lang_row.response.rect.min.x);
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            i18n::settings_cjk_font_label(locale),
+                                            secondary_reading_fg,
+                                        );
+                                        ui.horizontal_wrapped(|ui| {
                                             egui::ComboBox::from_id_salt("settings_font_family")
                                                 .width(165.0)
-                                                .selected_text(&self.config.font_family)
+                                                .selected_text(font_family_display_name(
+                                                    &self.config.font_family,
+                                                    locale,
+                                                ))
                                                 .show_ui(ui, |ui| {
                                                     for (label, _) in FONT_CANDIDATES {
                                                         if ui
                                                             .selectable_value(
                                                                 &mut self.config.font_family,
                                                                 (*label).to_string(),
-                                                                *label,
+                                                                font_family_display_name(
+                                                                    label, locale,
+                                                                ),
                                                             )
                                                             .changed()
                                                         {
@@ -488,22 +555,21 @@ impl TranslatorApp {
                                             if ui
                                                 .checkbox(
                                                     &mut self.config.unify_latin_font,
-                                                    "英数字も同フォントで統一",
+                                                    i18n::settings_unify_latin_checkbox(locale),
                                                 )
                                                 .changed()
                                             {
                                                 self.save_config();
                                             }
                                         });
-                                        metrics.col2_left_x.push(row1.response.rect.min.x);
                                         ui.end_row();
 
                                         render_settings_grid_label(
                                             ui,
-                                            "文字サイズ",
+                                            i18n::settings_font_size_label(locale),
                                             secondary_reading_fg,
                                         );
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
                                             let slider_resp = ui.add(
                                                 egui::Slider::new(
                                                     &mut self.config.font_size,
@@ -523,7 +589,9 @@ impl TranslatorApp {
                                             if ui
                                                 .add_enabled(
                                                     is_non_default_size,
-                                                    egui::Button::new("標準 (15px) に戻す"),
+                                                    egui::Button::new(
+                                                        i18n::settings_font_size_reset_btn(locale),
+                                                    ),
                                                 )
                                                 .clicked()
                                             {
@@ -535,7 +603,7 @@ impl TranslatorApp {
 
                                         render_settings_grid_label(
                                             ui,
-                                            "カラーテーマ",
+                                            i18n::settings_color_theme_label(locale),
                                             secondary_reading_fg,
                                         );
                                         ui.horizontal(|ui| {
@@ -562,7 +630,7 @@ impl TranslatorApp {
 
                                         render_settings_grid_label(
                                             ui,
-                                            "ウィンドウ動作",
+                                            i18n::settings_window_behavior_label(locale),
                                             secondary_reading_fg,
                                         );
                                         ui.horizontal_wrapped(|ui| {
@@ -570,7 +638,7 @@ impl TranslatorApp {
                                             if ui
                                                 .checkbox(
                                                     &mut self.config.auto_resize_window,
-                                                    "切替時に窓幅も連動",
+                                                    i18n::settings_sync_width_checkbox(locale),
                                                 )
                                                 .changed()
                                             {
@@ -579,7 +647,7 @@ impl TranslatorApp {
                                             if ui
                                                 .checkbox(
                                                     &mut self.config.always_on_top,
-                                                    "最前面固定",
+                                                    i18n::settings_always_on_top_checkbox(locale),
                                                 )
                                                 .changed()
                                             {
@@ -608,8 +676,8 @@ impl TranslatorApp {
                             dark,
                             primary_reading_fg,
                             secondary_reading_fg,
-                            "常駐・ホットキー設定",
-                            Some("タスクトレイ格納時の動作と、グローバルホットキー (初期値OFF) を設定します。"),
+                            i18n::settings_tray_hotkeys_card_title(locale),
+                            Some(i18n::settings_tray_hotkeys_card_subtitle(locale)),
                             |ui| {
                                 ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
                                 egui::Grid::new("settings_tray_hotkey_grid")
@@ -618,14 +686,14 @@ impl TranslatorApp {
                                     .show(ui, |ui| {
                                         render_settings_grid_label(
                                             ui,
-                                            "閉じるボタン (×)",
+                                            i18n::settings_close_button_label(locale),
                                             secondary_reading_fg,
                                         );
                                         let tray_row1 = ui.horizontal_wrapped(|ui| {
                                             if ui
                                                 .checkbox(
                                                     &mut self.config.close_to_tray,
-                                                    "タスクトレイに格納する (完全終了はトレイ右クリック「終了」から)",
+                                                    i18n::settings_close_to_tray_checkbox(locale),
                                                 )
                                                 .changed()
                                             {
@@ -637,25 +705,27 @@ impl TranslatorApp {
 
                                         render_settings_grid_label(
                                             ui,
-                                            "表示切替ホットキー",
+                                            i18n::settings_toggle_hotkey_label(locale),
                                             secondary_reading_fg,
                                         );
                                         self.render_hotkey_setting_row(
                                             ui,
                                             HotkeySlot::ToggleWindow,
                                             secondary_reading_fg,
+                                            locale,
                                         );
                                         ui.end_row();
 
                                         render_settings_grid_label(
                                             ui,
-                                            "範囲OCRホットキー",
+                                            i18n::settings_ocr_hotkey_label(locale),
                                             secondary_reading_fg,
                                         );
                                         self.render_hotkey_setting_row(
                                             ui,
                                             HotkeySlot::OcrCapture,
                                             secondary_reading_fg,
+                                            locale,
                                         );
                                         ui.end_row();
                                     });
@@ -671,11 +741,13 @@ impl TranslatorApp {
                             dark,
                             primary_reading_fg,
                             secondary_reading_fg,
-                            "翻訳・言語設定",
+                            i18n::settings_languages_card_title(locale),
                             None,
                             |ui| {
                                 ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
                                 let ui_lang = self.config.ui_language.clone();
+                                let base_target_name =
+                                    language_display_name_locale(&ui_lang, locale);
 
                                 egui::Grid::new("settings_translation_lang_grid")
                                     .num_columns(2)
@@ -683,14 +755,15 @@ impl TranslatorApp {
                                     .show(ui, |ui| {
                                         render_settings_grid_label(
                                             ui,
-                                            "自動時の入れ替え先言語",
+                                            i18n::settings_auto_swap_lang_label(locale),
                                             secondary_reading_fg,
                                         );
                                         let fb_row = ui.horizontal(|ui| {
                                             let (_, fb_priority_group, fb_remaining_group) =
-                                                build_target_dropdown_groups(
+                                                build_target_dropdown_groups_locale(
                                                     &ui_lang,
                                                     &self.config.priority_languages,
+                                                    locale,
                                                 );
                                             let mut next_fallback =
                                                 self.config.fallback_target_lang.clone();
@@ -700,9 +773,9 @@ impl TranslatorApp {
                                             .width(185.0)
                                             .truncate()
                                             .height(320.0)
-                                            .selected_text(language_display_name(
+                                            .selected_text(language_display_name_locale(
                                                 &next_fallback,
-                                                &ui_lang,
+                                                locale,
                                             ))
                                             .show_ui(ui, |ui| {
                                                 ui.set_min_width(230.0);
@@ -710,7 +783,9 @@ impl TranslatorApp {
                                                     ui.selectable_value(
                                                         &mut next_fallback,
                                                         info.code.to_string(),
-                                                        language_display_name(info.code, &ui_lang),
+                                                        language_display_name_locale(
+                                                            info.code, locale,
+                                                        ),
                                                     );
                                                 }
                                                 if !fb_priority_group.is_empty()
@@ -722,7 +797,9 @@ impl TranslatorApp {
                                                     ui.selectable_value(
                                                         &mut next_fallback,
                                                         info.code.to_string(),
-                                                        language_display_name(info.code, &ui_lang),
+                                                        language_display_name_locale(
+                                                            info.code, locale,
+                                                        ),
                                                     );
                                                 }
                                             })
@@ -736,7 +813,10 @@ impl TranslatorApp {
                                                 self.save_config();
                                             }
                                             combo_resp.on_hover_text(
-                                                "「翻訳元: 自動 → 翻訳先: アプリ設定言語」の状態で入れ替えボタン（⇄）を押した際、翻訳先に設定される第2言語を選択します。",
+                                                i18n::format_settings_auto_swap_tooltip(
+                                                    base_target_name,
+                                                    locale,
+                                                ),
                                             );
                                         });
                                         metrics.col2_left_x.push(fb_row.response.rect.min.x);
@@ -744,9 +824,10 @@ impl TranslatorApp {
                                     });
 
                                 ui.label(
-                                    RichText::new(
-                                        "※「自動 ⇄ アプリ設定言語」の状態で中央の「⇄」を押すと「アプリ設定言語 ⇄ この言語」に切り替わります。",
-                                    )
+                                    RichText::new(i18n::format_settings_auto_swap_caption(
+                                        base_target_name,
+                                        locale,
+                                    ))
                                     .small()
                                     .color(ui.visuals().weak_text_color()),
                                 );
@@ -757,14 +838,14 @@ impl TranslatorApp {
 
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("プルダウン上位表示言語")
+                                        RichText::new(i18n::settings_priority_header_label(locale))
                                             .strong()
                                             .color(primary_reading_fg),
                                     );
                                     ui.label(
-                                        RichText::new(format!(
-                                            "({}件)",
-                                            self.config.priority_languages.len()
+                                        RichText::new(i18n::format_settings_priority_count(
+                                            self.config.priority_languages.len(),
+                                            locale,
                                         ))
                                         .small()
                                         .color(ui.visuals().weak_text_color()),
@@ -775,12 +856,16 @@ impl TranslatorApp {
                                             let can_restore =
                                                 !self.is_default_priority_languages();
                                             let restore_tooltip =
-                                                "上位表示言語リストを初期設定の主要10言語に戻します。";
+                                                i18n::settings_restore_defaults_tooltip(locale);
                                             let restore_resp = ui
                                                 .add_enabled(
                                                     can_restore,
-                                                    egui::Button::new("初期値に戻す")
-                                                        .min_size(egui::vec2(104.0, 26.0)),
+                                                    egui::Button::new(
+                                                        i18n::settings_restore_defaults_btn(
+                                                            locale,
+                                                        ),
+                                                    )
+                                                    .min_size(egui::vec2(104.0, 26.0)),
                                                 )
                                                 .on_hover_text(restore_tooltip)
                                                 .on_disabled_hover_text(restore_tooltip);
@@ -798,9 +883,9 @@ impl TranslatorApp {
                                 });
 
                                 let (priority_group, remaining_group) =
-                                    build_source_dropdown_groups(
+                                    build_source_dropdown_groups_locale(
                                         &self.config.priority_languages,
-                                        &ui_lang,
+                                        locale,
                                     );
                                 let filtered_available: Vec<&'static LanguageInfo> =
                                     remaining_group
@@ -848,12 +933,35 @@ impl TranslatorApp {
                                             .map(|info| info.code)
                                     });
 
+                                let ppp = ui.ctx().pixels_per_point();
                                 let total_w = ui.available_width();
-                                let center_col_w = 86.0_f32;
-                                let col_gap = 8.0_f32;
-                                let pane_w = ((total_w - center_col_w - col_gap * 2.0) * 0.5)
-                                    .floor()
-                                    .max(150.0);
+                                let center_btn_font = FontId::proportional(12.5);
+                                let max_center_btn_text_w = ui.fonts(|f| {
+                                    [
+                                        i18n::settings_priority_add_btn(locale),
+                                        i18n::settings_priority_remove_btn(locale),
+                                        i18n::settings_priority_up_btn(locale),
+                                        i18n::settings_priority_down_btn(locale),
+                                    ]
+                                    .into_iter()
+                                    .map(|txt| {
+                                        f.layout_no_wrap(
+                                            txt.to_string(),
+                                            center_btn_font.clone(),
+                                            Color32::WHITE,
+                                        )
+                                        .size()
+                                        .x
+                                    })
+                                    .fold(0.0_f32, f32::max)
+                                });
+                                let center_col_w =
+                                    ceil_to_pixel((max_center_btn_text_w + 18.0).max(86.0), ppp);
+                                let col_gap = ceil_to_pixel(8.0_f32, ppp);
+                                let pane_w = floor_to_pixel(
+                                    ((total_w - center_col_w - col_gap * 2.0) * 0.5).max(150.0),
+                                    ppp,
+                                );
                                 let top_strip_h = 28.0_f32;
                                 let strip_gap_y = 6.0_f32;
                                 let list_h = 188.0_f32;
@@ -908,9 +1016,13 @@ impl TranslatorApp {
                                                         top_strip_h,
                                                     ));
                                                     ui.label(
-                                                        RichText::new("上位に表示（上から順）")
-                                                            .size(12.0)
-                                                            .color(secondary_reading_fg),
+                                                        RichText::new(
+                                                            i18n::settings_priority_left_header(
+                                                                locale,
+                                                            ),
+                                                        )
+                                                        .size(12.0)
+                                                        .color(secondary_reading_fg),
                                                     );
                                                 },
                                             );
@@ -960,7 +1072,7 @@ impl TranslatorApp {
                                                                     |ui| {
                                                                         ui.label(
                                                                             RichText::new(
-                                                                                "（上位表示なし）",
+                                                                                i18n::settings_priority_empty_label(locale),
                                                                             )
                                                                             .small()
                                                                             .color(
@@ -985,9 +1097,9 @@ impl TranslatorApp {
                                                                                 selected_priority_idx
                                                                                     == Some(idx);
                                                                             let disp_name =
-                                                                                language_display_name(
+                                                                                language_display_name_locale(
                                                                                     info.code,
-                                                                                    &ui_lang,
+                                                                                    locale,
                                                                                 );
                                                                             let row_label =
                                                                                 format!(
@@ -1061,13 +1173,15 @@ impl TranslatorApp {
                                             ui.add_space(top_pad);
                                             ui.style_mut().spacing.item_spacing.y = 6.0;
 
-                                            let add_tooltip = "選択した対応言語を上位リストの末尾に追加します（ダブルクリックでも追加可能）";
+                                            let add_tooltip =
+                                                i18n::settings_priority_add_tooltip(locale);
                                             let add_resp = ui
                                                 .add_enabled(
                                                     selected_available_code.is_some(),
-                                                    egui::Button::new("← 追加").min_size(
-                                                        egui::vec2(center_col_w, 26.0),
-                                                    ),
+                                                    egui::Button::new(
+                                                        i18n::settings_priority_add_btn(locale),
+                                                    )
+                                                    .min_size(egui::vec2(center_col_w, 26.0)),
                                                 )
                                                 .on_hover_text(add_tooltip)
                                                 .on_disabled_hover_text(add_tooltip);
@@ -1081,13 +1195,15 @@ impl TranslatorApp {
                                                 pending_add_code = Some(code.to_string());
                                             }
 
-                                            let remove_tooltip = "選択した言語を上位リストから外し、通常の名前順リストへ戻します（ダブルクリックでも除外可能）";
+                                            let remove_tooltip =
+                                                i18n::settings_priority_remove_tooltip(locale);
                                             let remove_resp = ui
                                                 .add_enabled(
                                                     selected_priority_idx.is_some(),
-                                                    egui::Button::new("除外 →").min_size(
-                                                        egui::vec2(center_col_w, 26.0),
-                                                    ),
+                                                    egui::Button::new(
+                                                        i18n::settings_priority_remove_btn(locale),
+                                                    )
+                                                    .min_size(egui::vec2(center_col_w, 26.0)),
                                                 )
                                                 .on_hover_text(remove_tooltip)
                                                 .on_disabled_hover_text(remove_tooltip);
@@ -1107,13 +1223,14 @@ impl TranslatorApp {
                                             let can_move_up = selected_priority_idx
                                                 .is_some_and(|idx| idx > 0);
                                             let up_tooltip =
-                                                "選択した上位言語の表示順を1つ上へ移動します";
+                                                i18n::settings_priority_up_tooltip(locale);
                                             let up_resp = ui
                                                 .add_enabled(
                                                     can_move_up,
-                                                    egui::Button::new("↑ 上へ").min_size(
-                                                        egui::vec2(center_col_w, 26.0),
-                                                    ),
+                                                    egui::Button::new(
+                                                        i18n::settings_priority_up_btn(locale),
+                                                    )
+                                                    .min_size(egui::vec2(center_col_w, 26.0)),
                                                 )
                                                 .on_hover_text(up_tooltip)
                                                 .on_disabled_hover_text(up_tooltip);
@@ -1130,13 +1247,14 @@ impl TranslatorApp {
                                                     idx + 1 < priority_group.len()
                                                 });
                                             let down_tooltip =
-                                                "選択した上位言語の表示順を1つ下へ移動します";
+                                                i18n::settings_priority_down_tooltip(locale);
                                             let down_resp = ui
                                                 .add_enabled(
                                                     can_move_down,
-                                                    egui::Button::new("↓ 下へ").min_size(
-                                                        egui::vec2(center_col_w, 26.0),
-                                                    ),
+                                                    egui::Button::new(
+                                                        i18n::settings_priority_down_btn(locale),
+                                                    )
+                                                    .min_size(egui::vec2(center_col_w, 26.0)),
                                                 )
                                                 .on_hover_text(down_tooltip)
                                                 .on_disabled_hover_text(down_tooltip);
@@ -1185,6 +1303,10 @@ impl TranslatorApp {
                                                     let has_query = !self
                                                         .settings_lang_search_query
                                                         .is_empty();
+                                                    let clear_tip =
+                                                        i18n::settings_lang_search_clear_tooltip(
+                                                            locale,
+                                                        );
                                                     let clear_resp = ui
                                                         .scope(|ui| {
                                                             ui.style_mut()
@@ -1208,10 +1330,8 @@ impl TranslatorApp {
                                                             )
                                                         })
                                                         .inner
-                                                        .on_hover_text("検索キーワードをクリア")
-                                                        .on_disabled_hover_text(
-                                                            "検索キーワードをクリア",
-                                                        );
+                                                        .on_hover_text(clear_tip)
+                                                        .on_disabled_hover_text(clear_tip);
                                                     #[cfg(test)]
                                                     {
                                                         metrics.lang_search_clear_btn_rect =
@@ -1233,7 +1353,11 @@ impl TranslatorApp {
                                                         )
                                                         .id_salt("settings_lang_search_input")
                                                         .margin(search_margin)
-                                                        .hint_text("言語名・よみ・コード検索")
+                                                        .hint_text(
+                                                            i18n::settings_lang_search_placeholder(
+                                                                locale,
+                                                            ),
+                                                        )
                                                         .desired_width(search_inner_w),
                                                     );
                                                     #[cfg(test)]
@@ -1292,7 +1416,7 @@ impl TranslatorApp {
                                                                     |ui| {
                                                                         ui.label(
                                                                             RichText::new(
-                                                                                "（該当する言語がありません）",
+                                                                                i18n::settings_lang_search_empty_label(locale),
                                                                             )
                                                                             .small()
                                                                             .color(
@@ -1317,9 +1441,9 @@ impl TranslatorApp {
                                                                                         info.code,
                                                                                     );
                                                                             let disp_name =
-                                                                                language_display_name(
+                                                                                language_display_name_locale(
                                                                                     info.code,
-                                                                                    &ui_lang,
+                                                                                    locale,
                                                                                 );
                                                                             let resp = ui
                                                                                 .selectable_label(
@@ -1387,8 +1511,8 @@ impl TranslatorApp {
                             dark,
                             primary_reading_fg,
                             secondary_reading_fg,
-                            "OCR動作設定",
-                            Some("範囲OCRのディレイ秒数や、テキスト抽出後の自動動作を設定します。"),
+                            i18n::settings_ocr_behavior_card_title(locale),
+                            Some(i18n::settings_ocr_behavior_card_subtitle(locale)),
                             |ui| {
                                 ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
                                 egui::Grid::new("settings_ocr_behavior_grid")
@@ -1397,7 +1521,7 @@ impl TranslatorApp {
                                     .show(ui, |ui| {
                                         render_settings_grid_label(
                                             ui,
-                                            "ディレイ切り取り",
+                                            i18n::settings_capture_delay_label(locale),
                                             secondary_reading_fg,
                                         );
                                         let delay_row = ui.horizontal_wrapped(|ui| {
@@ -1407,17 +1531,21 @@ impl TranslatorApp {
                                                         &mut self.config.ocr_delay_secs,
                                                         OCR_DELAY_SECS_MIN..=OCR_DELAY_SECS_MAX,
                                                     )
-                                                    .suffix(" 秒"),
+                                                    .suffix(i18n::settings_capture_delay_suffix(
+                                                        locale,
+                                                    )),
                                                 )
                                                 .changed()
                                             {
                                                 self.save_config();
                                             }
                                             ui.label(
-                                                RichText::new(format!(
-                                                    "(トレイ / OCRボタン右クリック: 「{}秒後切り取り」)",
-                                                    self.config.ocr_delay_secs
-                                                ))
+                                                RichText::new(
+                                                    i18n::format_settings_capture_delay_helper(
+                                                        self.config.ocr_delay_secs,
+                                                        locale,
+                                                    ),
+                                                )
                                                 .size(11.5)
                                                 .color(secondary_reading_fg),
                                             );
@@ -1427,7 +1555,7 @@ impl TranslatorApp {
 
                                         render_settings_grid_label(
                                             ui,
-                                            "OCR読取後の動作",
+                                            i18n::settings_after_ocr_label(locale),
                                             secondary_reading_fg,
                                         );
                                         ui.vertical(|ui| {
@@ -1435,7 +1563,9 @@ impl TranslatorApp {
                                             if ui
                                                 .checkbox(
                                                     &mut self.config.ocr_auto_translate,
-                                                    "読み取り完了後に自動で翻訳 / 辞書引きを実行する",
+                                                    i18n::settings_ocr_auto_translate_checkbox(
+                                                        locale,
+                                                    ),
                                                 )
                                                 .changed()
                                             {
@@ -1443,7 +1573,9 @@ impl TranslatorApp {
                                             }
                                             ui.label(
                                                 RichText::new(
-                                                    "※ OFF時は入力欄へのテキスト反映のみで停止 (F0枠節約)",
+                                                    i18n::settings_ocr_auto_translate_caption(
+                                                        locale,
+                                                    ),
                                                 )
                                                 .size(11.5)
                                                 .color(secondary_reading_fg),
@@ -1453,18 +1585,20 @@ impl TranslatorApp {
 
                                         render_settings_grid_label(
                                             ui,
-                                            "抽出時自動コピー",
+                                            i18n::settings_ocr_auto_copy_label(locale),
                                             secondary_reading_fg,
                                         );
-                                        if ui
-                                            .checkbox(
-                                                &mut self.config.ocr_auto_copy,
-                                                "OCR抽出テキストを自動でクリップボードにコピーする",
-                                            )
-                                            .changed()
-                                        {
-                                            self.save_config();
-                                        }
+                                        ui.horizontal_wrapped(|ui| {
+                                            if ui
+                                                .checkbox(
+                                                    &mut self.config.ocr_auto_copy,
+                                                    i18n::settings_ocr_auto_copy_checkbox(locale),
+                                                )
+                                                .changed()
+                                            {
+                                                self.save_config();
+                                            }
+                                        });
                                         ui.end_row();
                                     });
                             },
@@ -1479,27 +1613,72 @@ impl TranslatorApp {
                             dark,
                             primary_reading_fg,
                             secondary_reading_fg,
-                            "OCRモデル管理",
+                            i18n::settings_ocr_models_card_title(locale),
                             None,
                             |ui| {
                                 ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
+                                let ppp = ui.ctx().pixels_per_point();
                                 let card_avail_w = ui.available_width();
-                                let col2_w = (card_avail_w
-                                    - SETTINGS_LABEL_COL_WIDTH
-                                    - SETTINGS_GRID_COL_GAP)
-                                    .max(220.0);
+                                let col2_w = floor_to_pixel(
+                                    card_avail_w
+                                        - SETTINGS_LABEL_COL_WIDTH
+                                        - SETTINGS_GRID_COL_GAP,
+                                    ppp,
+                                )
+                                .max(220.0);
+                                let h_margin_sum = 16.0_f32;
                                 egui::Grid::new("settings_ocr_models_grid")
                                     .num_columns(2)
                                     .spacing([SETTINGS_GRID_COL_GAP, SETTINGS_GRID_ROW_GAP])
                                     .show(ui, |ui| {
                                         render_settings_grid_label(
                                             ui,
-                                            "OCRカタログ",
+                                            i18n::settings_ocr_catalog_label(locale),
                                             secondary_reading_fg,
                                         );
                                         let catalog_row = ui.horizontal(|ui| {
-                                            let check_btn_w = 78.0_f32;
-                                            let gap = 6.0_f32;
+                                            let check_label = if self.ocr_manifest_fetch_in_flight {
+                                                i18n::settings_ocr_catalog_checking_btn(locale)
+                                            } else {
+                                                i18n::settings_ocr_catalog_check_btn(locale)
+                                            };
+                                            let check_font = FontId::proportional(12.5);
+                                            let max_check_text_w = ui.fonts(|f| {
+                                                let w_idle = f
+                                                    .layout_no_wrap(
+                                                        i18n::settings_ocr_catalog_check_btn(
+                                                            locale,
+                                                        )
+                                                        .to_string(),
+                                                        check_font.clone(),
+                                                        Color32::WHITE,
+                                                    )
+                                                    .size()
+                                                    .x;
+                                                let w_checking = f
+                                                    .layout_no_wrap(
+                                                        i18n::settings_ocr_catalog_checking_btn(
+                                                            locale,
+                                                        )
+                                                        .to_string(),
+                                                        check_font,
+                                                        Color32::WHITE,
+                                                    )
+                                                    .size()
+                                                    .x;
+                                                w_idle.max(w_checking)
+                                            });
+                                            let check_btn_w = ceil_to_pixel(
+                                                (max_check_text_w + 24.0).max(78.0),
+                                                ppp,
+                                            );
+                                            let gap = ceil_to_pixel(8.0_f32, ppp);
+                                            let url_outer_w = floor_to_pixel(
+                                                (col2_w - check_btn_w - gap).max(136.0),
+                                                ppp,
+                                            );
+                                            let url_input_w =
+                                                (url_outer_w - h_margin_sum).max(120.0);
                                             ui.style_mut().spacing.item_spacing.x = gap;
                                             let url_resp = ui.add(
                                                 egui::TextEdit::singleline(
@@ -1507,20 +1686,20 @@ impl TranslatorApp {
                                                 )
                                                 .margin(egui::Margin::symmetric(8, 6))
                                                 .hint_text(
-                                                    "外部カタログURL (任意・https://.../models_manifest.json)",
+                                                    i18n::settings_ocr_catalog_url_placeholder(
+                                                        locale,
+                                                    ),
                                                 )
-                                                .desired_width(
-                                                    (col2_w - check_btn_w - gap - 16.0).max(110.0),
-                                                ),
+                                                .desired_width(url_input_w),
                                             );
+                                            #[cfg(test)]
+                                            {
+                                                metrics.ocr_catalog_url_rect =
+                                                    url_resp.rect.expand2(egui::vec2(8.0, 6.0));
+                                            }
                                             if url_resp.lost_focus() {
                                                 self.flush_settings_text_drafts();
                                             }
-                                            let check_label = if self.ocr_manifest_fetch_in_flight {
-                                                "確認中..."
-                                            } else {
-                                                "更新確認"
-                                            };
                                             let btn_h = url_resp
                                                 .rect
                                                 .expand2(egui::vec2(8.0, 6.0))
@@ -1531,6 +1710,11 @@ impl TranslatorApp {
                                                 egui::Button::new(check_label)
                                                     .min_size(egui::vec2(check_btn_w, btn_h)),
                                             );
+                                            #[cfg(test)]
+                                            {
+                                                metrics.ocr_catalog_check_btn_rect =
+                                                    check_resp.rect;
+                                            }
                                             if check_resp.clicked() {
                                                 self.trigger_ocr_manifest_update_check(ctx);
                                             }
@@ -1540,7 +1724,7 @@ impl TranslatorApp {
 
                                         render_settings_grid_label(
                                             ui,
-                                            "OCRモデル",
+                                            i18n::settings_ocr_models_list_label(locale),
                                             secondary_reading_fg,
                                         );
                                         ui.vertical(|ui| {
@@ -1599,27 +1783,34 @@ impl TranslatorApp {
 
                                                 let (badge_text, badge_color) = if !is_compatible {
                                                     (
-                                                        "非対応".to_string(),
+                                                        i18n::ocr_model_badge_incompatible(locale)
+                                                            .to_string(),
                                                         Color32::from_rgb(148, 163, 184),
                                                     )
                                                 } else if has_update {
                                                     (
-                                                        format!("更新あり v{}", entry.version),
+                                                        i18n::format_ocr_model_badge_update(
+                                                            &entry.version,
+                                                            locale,
+                                                        ),
                                                         Color32::from_rgb(59, 130, 246),
                                                     )
                                                 } else if is_active {
                                                     (
-                                                        "使用中".to_string(),
+                                                        i18n::ocr_model_badge_active(locale)
+                                                            .to_string(),
                                                         Color32::from_rgb(34, 197, 94),
                                                     )
                                                 } else if installed_opt.is_some() {
                                                     (
-                                                        "導入済".to_string(),
+                                                        i18n::ocr_model_badge_installed(locale)
+                                                            .to_string(),
                                                         Color32::from_rgb(16, 185, 129),
                                                     )
                                                 } else {
                                                     (
-                                                        "未導入".to_string(),
+                                                        i18n::ocr_model_badge_not_installed(locale)
+                                                            .to_string(),
                                                         Color32::from_rgb(245, 158, 11),
                                                     )
                                                 };
@@ -1653,7 +1844,9 @@ impl TranslatorApp {
                                                                     .x = 6.0;
                                                                 ui.label(
                                                                     RichText::new(
-                                                                        &entry.display_name,
+                                                                        entry.localized_display_name(
+                                                                            locale,
+                                                                        ),
                                                                     )
                                                                     .size(12.5)
                                                                     .strong()
@@ -1676,13 +1869,15 @@ impl TranslatorApp {
                                                                 );
                                                             });
 
-                                                            if !entry.description.is_empty() {
+                                                            let localized_desc =
+                                                                entry.localized_description(locale);
+                                                            if !localized_desc.is_empty() {
                                                                 ui.label(
-                                                                    RichText::new(
-                                                                        &entry.description,
-                                                                    )
-                                                                    .size(11.0)
-                                                                    .color(secondary_reading_fg),
+                                                                    RichText::new(localized_desc)
+                                                                        .size(11.0)
+                                                                        .color(
+                                                                            secondary_reading_fg,
+                                                                        ),
                                                                 );
                                                             }
 
@@ -1692,9 +1887,9 @@ impl TranslatorApp {
                                                                 .filter(|d| {
                                                                     d.model_id == entry.id
                                                                 })
-                                                                .map(
-                                                                    ActiveOcrDownloadState::progress_bar_and_label,
-                                                                );
+                                                                .map(|dl| {
+                                                                    ActiveOcrDownloadState::progress_bar_and_label(dl, locale)
+                                                                });
 
                                                             if let Some((frac, prog_label)) =
                                                                 active_dl_info
@@ -1718,7 +1913,13 @@ impl TranslatorApp {
                                                                                 secondary_reading_fg,
                                                                             ),
                                                                     );
-                                                                    if ui.button("中止").clicked()
+                                                                    if ui
+                                                                        .button(
+                                                                            i18n::ocr_model_btn_cancel(
+                                                                                locale,
+                                                                            ),
+                                                                        )
+                                                                        .clicked()
                                                                     {
                                                                         cancel_dl_clicked = true;
                                                                     }
@@ -1740,7 +1941,9 @@ impl TranslatorApp {
                                                                             .add_enabled(
                                                                                 !any_download_active,
                                                                                 egui::Button::new(
-                                                                                    "ダウンロード",
+                                                                                    i18n::ocr_model_btn_download(
+                                                                                        locale,
+                                                                                    ),
                                                                                 ),
                                                                             )
                                                                             .clicked()
@@ -1758,7 +1961,9 @@ impl TranslatorApp {
                                                                             .add_enabled(
                                                                                 !any_download_active,
                                                                                 egui::Button::new(
-                                                                                    "更新",
+                                                                                    i18n::ocr_model_btn_update(
+                                                                                        locale,
+                                                                                    ),
                                                                                 ),
                                                                             )
                                                                             .clicked()
@@ -1771,7 +1976,11 @@ impl TranslatorApp {
                                                                         && is_compatible
                                                                         && !is_active
                                                                         && ui
-                                                                            .button("切替")
+                                                                            .button(
+                                                                                i18n::ocr_model_btn_activate(
+                                                                                    locale,
+                                                                                ),
+                                                                            )
                                                                             .clicked()
                                                                     {
                                                                         switch_to_id =
@@ -1788,7 +1997,9 @@ impl TranslatorApp {
                                                                             .add_enabled(
                                                                                 can_delete,
                                                                                 egui::Button::new(
-                                                                                    "削除",
+                                                                                    i18n::ocr_model_btn_delete(
+                                                                                        locale,
+                                                                                    ),
                                                                                 ),
                                                                             )
                                                                             .clicked()
@@ -1818,16 +2029,22 @@ impl TranslatorApp {
                                             }
 
                                             ui.horizontal_wrapped(|ui| {
-                                                if ui.button("配置先フォルダを開く").clicked() {
+                                                if ui
+                                                    .button(i18n::settings_open_models_folder_btn(
+                                                        locale,
+                                                    ))
+                                                    .clicked()
+                                                {
                                                     self.refresh_ocr_model_status();
-                                                    match open_models_root_directory(
+                                                    match open_models_root_directory_locale(
                                                         &self.ocr_models_dir,
+                                                        locale,
                                                     ) {
                                                         Ok(dir) => {
                                                             self.set_status(
-                                                                format!(
-                                                                    "モデル配置先フォルダを開きました: {}",
-                                                                    dir.display()
+                                                                i18n::format_status_opened_models_folder(
+                                                                    &dir.display(),
+                                                                    locale,
                                                                 ),
                                                                 false,
                                                             );
@@ -1853,15 +2070,19 @@ impl TranslatorApp {
                             dark,
                             primary_reading_fg,
                             secondary_reading_fg,
-                            "Azure API 認証設定 (Translator v3.0)",
-                            Some("APIキーは config.json には一切書き込まれず、Windows資格情報マネージャー (DPAPI暗号化) にのみ保存されます。"),
+                            i18n::settings_api_auth_card_title(locale),
+                            Some(i18n::settings_api_auth_card_subtitle(locale)),
                             |ui| {
                                 ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
+                                let ppp = ui.ctx().pixels_per_point();
                                 let card_avail_w = ui.available_width();
-                                let col2_w = (card_avail_w
-                                    - SETTINGS_LABEL_COL_WIDTH
-                                    - SETTINGS_GRID_COL_GAP)
-                                    .max(240.0);
+                                let col2_w = floor_to_pixel(
+                                    card_avail_w
+                                        - SETTINGS_LABEL_COL_WIDTH
+                                        - SETTINGS_GRID_COL_GAP,
+                                    ppp,
+                                )
+                                .max(240.0);
                                 let input_margin = egui::Margin::symmetric(8, 6);
                                 let h_margin_sum = 16.0_f32;
 
@@ -1871,7 +2092,7 @@ impl TranslatorApp {
                                     .show(ui, |ui| {
                                         render_settings_grid_label(
                                             ui,
-                                            "エンドポイントURL",
+                                            i18n::settings_endpoint_url_label(locale),
                                             secondary_reading_fg,
                                         );
                                         let ep_resp = ui.add(
@@ -1890,17 +2111,18 @@ impl TranslatorApp {
 
                                         render_settings_grid_label(
                                             ui,
-                                            "リージョン (Region)",
+                                            i18n::settings_region_label(locale),
                                             secondary_reading_fg,
                                         );
                                         ui.vertical(|ui| {
+                                            ui.set_max_width(col2_w);
                                             ui.style_mut().spacing.item_spacing.y = 4.0;
                                             let reg_resp = ui.add(
                                                 egui::TextEdit::singleline(&mut self.region_draft)
                                                     .margin(input_margin)
-                                                    .hint_text(
-                                                        "例: japaneast (グローバルリソースは空欄可)",
-                                                    )
+                                                    .hint_text(i18n::settings_region_placeholder(
+                                                        locale,
+                                                    ))
                                                     .desired_width(
                                                         (col2_w - h_margin_sum).max(120.0),
                                                     ),
@@ -1911,9 +2133,9 @@ impl TranslatorApp {
                                                 self.flush_settings_text_drafts();
                                             }
                                             ui.label(
-                                                RichText::new(
-                                                    "※ リージョン指定リソースでは必須、Global リソースでは省略可",
-                                                )
+                                                RichText::new(i18n::settings_region_caption(
+                                                    locale,
+                                                ))
                                                 .size(11.5)
                                                 .color(secondary_reading_fg),
                                             );
@@ -1922,43 +2144,78 @@ impl TranslatorApp {
 
                                         render_settings_grid_label(
                                             ui,
-                                            "保存状態",
+                                            i18n::settings_key_status_label(locale),
                                             secondary_reading_fg,
                                         );
-                                        if self.has_saved_api_key {
-                                            ui.label(
-                                                RichText::new(
-                                                    "● Windows資格情報マネージャーに保存済み",
-                                                )
-                                                .color(Color32::from_rgb(34, 197, 94))
-                                                .strong(),
-                                            );
-                                        } else {
-                                            ui.label(
-                                                RichText::new("▲ 未設定")
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.set_max_width(col2_w);
+                                            if self.has_saved_api_key {
+                                                ui.label(
+                                                    RichText::new(i18n::settings_key_status_saved(
+                                                        locale,
+                                                    ))
+                                                    .color(Color32::from_rgb(34, 197, 94))
+                                                    .strong(),
+                                                );
+                                            } else {
+                                                ui.label(
+                                                    RichText::new(i18n::settings_key_status_unset(
+                                                        locale,
+                                                    ))
                                                     .color(Color32::from_rgb(245, 158, 11))
                                                     .strong(),
-                                            );
-                                        }
+                                                );
+                                            }
+                                        });
                                         ui.end_row();
 
                                         render_settings_grid_label(
                                             ui,
-                                            "API キー",
+                                            i18n::settings_api_key_label(locale),
                                             secondary_reading_fg,
                                         );
                                         ui.horizontal(|ui| {
-                                            let row_gap = 8.0_f32;
+                                            let toggle_font = egui::FontId::proportional(12.5);
+                                            let max_toggle_text_w = ui.fonts(|f| {
+                                                let w_show = f
+                                                    .layout_no_wrap(
+                                                        i18n::settings_api_key_toggle_btn(
+                                                            false, locale,
+                                                        )
+                                                        .to_string(),
+                                                        toggle_font.clone(),
+                                                        egui::Color32::WHITE,
+                                                    )
+                                                    .size()
+                                                    .x;
+                                                let w_hide = f
+                                                    .layout_no_wrap(
+                                                        i18n::settings_api_key_toggle_btn(
+                                                            true, locale,
+                                                        )
+                                                        .to_string(),
+                                                        toggle_font,
+                                                        egui::Color32::WHITE,
+                                                    )
+                                                    .size()
+                                                    .x;
+                                                w_show.max(w_hide)
+                                            });
+                                            let toggle_btn_w = ceil_to_pixel(
+                                                (max_toggle_text_w + 24.0)
+                                                    .max(SETTINGS_API_TOGGLE_BTN_WIDTH),
+                                                ppp,
+                                            );
+                                            let row_gap = ceil_to_pixel(8.0_f32, ppp);
                                             ui.style_mut().spacing.item_spacing.x = row_gap;
-                                            let hint = if self.has_saved_api_key {
-                                                "保存済み（更新する場合のみ新しいキーを入力）"
-                                            } else {
-                                                "Azure Translator サブスクリプションキーを入力"
-                                            };
-                                            let api_outer_w = (col2_w
-                                                - SETTINGS_API_TOGGLE_BTN_WIDTH
-                                                - row_gap)
-                                                .max(160.0);
+                                            let hint = i18n::settings_api_key_placeholder(
+                                                self.has_saved_api_key,
+                                                locale,
+                                            );
+                                            let api_outer_w = floor_to_pixel(
+                                                (col2_w - toggle_btn_w - row_gap).max(160.0),
+                                                ppp,
+                                            );
                                             let key_resp = ui.add(
                                                 egui::TextEdit::singleline(
                                                     &mut self.api_key_draft,
@@ -1974,16 +2231,12 @@ impl TranslatorApp {
                                                 .rect
                                                 .expand2(egui::vec2(8.0, 6.0))
                                                 .height();
-                                            let toggle_txt = if self.show_api_key {
-                                                "隠す"
-                                            } else {
-                                                "表示"
-                                            };
+                                            let toggle_txt = i18n::settings_api_key_toggle_btn(
+                                                self.show_api_key,
+                                                locale,
+                                            );
                                             let toggle_resp = ui.add_sized(
-                                                [
-                                                    SETTINGS_API_TOGGLE_BTN_WIDTH,
-                                                    key_outer_h.max(26.0),
-                                                ],
+                                                [toggle_btn_w, key_outer_h.max(26.0)],
                                                 egui::Button::new(toggle_txt),
                                             );
                                             metrics.api_toggle_btn_rect = toggle_resp.rect;
@@ -2000,7 +2253,7 @@ impl TranslatorApp {
                                     if ui
                                         .add_enabled(
                                             !self.api_key_draft.trim().is_empty(),
-                                            egui::Button::new("キーを保存"),
+                                            egui::Button::new(i18n::settings_save_key_btn(locale)),
                                         )
                                         .clicked()
                                     {
@@ -2010,13 +2263,16 @@ impl TranslatorApp {
                                         self.endpoint_draft = self.config.azure_endpoint.clone();
                                         self.region_draft = self.config.azure_region.clone();
 
-                                        match self.cred_store.set_api_key(&self.api_key_draft) {
+                                        match self
+                                            .cred_store
+                                            .set_api_key_locale(&self.api_key_draft, locale)
+                                        {
                                             Ok(()) => {
                                                 self.api_key_draft.clear();
                                                 self.show_api_key = false;
                                                 self.has_saved_api_key = true;
                                                 self.set_status(
-                                                    "APIキーをWindows資格情報マネージャーに保存しました。",
+                                                    i18n::status_api_key_saved(locale),
                                                     false,
                                                 );
                                             }
@@ -2033,7 +2289,9 @@ impl TranslatorApp {
                                     if ui
                                         .add_enabled(
                                             can_test,
-                                            egui::Button::new("接続テスト (0文字消費)"),
+                                            egui::Button::new(i18n::settings_test_connection_btn(
+                                                locale,
+                                            )),
                                         )
                                         .clicked()
                                     {
@@ -2046,16 +2304,18 @@ impl TranslatorApp {
                                     if ui
                                         .add_enabled(
                                             self.has_saved_api_key,
-                                            egui::Button::new("保存済みキーを削除"),
+                                            egui::Button::new(
+                                                i18n::settings_delete_saved_key_btn(locale),
+                                            ),
                                         )
                                         .clicked()
                                     {
-                                        match self.cred_store.delete_api_key() {
+                                        match self.cred_store.delete_api_key_locale(locale) {
                                             Ok(()) => {
                                                 self.has_saved_api_key = false;
                                                 self.api_key_draft.clear();
                                                 self.set_status(
-                                                    "Windows資格情報マネージャーから保存済みキーを削除しました。",
+                                                    i18n::status_api_key_deleted(locale),
                                                     false,
                                                 );
                                             }
@@ -2077,7 +2337,7 @@ impl TranslatorApp {
                             dark,
                             primary_reading_fg,
                             secondary_reading_fg,
-                            "月間 F0 無料枠クォータ管理 (UTC月次自動リセット)",
+                            i18n::settings_quota_card_title(locale),
                             None,
                             |ui| {
                                 ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 9.0);
@@ -2087,7 +2347,7 @@ impl TranslatorApp {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.style_mut().spacing.item_spacing.x = 6.0;
                                     ui.label(
-                                        RichText::new("対象期間:")
+                                        RichText::new(i18n::settings_quota_period_label(locale))
                                             .size(12.0)
                                             .color(secondary_reading_fg),
                                     );
@@ -2098,30 +2358,30 @@ impl TranslatorApp {
                                             .color(primary_reading_fg),
                                     );
                                     ui.label(
-                                        RichText::new("  |  累積文字数:")
+                                        RichText::new(i18n::settings_quota_used_label(locale))
                                             .size(12.0)
                                             .color(secondary_reading_fg),
                                     );
                                     ui.label(
-                                        RichText::new(format!(
-                                            "{} / {} 文字 ({:.2}%)",
-                                            format_chars_with_commas(usage.used_chars),
-                                            format_chars_with_commas(usage.monthly_limit_chars),
-                                            pct
+                                        RichText::new(i18n::format_settings_quota_used_value(
+                                            usage.used_chars,
+                                            usage.monthly_limit_chars,
+                                            pct,
+                                            locale,
                                         ))
                                         .size(12.5)
                                         .strong()
                                         .color(primary_reading_fg),
                                     );
                                     ui.label(
-                                        RichText::new("  |  課金対象リクエスト数:")
+                                        RichText::new(i18n::settings_quota_requests_label(locale))
                                             .size(12.0)
                                             .color(secondary_reading_fg),
                                     );
                                     ui.label(
-                                        RichText::new(format!(
-                                            "{} 回",
-                                            format_chars_with_commas(usage.request_count)
+                                        RichText::new(i18n::format_settings_quota_requests_value(
+                                            usage.request_count,
+                                            locale,
                                         ))
                                         .size(12.5)
                                         .strong()
@@ -2141,7 +2401,7 @@ impl TranslatorApp {
                                 if ui
                                     .checkbox(
                                         &mut self.config.local_quota_hard_guard,
-                                        "ローカル集計が200万文字に達したら送信をブロック",
+                                        i18n::settings_quota_hard_guard_checkbox(locale),
                                     )
                                     .changed()
                                 {
@@ -2155,7 +2415,7 @@ impl TranslatorApp {
                                     .show(ui, |ui| {
                                         render_settings_grid_label(
                                             ui,
-                                            "Portal実績値で手動補正",
+                                            i18n::settings_portal_override_label(locale),
                                             secondary_reading_fg,
                                         );
                                         let override_row = ui.horizontal_wrapped(|ui| {
@@ -2166,27 +2426,33 @@ impl TranslatorApp {
                                                 )
                                                 .margin(egui::Margin::symmetric(8, 6))
                                                 .desired_width(110.0 - 16.0)
-                                                .hint_text("例: 45000"),
+                                                .hint_text(
+                                                    i18n::settings_portal_override_placeholder(
+                                                        locale,
+                                                    ),
+                                                ),
                                             );
-                                            if ui.button("現在値を補正").clicked() {
+                                            if ui
+                                                .button(i18n::settings_portal_override_apply_btn(
+                                                    locale,
+                                                ))
+                                                .clicked()
+                                            {
                                                 let cleaned =
                                                     self.manual_quota_draft.trim().replace(',', "");
                                                 match cleaned.parse::<u64>() {
                                                     Ok(chars) => {
                                                         let now = Utc::now();
                                                         if let Some(qs) = &mut self.quota_store {
-                                                            if let Err(err) =
-                                                                qs.set_manual_usage(chars, now)
+                                                            if let Err(err) = qs
+                                                                .set_manual_usage_locale(
+                                                                    chars, now, locale,
+                                                                )
                                                             {
                                                                 self.set_status(err, true);
                                                             } else {
                                                                 self.set_status(
-                                                                    format!(
-                                                                        "今月の使用文字数を {} 文字に補正しました。",
-                                                                        format_chars_with_commas(
-                                                                            chars
-                                                                        )
-                                                                    ),
+                                                                    i18n::format_status_manual_quota_applied(chars, locale),
                                                                     false,
                                                                 );
                                                             }
@@ -2194,10 +2460,7 @@ impl TranslatorApp {
                                                             self.fallback_quota
                                                                 .set_manual_usage(chars, now);
                                                             self.set_status(
-                                                                format!(
-                                                                    "今月の使用文字数を {} 文字に補正しました。",
-                                                                    format_chars_with_commas(chars)
-                                                                ),
+                                                                i18n::format_status_manual_quota_applied(chars, locale),
                                                                 false,
                                                             );
                                                         }
@@ -2206,7 +2469,9 @@ impl TranslatorApp {
                                                     }
                                                     Err(_) => {
                                                         self.set_status(
-                                                            "手動補正値には0以上の整数を入力してください。",
+                                                            i18n::status_manual_quota_invalid(
+                                                                locale,
+                                                            ),
                                                             true,
                                                         );
                                                     }
@@ -2214,39 +2479,53 @@ impl TranslatorApp {
                                             }
 
                                             if !self.confirm_quota_reset {
-                                                if ui.button("0にリセット").clicked() {
+                                                if ui
+                                                    .button(i18n::settings_quota_reset_btn(locale))
+                                                    .clicked()
+                                                {
                                                     self.confirm_quota_reset = true;
                                                 }
                                             } else {
                                                 if ui
                                                     .button(
-                                                        RichText::new("本当に0にリセットする")
-                                                            .color(Color32::from_rgb(239, 68, 68))
-                                                            .strong(),
+                                                        RichText::new(
+                                                            i18n::settings_quota_confirm_reset_btn(
+                                                                locale,
+                                                            ),
+                                                        )
+                                                        .color(Color32::from_rgb(239, 68, 68))
+                                                        .strong(),
                                                     )
                                                     .clicked()
                                                 {
                                                     let now = Utc::now();
                                                     if let Some(qs) = &mut self.quota_store {
-                                                        if let Err(err) = qs.reset_usage(now) {
+                                                        if let Err(err) =
+                                                            qs.reset_usage_locale(now, locale)
+                                                        {
                                                             self.set_status(err, true);
                                                         } else {
                                                             self.set_status(
-                                                                "今月のローカル消費文字数を 0 文字にリセットしました。",
+                                                                i18n::status_quota_reset_done(
+                                                                    locale,
+                                                                ),
                                                                 false,
                                                             );
                                                         }
                                                     } else {
                                                         self.fallback_quota.reset_usage(now);
                                                         self.set_status(
-                                                            "今月のローカル消費文字数を 0 文字にリセットしました。",
+                                                            i18n::status_quota_reset_done(locale),
                                                             false,
                                                         );
                                                     }
                                                     self.manual_quota_draft = "0".to_string();
                                                     self.confirm_quota_reset = false;
                                                 }
-                                                if ui.button("キャンセル").clicked() {
+                                                if ui
+                                                    .button(i18n::settings_cancel_btn(locale))
+                                                    .clicked()
+                                                {
                                                     self.confirm_quota_reset = false;
                                                 }
                                             }
@@ -2296,6 +2575,12 @@ pub(super) struct SettingsModalLayoutMetrics {
     pub(super) api_toggle_btn_rect: Rect,
     pub(super) font_slider_rect: Rect,
     #[cfg(test)]
+    pub(super) app_language_combo_rect: Rect,
+    #[cfg(test)]
+    pub(super) ocr_catalog_url_rect: Rect,
+    #[cfg(test)]
+    pub(super) ocr_catalog_check_btn_rect: Rect,
+    #[cfg(test)]
     pub(super) fallback_combo_rect: Rect,
     #[cfg(test)]
     pub(super) restore_defaults_btn_rect: Rect,
@@ -2334,6 +2619,12 @@ impl Default for SettingsModalLayoutMetrics {
             region_rect: Rect::NOTHING,
             api_toggle_btn_rect: Rect::NOTHING,
             font_slider_rect: Rect::NOTHING,
+            #[cfg(test)]
+            app_language_combo_rect: Rect::NOTHING,
+            #[cfg(test)]
+            ocr_catalog_url_rect: Rect::NOTHING,
+            #[cfg(test)]
+            ocr_catalog_check_btn_rect: Rect::NOTHING,
             #[cfg(test)]
             fallback_combo_rect: Rect::NOTHING,
             #[cfg(test)]
@@ -2417,7 +2708,10 @@ fn render_settings_grid_label(ui: &mut Ui, label: &str, secondary_reading_fg: Co
         |ui| {
             ui.set_min_width(SETTINGS_LABEL_COL_WIDTH);
             ui.set_max_width(SETTINGS_LABEL_COL_WIDTH);
-            ui.label(RichText::new(label).size(12.5).color(secondary_reading_fg));
+            ui.add(
+                egui::Label::new(RichText::new(label).size(12.5).color(secondary_reading_fg))
+                    .wrap(),
+            );
         },
     );
 }

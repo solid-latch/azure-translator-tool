@@ -6,6 +6,12 @@ use eframe::egui::{
     Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
+use crate::i18n::{
+    self, UiLocale, copied_tooltip, copy_all_translations_badge_label,
+    copy_all_translations_tooltip, copy_bulk_badge_label, examples_badge_label,
+    examples_badge_tooltip, history_undo_btn_label, retranslate_badge_label,
+    retranslate_badge_tooltip,
+};
 use crate::routing::QueryMode;
 
 pub const ICON_BTN_SIZE: Vec2 = egui::vec2(32.0, 28.0);
@@ -729,6 +735,7 @@ pub fn copy_all_badge_button(
     dark_mode: bool,
     copied: bool,
     enabled: bool,
+    locale: UiLocale,
 ) -> Response {
     let sense = if enabled {
         Sense::click()
@@ -761,27 +768,43 @@ pub fn copy_all_badge_button(
         painter.text(
             Pos2::new(rect.min.x + 39.0, rect.center().y),
             Align2::CENTER_CENTER,
-            "全訳",
+            copy_all_translations_badge_label(locale),
             FontId::proportional(12.0),
             pal.fg,
         );
     }
 
     let tooltip = if copied && enabled {
-        "コピーしました"
+        copied_tooltip(locale)
     } else {
-        "全カードの日本語訳をまとめてコピー"
+        copy_all_translations_tooltip(locale)
     };
     attach_tooltip(resp, tooltip)
 }
 
-pub fn retranslate_sentence_badge_button(ui: &mut Ui, dark_mode: bool, enabled: bool) -> Response {
+pub fn retranslate_sentence_badge_button(
+    ui: &mut Ui,
+    dark_mode: bool,
+    enabled: bool,
+    locale: UiLocale,
+) -> Response {
+    let label = retranslate_badge_label(locale);
+    let font_id = FontId::proportional(12.0);
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_string(), font_id.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
+    let desired_w = (text_w + 32.0).max(RETRANSLATE_BADGE_SIZE.x);
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(RETRANSLATE_BADGE_SIZE, sense);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(desired_w, RETRANSLATE_BADGE_SIZE.y),
+        sense,
+    );
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -827,19 +850,17 @@ pub fn retranslate_sentence_badge_button(ui: &mut Ui, dark_mode: bool, enabled: 
         painter.line_segment([Pos2::new(ic.x + 3.2, ic.y - 0.4), arrow_tip], s);
         painter.line_segment([Pos2::new(ic.x + 3.2, ic.y + 4.0), arrow_tip], s);
 
+        let text_cx = (rect.min.x + 24.0 + rect.max.x - 4.0) * 0.5;
         painter.text(
-            Pos2::new(rect.min.x + 44.0, rect.center().y),
+            Pos2::new(text_cx, rect.center().y),
             Align2::CENTER_CENTER,
-            "文章訳",
-            FontId::proportional(12.0),
+            label,
+            font_id,
             pal.fg,
         );
     }
 
-    attach_tooltip(
-        resp,
-        "辞書引きではなく通常の文章翻訳 (/translate) として再取得",
-    )
+    attach_tooltip(resp, retranslate_badge_tooltip(locale))
 }
 
 pub fn example_toggle_badge_button(
@@ -848,14 +869,26 @@ pub fn example_toggle_badge_button(
     expanded: bool,
     loading: bool,
     has_examples: bool,
+    locale: UiLocale,
 ) -> Response {
+    let label = examples_badge_label(locale);
+    let font_id = FontId::proportional(12.0);
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_string(), font_id.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
+    let desired_w = (text_w + 30.0).max(EXAMPLE_TOGGLE_BADGE_SIZE.x);
     let clickable = has_examples && !loading;
     let sense = if clickable {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(EXAMPLE_TOGGLE_BADGE_SIZE, sense);
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(desired_w, EXAMPLE_TOGGLE_BADGE_SIZE.y),
+        sense,
+    );
     if clickable && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -880,11 +913,12 @@ pub fn example_toggle_badge_button(
             StrokeKind::Inside,
         );
 
+        let text_cx = (rect.min.x + 7.0 + rect.max.x - 23.0) * 0.5;
         painter.text(
-            Pos2::new(rect.min.x + 20.0, rect.center().y),
+            Pos2::new(text_cx, rect.center().y),
             Align2::CENTER_CENTER,
-            "例文",
-            FontId::proportional(12.0),
+            label,
+            font_id,
             pal.fg,
         );
 
@@ -918,16 +952,10 @@ pub fn example_toggle_badge_button(
         }
     }
 
-    let tooltip = if !has_examples {
-        "この訳語には利用可能な例文がありません"
-    } else if loading {
-        "例文を取得中..."
-    } else if expanded {
-        "例文を閉じる"
-    } else {
-        "使用例文を展開 (/dictionary/examples)"
-    };
-    attach_tooltip(resp, tooltip)
+    attach_tooltip(
+        resp,
+        examples_badge_tooltip(has_examples, loading, expanded, locale),
+    )
 }
 
 pub fn toggle_pill_button(
@@ -984,6 +1012,7 @@ pub fn copy_bulk_badge_button(
     copied: bool,
     enabled: bool,
     tooltip: &str,
+    locale: UiLocale,
 ) -> Response {
     let sense = if enabled {
         Sense::click()
@@ -1016,14 +1045,14 @@ pub fn copy_bulk_badge_button(
         painter.text(
             Pos2::new(rect.min.x + 39.0, rect.center().y),
             Align2::CENTER_CENTER,
-            "全文",
+            copy_bulk_badge_label(locale),
             FontId::proportional(12.0),
             pal.fg,
         );
     }
 
     let effective_tip = if copied && enabled {
-        "コピーしました"
+        copied_tooltip(locale)
     } else {
         tooltip
     };
@@ -1366,8 +1395,13 @@ pub fn history_delete_icon_button(ui: &mut Ui, dark_mode: bool, tooltip: &str) -
     attach_tooltip(resp, tooltip)
 }
 
-pub fn history_undo_action_button(ui: &mut Ui, dark_mode: bool, tooltip: &str) -> Response {
-    let label = "元に戻す";
+pub fn history_undo_action_button(
+    ui: &mut Ui,
+    dark_mode: bool,
+    tooltip: &str,
+    locale: UiLocale,
+) -> Response {
+    let label = history_undo_btn_label(locale);
     let font_id = FontId::proportional(11.5);
     let text_width = ui.fonts(|f| {
         f.layout_no_wrap(label.to_string(), font_id.clone(), Color32::WHITE)
@@ -1418,8 +1452,9 @@ pub fn history_undo_action_button(ui: &mut Ui, dark_mode: bool, tooltip: &str) -
             stroke,
         )));
 
+        let text_cx = (rect.min.x + 19.5 + rect.max.x - 6.5) * 0.5;
         painter.text(
-            Pos2::new(rect.min.x + 19.5 + text_width * 0.5, rect.center().y),
+            Pos2::new(text_cx, rect.center().y),
             Align2::CENTER_CENTER,
             label,
             font_id,
@@ -1677,13 +1712,31 @@ pub fn paint_query_mode_glyph(
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn query_mode_menu_row(
     ui: &mut Ui,
     mode: QueryMode,
     selected: bool,
     dark_mode: bool,
 ) -> Response {
-    let desired_w = ui.available_width().max(212.0);
+    query_mode_menu_row_locale(ui, mode, selected, dark_mode, i18n::UiLocale::Ja)
+}
+
+pub fn query_mode_menu_row_locale(
+    ui: &mut Ui,
+    mode: QueryMode,
+    selected: bool,
+    dark_mode: bool,
+    locale: UiLocale,
+) -> Response {
+    let label = mode.label_locale(locale);
+    let font_id = FontId::proportional(12.5);
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_string(), font_id.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
+    let desired_w = ui.available_width().max(212.0).max(text_w + 40.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(desired_w, 28.0), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1716,13 +1769,13 @@ pub fn query_mode_menu_row(
         painter.text(
             Pos2::new(rect.min.x + 28.0, rect.center().y),
             Align2::LEFT_CENTER,
-            mode.label(),
-            FontId::proportional(12.5),
+            label,
+            font_id,
             fg,
         );
     }
 
-    attach_tooltip(resp, mode.tooltip())
+    attach_tooltip(resp, mode.tooltip_locale(locale))
 }
 
 pub fn history_banner_dismiss_button(ui: &mut Ui, dark_mode: bool, tooltip: &str) -> Response {

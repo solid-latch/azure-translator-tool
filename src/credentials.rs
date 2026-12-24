@@ -7,13 +7,30 @@ use windows_sys::Win32::Security::Credentials::{
     CredWriteW,
 };
 
+use crate::i18n::{self, UiLocale};
+
 pub const CREDENTIAL_TARGET_NAME: &str = "azure-translator-tool/azure_api_key";
 const CREDENTIAL_USER_NAME: &str = "azure-translator-tool";
 
 pub trait CredentialStore: Send + Sync {
-    fn get_api_key(&self) -> Result<Option<String>, String>;
-    fn set_api_key(&self, key: &str) -> Result<(), String>;
-    fn delete_api_key(&self) -> Result<(), String>;
+    fn get_api_key_locale(&self, locale: UiLocale) -> Result<Option<String>, String>;
+    fn set_api_key_locale(&self, key: &str, locale: UiLocale) -> Result<(), String>;
+    fn delete_api_key_locale(&self, locale: UiLocale) -> Result<(), String>;
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn get_api_key(&self) -> Result<Option<String>, String> {
+        self.get_api_key_locale(UiLocale::Ja)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn set_api_key(&self, key: &str) -> Result<(), String> {
+        self.set_api_key_locale(key, UiLocale::Ja)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn delete_api_key(&self) -> Result<(), String> {
+        self.delete_api_key_locale(UiLocale::Ja)
+    }
 }
 
 fn encode_utf16_null(s: &str) -> Vec<u16> {
@@ -43,7 +60,7 @@ impl WinCredStore {
 }
 
 impl CredentialStore for WinCredStore {
-    fn get_api_key(&self) -> Result<Option<String>, String> {
+    fn get_api_key_locale(&self, locale: UiLocale) -> Result<Option<String>, String> {
         let target_u16 = encode_utf16_null(CREDENTIAL_TARGET_NAME);
         let mut cred_ptr: *mut CREDENTIALW = std::ptr::null_mut();
 
@@ -55,9 +72,7 @@ impl CredentialStore for WinCredStore {
             if err == ERROR_NOT_FOUND {
                 return Ok(None);
             }
-            return Err(format!(
-                "Windows資格情報マネージャーからの読み取りに失敗しました (Win32 Error: {err})"
-            ));
+            return Err(i18n::format_cred_win32_read_err(err, locale));
         }
 
         let guard = CredGuard(cred_ptr);
@@ -76,7 +91,7 @@ impl CredentialStore for WinCredStore {
             std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
         };
         let decoded = String::from_utf8(raw_bytes.to_vec())
-            .map_err(|_| "保存されているAPIキーのUTF-8デコードに失敗しました".to_string())?;
+            .map_err(|_| i18n::cred_utf8_decode_err(locale).to_string())?;
         let trimmed = decoded.trim().to_string();
         if trimmed.is_empty() {
             Ok(None)
@@ -85,17 +100,17 @@ impl CredentialStore for WinCredStore {
         }
     }
 
-    fn set_api_key(&self, key: &str) -> Result<(), String> {
+    fn set_api_key_locale(&self, key: &str, locale: UiLocale) -> Result<(), String> {
         let trimmed = key.trim();
         if trimmed.is_empty() {
-            return Err("APIキーが空です。有効なAPIキーを入力してください。".to_string());
+            return Err(i18n::cred_empty_key_err(locale).to_string());
         }
 
         let mut target_u16 = encode_utf16_null(CREDENTIAL_TARGET_NAME);
         let mut user_u16 = encode_utf16_null(CREDENTIAL_USER_NAME);
         let mut blob = trimmed.as_bytes().to_vec();
         let blob_size = u32::try_from(blob.len())
-            .map_err(|_| "APIキーのサイズが上限を超えています。".to_string())?;
+            .map_err(|_| i18n::cred_size_overflow_err(locale).to_string())?;
 
         let cred = CREDENTIALW {
             Flags: 0,
@@ -120,15 +135,13 @@ impl CredentialStore for WinCredStore {
         if ok == 0 {
             // SAFETY: Retrieves thread-local Win32 error immediately after failed `CredWriteW`.
             let err = unsafe { GetLastError() };
-            return Err(format!(
-                "Windows資格情報マネージャーへの保存に失敗しました (Win32 Error: {err})"
-            ));
+            return Err(i18n::format_cred_win32_write_err(err, locale));
         }
 
         Ok(())
     }
 
-    fn delete_api_key(&self) -> Result<(), String> {
+    fn delete_api_key_locale(&self, locale: UiLocale) -> Result<(), String> {
         let target_u16 = encode_utf16_null(CREDENTIAL_TARGET_NAME);
 
         // SAFETY: `target_u16` is a valid null-terminated UTF-16 buffer.
@@ -139,9 +152,7 @@ impl CredentialStore for WinCredStore {
             if err == ERROR_NOT_FOUND {
                 return Ok(());
             }
-            return Err(format!(
-                "Windows資格情報マネージャーからの削除に失敗しました (Win32 Error: {err})"
-            ));
+            return Err(i18n::format_cred_win32_delete_err(err, locale));
         }
 
         Ok(())
@@ -184,32 +195,32 @@ impl fmt::Debug for InMemoryCredStore {
 }
 
 impl CredentialStore for InMemoryCredStore {
-    fn get_api_key(&self) -> Result<Option<String>, String> {
+    fn get_api_key_locale(&self, locale: UiLocale) -> Result<Option<String>, String> {
         let guard = self
             .inner
             .lock()
-            .map_err(|_| "資格情報メモリストアのロックに失敗しました".to_string())?;
+            .map_err(|_| i18n::cred_in_memory_lock_err(locale).to_string())?;
         Ok(guard.clone())
     }
 
-    fn set_api_key(&self, key: &str) -> Result<(), String> {
+    fn set_api_key_locale(&self, key: &str, locale: UiLocale) -> Result<(), String> {
         let trimmed = key.trim();
         if trimmed.is_empty() {
-            return Err("APIキーが空です。有効なAPIキーを入力してください。".to_string());
+            return Err(i18n::cred_empty_key_err(locale).to_string());
         }
         let mut guard = self
             .inner
             .lock()
-            .map_err(|_| "資格情報メモリストアのロックに失敗しました".to_string())?;
+            .map_err(|_| i18n::cred_in_memory_lock_err(locale).to_string())?;
         *guard = Some(trimmed.to_string());
         Ok(())
     }
 
-    fn delete_api_key(&self) -> Result<(), String> {
+    fn delete_api_key_locale(&self, locale: UiLocale) -> Result<(), String> {
         let mut guard = self
             .inner
             .lock()
-            .map_err(|_| "資格情報メモリストアのロックに失敗しました".to_string())?;
+            .map_err(|_| i18n::cred_in_memory_lock_err(locale).to_string())?;
         *guard = None;
         Ok(())
     }

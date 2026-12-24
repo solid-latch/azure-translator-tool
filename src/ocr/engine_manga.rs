@@ -4,6 +4,7 @@ use std::path::Path;
 
 use rten::{Model, NodeId, Value, ValueOrView, ValueView};
 
+use crate::i18n::{self, UiLocale};
 use crate::ocr::OcrEngineBackend;
 use crate::ocr::manifest::{ModelFileRole, PreprocessConfig};
 use crate::ocr::storage::InstalledModelConfig;
@@ -30,10 +31,18 @@ pub enum PreprocessOutcome {
 
 /// Parses a `vocab.txt` UTF-8 vocabulary while preserving exact 0-based line -> token-ID alignment
 /// across LF, CRLF, and optional leading UTF-8 BOM inputs.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn parse_manga_ocr_vocab(raw_utf8: &str) -> Result<Vec<String>, String> {
+    parse_manga_ocr_vocab_locale(raw_utf8, UiLocale::Ja)
+}
+
+pub fn parse_manga_ocr_vocab_locale(
+    raw_utf8: &str,
+    locale: UiLocale,
+) -> Result<Vec<String>, String> {
     let body = raw_utf8.strip_prefix('\u{FEFF}').unwrap_or(raw_utf8);
     if body.is_empty() {
-        return Err("語彙データ (vocab.txt) が空です。".to_string());
+        return Err(i18n::ocr_manga_vocab_empty_err(locale).to_string());
     }
 
     let mut lines: Vec<String> = body
@@ -45,9 +54,9 @@ pub fn parse_manga_ocr_vocab(raw_utf8: &str) -> Result<Vec<String>, String> {
     }
 
     if lines.len() < 10 {
-        return Err(format!(
-            "語彙データ (vocab.txt) のエントリ数が不足しています ({} 件 < 最小 10 件)",
-            lines.len()
+        return Err(i18n::format_ocr_manga_vocab_too_few_entries(
+            lines.len(),
+            locale,
         ));
     }
     Ok(lines)
@@ -186,6 +195,7 @@ pub fn resolve_effective_border_pad_px(config: &InstalledModelConfig) -> u32 {
 /// applies optional median-perimeter padding (`border_pad_px`), Pillow-compatible 2-pass separable
 /// antialiased triangle resizing (`224 x 224`), and 3-channel RGB Luma replication normalized by
 /// `(luma_f32 - mean[c]) / std[c]`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn preprocess_manga_ocr_tensor(
     width: u32,
     height: u32,
@@ -193,12 +203,30 @@ pub fn preprocess_manga_ocr_tensor(
     preprocess: &PreprocessConfig,
     border_pad_px: u32,
 ) -> Result<PreprocessOutcome, String> {
+    preprocess_manga_ocr_tensor_locale(
+        width,
+        height,
+        rgba,
+        preprocess,
+        border_pad_px,
+        UiLocale::Ja,
+    )
+}
+
+pub fn preprocess_manga_ocr_tensor_locale(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    preprocess: &PreprocessConfig,
+    border_pad_px: u32,
+    locale: UiLocale,
+) -> Result<PreprocessOutcome, String> {
     let expected_len = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| "画像サイズが不正です。".to_string())?;
+        .ok_or_else(|| i18n::ocr_err_invalid_image_dimensions(locale).to_string())?;
     if width == 0 || height == 0 || rgba.len() != expected_len {
-        return Err("OCR対象の画像バッファが空または不正なサイズです。".to_string());
+        return Err(i18n::ocr_err_empty_or_invalid_image_buffer(locale).to_string());
     }
 
     let w = width as usize;
@@ -637,51 +665,36 @@ pub struct MangaOcrBackend {
 }
 
 impl MangaOcrBackend {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_installed(model_dir: &Path, config: &InstalledModelConfig) -> Result<Self, String> {
+        Self::from_installed_locale(model_dir, config, UiLocale::Ja)
+    }
+
+    pub fn from_installed_locale(
+        model_dir: &Path,
+        config: &InstalledModelConfig,
+        locale: UiLocale,
+    ) -> Result<Self, String> {
         let enc_path = config
             .file_path(model_dir, ModelFileRole::EncoderOnnx)
-            .ok_or_else(|| {
-                format!(
-                    "モデル {} にエンコーダONNXファイル定義がありません。",
-                    config.id
-                )
-            })?;
+            .ok_or_else(|| i18n::format_ocr_manga_missing_encoder_def(&config.id, locale))?;
         let dec_path = config
             .file_path(model_dir, ModelFileRole::DecoderOnnx)
-            .ok_or_else(|| {
-                format!(
-                    "モデル {} にデコーダONNXファイル定義がありません。",
-                    config.id
-                )
-            })?;
+            .ok_or_else(|| i18n::format_ocr_manga_missing_decoder_def(&config.id, locale))?;
         let vocab_path = config
             .file_path(model_dir, ModelFileRole::VocabTxt)
-            .ok_or_else(|| {
-                format!(
-                    "モデル {} に語彙ファイル (vocab.txt) 定義がありません。",
-                    config.id
-                )
-            })?;
+            .ok_or_else(|| i18n::format_ocr_manga_missing_vocab_def(&config.id, locale))?;
 
         let encoder = Model::load_file(&enc_path).map_err(|e| {
-            format!(
-                "エンコーダモデル ({}) のONNX初期化に失敗しました: {e}",
-                enc_path.display()
-            )
+            i18n::format_ocr_manga_encoder_init_err(&enc_path.display(), &e, locale)
         })?;
         let decoder = Model::load_file(&dec_path).map_err(|e| {
-            format!(
-                "デコーダモデル ({}) のONNX初期化に失敗しました: {e}",
-                dec_path.display()
-            )
+            i18n::format_ocr_manga_decoder_init_err(&dec_path.display(), &e, locale)
         })?;
         let vocab_raw = fs::read_to_string(&vocab_path).map_err(|e| {
-            format!(
-                "語彙ファイル ({}) の読み込みに失敗しました: {e}",
-                vocab_path.display()
-            )
+            i18n::format_ocr_manga_vocab_read_err(&vocab_path.display(), &e, locale)
         })?;
-        let vocab = parse_manga_ocr_vocab(&vocab_raw)?;
+        let vocab = parse_manga_ocr_vocab_locale(&vocab_raw, locale)?;
 
         let enc_input_id = config
             .tensors
@@ -692,11 +705,11 @@ impl MangaOcrBackend {
             .and_then(|name| encoder.find_node(name))
             .or_else(|| encoder.find_node("pixel_values"))
             .or_else(|| encoder.input_ids().first().copied())
-            .ok_or_else(|| "エンコーダモデルに入力ノードが存在しません。".to_string())?;
+            .ok_or_else(|| i18n::ocr_manga_encoder_no_input_node(locale).to_string())?;
         let enc_output_id = encoder
             .find_node("last_hidden_state")
             .or_else(|| encoder.output_ids().first().copied())
-            .ok_or_else(|| "エンコーダモデルに出力ノードが存在しません。".to_string())?;
+            .ok_or_else(|| i18n::ocr_manga_encoder_no_output_node(locale).to_string())?;
 
         let dec_input_ids_id = config
             .tensors
@@ -707,7 +720,7 @@ impl MangaOcrBackend {
             .and_then(|name| decoder.find_node(name))
             .or_else(|| decoder.find_node("input_ids"))
             .or_else(|| decoder.input_ids().first().copied())
-            .ok_or_else(|| "デコーダモデルに input_ids 入力ノードが存在しません。".to_string())?;
+            .ok_or_else(|| i18n::ocr_manga_decoder_no_input_ids_node(locale).to_string())?;
 
         let dec_enc_hidden_id = config
             .tensors
@@ -718,9 +731,7 @@ impl MangaOcrBackend {
             .and_then(|name| decoder.find_node(name))
             .or_else(|| decoder.find_node("encoder_hidden_states"))
             .or_else(|| decoder.input_ids().get(1).copied())
-            .ok_or_else(|| {
-                "デコーダモデルに encoder_hidden_states 入力ノードが存在しません。".to_string()
-            })?;
+            .ok_or_else(|| i18n::ocr_manga_decoder_no_enc_hidden_node(locale).to_string())?;
 
         let dec_attn_mask_id = decoder.input_ids().iter().copied().find(|&id| {
             id != dec_input_ids_id
@@ -736,7 +747,7 @@ impl MangaOcrBackend {
         let dec_logits_id = decoder
             .find_node("logits")
             .or_else(|| decoder.output_ids().first().copied())
-            .ok_or_else(|| "デコーダモデルに出力 logits ノードが存在しません。".to_string())?;
+            .ok_or_else(|| i18n::ocr_manga_decoder_no_logits_node(locale).to_string())?;
 
         let effective_border_pad_px = resolve_effective_border_pad_px(config);
 
@@ -767,13 +778,20 @@ impl OcrEngineBackend for MangaOcrBackend {
         &self.model_id
     }
 
-    fn recognize_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> Result<String, String> {
-        let (target_h, target_w, tensor_nchw) = match preprocess_manga_ocr_tensor(
+    fn recognize_rgba_locale(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        locale: UiLocale,
+    ) -> Result<String, String> {
+        let (target_h, target_w, tensor_nchw) = match preprocess_manga_ocr_tensor_locale(
             width,
             height,
             rgba,
             &self.config.preprocess,
             self.effective_border_pad_px,
+            locale,
         )? {
             PreprocessOutcome::BlankImage => return Ok(String::new()),
             PreprocessOutcome::Ready {
@@ -784,7 +802,7 @@ impl OcrEngineBackend for MangaOcrBackend {
         };
 
         let pixel_values = Value::from_shape([1, 3, target_h, target_w], tensor_nchw)
-            .map_err(|e| format!("ViT入力テンソルの構築に失敗しました: {e}"))?;
+            .map_err(|e| i18n::format_ocr_manga_vit_input_err(&e, locale))?;
 
         let [enc_hidden_val] = self
             .encoder
@@ -793,7 +811,7 @@ impl OcrEngineBackend for MangaOcrBackend {
                 [self.enc_output_id],
                 None,
             )
-            .map_err(|e| format!("ViTエンコーダ推論に失敗しました: {e}"))?;
+            .map_err(|e| i18n::format_ocr_manga_vit_run_err(&e, locale))?;
 
         let mut partial_leaves = self
             .decoder
@@ -850,15 +868,13 @@ impl OcrEngineBackend for MangaOcrBackend {
 
             let run_step = |leaves_opt: Option<&[(NodeId, Value)]>| -> Result<Value, String> {
                 let ids_view = ValueView::from_shape([1, cur_len], step_input_ids.as_slice())
-                    .map_err(|e| format!("デコーダ input_ids テンソルの構築に失敗しました: {e}"))?;
+                    .map_err(|e| i18n::format_ocr_manga_dec_input_ids_err(&e, locale))?;
                 let extra_cap = leaves_opt.map_or(1, <[_]>::len);
                 let mut inputs = Vec::with_capacity(2 + extra_cap);
                 inputs.push((self.dec_input_ids_id, ValueOrView::View(ids_view)));
                 if let Some(mask_id) = self.dec_attn_mask_id {
                     let mask_view = ValueView::from_shape([1, cur_len], &mask_ones[..cur_len])
-                        .map_err(|e| {
-                            format!("デコーダ attention_mask テンソルの構築に失敗しました: {e}")
-                        })?;
+                        .map_err(|e| i18n::format_ocr_manga_dec_attn_mask_err(&e, locale))?;
                     inputs.push((mask_id, ValueOrView::View(mask_view)));
                 }
                 if let Some(leaves) = leaves_opt {
@@ -875,10 +891,10 @@ impl OcrEngineBackend for MangaOcrBackend {
                 let mut outputs = self
                     .decoder
                     .run(inputs, &[self.dec_logits_id], None)
-                    .map_err(|e| format!("BERTデコーダ推論に失敗しました: {e}"))?;
+                    .map_err(|e| i18n::format_ocr_manga_bert_run_err(&e, locale))?;
                 outputs
                     .pop()
-                    .ok_or_else(|| "BERTデコーダから logits 出力が得られませんでした。".to_string())
+                    .ok_or_else(|| i18n::ocr_manga_bert_no_logits_err(locale).to_string())
             };
 
             let logits_val = match partial_leaves.as_deref() {
@@ -894,17 +910,17 @@ impl OcrEngineBackend for MangaOcrBackend {
 
             let ([batch, seq_out, vocab_dim], logits_data) = logits_val
                 .into_shape_vec::<f32, 3>()
-                .map_err(|e| format!("BERTデコーダ logits テンソル形状の展開に失敗しました: {e}"))?;
+                .map_err(|e| i18n::format_ocr_manga_logits_unpack_err(&e, locale))?;
             if batch != 1 || seq_out == 0 || vocab_dim == 0 {
-                return Err(format!(
-                    "BERTデコーダ logits テンソル形状が不正です: [{batch}, {seq_out}, {vocab_dim}]"
+                return Err(i18n::format_ocr_manga_logits_invalid_shape(
+                    batch, seq_out, vocab_dim, locale,
                 ));
             }
 
             let row_start = (seq_out - 1) * vocab_dim;
             let row = &logits_data[row_start..row_start + vocab_dim];
             let next_id = i32::try_from(argmax_finite_preferred(row))
-                .map_err(|_| "デコーダ出力のトークンIDが範囲外です。".to_string())?;
+                .map_err(|_| i18n::ocr_manga_token_id_out_of_range(locale).to_string())?;
 
             if next_id == eos_id {
                 break;

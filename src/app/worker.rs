@@ -10,14 +10,14 @@ use eframe::egui;
 use crate::alignment::{SentenceCard, build_sentence_cards};
 use crate::azure::{AzureAuth, AzureClient, DictionaryExample, DictionaryLookupItem};
 use crate::history::HistoryEntryKind;
+use crate::i18n::{self, UiLocale};
 use crate::quota::{
     MONTHLY_F0_LIMIT_CHARS, QuotaOutcome, QuotaUsage, cost_dictionary_examples,
-    cost_dictionary_lookup, cost_translate, format_chars_with_commas, format_rfc3339_utc,
-    format_utc_ym,
+    cost_dictionary_lookup, cost_translate, format_rfc3339_utc, format_utc_ym,
 };
 use crate::routing::{
-    ExecutionPlan, InitialRoute, QueryMode, RoutingParams, normalize_input_lines, plan_request,
-    resolve_after_detect,
+    ExecutionPlan, InitialRoute, QueryMode, RoutingParams, normalize_input_lines,
+    plan_request_locale, resolve_after_detect_locale,
 };
 
 use super::result_pane::dictionary_view_to_summary_kind;
@@ -27,6 +27,7 @@ pub(super) enum WorkerCommand {
     ConnectionTest {
         request_id: u64,
         auth: AzureAuth,
+        locale: UiLocale,
         ctx: egui::Context,
     },
     ExecuteQuery {
@@ -37,6 +38,7 @@ pub(super) enum WorkerCommand {
         used_chars_snapshot: u64,
         monthly_limit_chars: u64,
         hard_guard_enabled: bool,
+        locale: UiLocale,
         ctx: egui::Context,
     },
     FetchExamples {
@@ -45,6 +47,7 @@ pub(super) enum WorkerCommand {
         to: String,
         normalized_source: String,
         normalized_target: String,
+        locale: UiLocale,
         ctx: egui::Context,
     },
 }
@@ -91,24 +94,26 @@ pub(super) fn spawn_azure_worker(
     let (evt_tx, evt_rx) = mpsc::channel::<WorkerEvent>();
 
     thread::spawn(move || {
-        let client_init = AzureClient::new();
+        let client_init = AzureClient::try_new_raw();
 
         while let Ok(cmd) = cmd_rx.recv() {
             match cmd {
                 WorkerCommand::ConnectionTest {
                     request_id,
                     auth,
+                    locale,
                     ctx,
                 } => {
                     let evt = match &client_init {
                         Ok(client) => {
-                            let (res, outcome) = client.test_connection(&auth);
+                            let (res, outcome) = client.test_connection_locale(&auth, locale);
                             match res {
                                 Ok(det) => WorkerEvent::ConnectionTestDone {
                                     request_id,
-                                    result: Ok(format!(
-                                        "接続テスト成功 (HTTP 200 / detect=\"{}\", score={:.2}, 消費 0 文字)",
-                                        det.language, det.score
+                                    result: Ok(i18n::format_worker_connection_test_ok(
+                                        &det.language,
+                                        det.score,
+                                        locale,
                                     )),
                                     outcomes: vec![outcome],
                                 },
@@ -119,9 +124,9 @@ pub(super) fn spawn_azure_worker(
                                 },
                             }
                         }
-                        Err(init_err) => WorkerEvent::ConnectionTestDone {
+                        Err(raw_init_err) => WorkerEvent::ConnectionTestDone {
                             request_id,
-                            result: Err(init_err.clone()),
+                            result: Err(i18n::format_http_client_init_err(raw_init_err, locale)),
                             outcomes: vec![],
                         },
                     };
@@ -139,10 +144,11 @@ pub(super) fn spawn_azure_worker(
                     used_chars_snapshot,
                     monthly_limit_chars,
                     hard_guard_enabled,
+                    locale,
                     ctx,
                 } => {
                     let evt = match &client_init {
-                        Ok(client) => execute_query_on_worker(
+                        Ok(client) => execute_query_on_worker_locale(
                             client,
                             request_id,
                             &auth,
@@ -151,10 +157,11 @@ pub(super) fn spawn_azure_worker(
                             used_chars_snapshot,
                             monthly_limit_chars,
                             hard_guard_enabled,
+                            locale,
                         ),
-                        Err(init_err) => WorkerEvent::QueryFailed {
+                        Err(raw_init_err) => WorkerEvent::QueryFailed {
                             request_id,
-                            error_message: init_err.clone(),
+                            error_message: i18n::format_http_client_init_err(raw_init_err, locale),
                             outcomes: vec![],
                         },
                     };
@@ -170,16 +177,18 @@ pub(super) fn spawn_azure_worker(
                     to,
                     normalized_source,
                     normalized_target,
+                    locale,
                     ctx,
                 } => {
                     let evt = match &client_init {
                         Ok(client) => {
-                            let (res, outcome) = client.dictionary_examples(
+                            let (res, outcome) = client.dictionary_examples_locale(
                                 &auth,
                                 &normalized_source,
                                 &normalized_target,
                                 &from,
                                 &to,
+                                locale,
                             );
                             match res {
                                 Ok(item) => WorkerEvent::ExamplesDone {
@@ -196,10 +205,10 @@ pub(super) fn spawn_azure_worker(
                                 },
                             }
                         }
-                        Err(init_err) => WorkerEvent::ExamplesDone {
+                        Err(raw_init_err) => WorkerEvent::ExamplesDone {
                             normalized_source,
                             normalized_target,
-                            result: Err(init_err.clone()),
+                            result: Err(i18n::format_http_client_init_err(raw_init_err, locale)),
                             outcomes: vec![],
                         },
                     };
@@ -215,6 +224,7 @@ pub(super) fn spawn_azure_worker(
     (cmd_tx, evt_rx)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_query_on_worker(
     client: &AzureClient,
@@ -226,16 +236,41 @@ pub(super) fn execute_query_on_worker(
     monthly_limit_chars: u64,
     hard_guard_enabled: bool,
 ) -> WorkerEvent {
+    execute_query_on_worker_locale(
+        client,
+        request_id,
+        auth,
+        input_text,
+        routing,
+        used_chars_snapshot,
+        monthly_limit_chars,
+        hard_guard_enabled,
+        UiLocale::Ja,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn execute_query_on_worker_locale(
+    client: &AzureClient,
+    request_id: u64,
+    auth: &AzureAuth,
+    input_text: &str,
+    routing: &RoutingParams,
+    used_chars_snapshot: u64,
+    monthly_limit_chars: u64,
+    hard_guard_enabled: bool,
+    locale: UiLocale,
+) -> WorkerEvent {
     let mut outcomes = Vec::new();
     let normalized_owned = normalize_input_lines(input_text);
     let effective_input = normalized_owned.as_str();
     let trimmed = effective_input.trim();
 
-    let plan = match plan_request(effective_input, routing) {
+    let plan = match plan_request_locale(effective_input, routing, locale) {
         InitialRoute::Empty => {
             return WorkerEvent::QueryFailed {
                 request_id,
-                error_message: "入力テキストが空です。".to_string(),
+                error_message: i18n::worker_err_empty_input(locale).to_string(),
                 outcomes,
             };
         }
@@ -248,19 +283,21 @@ pub(super) fn execute_query_on_worker(
         }
         InitialRoute::Ready(p) => p,
         InitialRoute::NeedsDetect { detect_sample } => {
-            let (det_res, det_outcome) = client.detect(auth, &detect_sample);
+            let (det_res, det_outcome) = client.detect_locale(auth, &detect_sample, locale);
             outcomes.push(det_outcome);
             match det_res {
-                Ok(det) => match resolve_after_detect(effective_input, routing, &det) {
-                    Ok(p) => p,
-                    Err(msg) => {
-                        return WorkerEvent::QueryFailed {
-                            request_id,
-                            error_message: msg,
-                            outcomes,
-                        };
+                Ok(det) => {
+                    match resolve_after_detect_locale(effective_input, routing, &det, locale) {
+                        Ok(p) => p,
+                        Err(msg) => {
+                            return WorkerEvent::QueryFailed {
+                                request_id,
+                                error_message: msg,
+                                outcomes,
+                            };
+                        }
                     }
-                },
+                }
                 Err(err) => {
                     return WorkerEvent::QueryFailed {
                         request_id,
@@ -284,15 +321,13 @@ pub(super) fn execute_query_on_worker(
             if hard_guard_enabled && used_chars_snapshot.saturating_add(cost) > limit {
                 return WorkerEvent::QueryFailed {
                     request_id,
-                    error_message: format!(
-                        "ローカルクォータ保護により送信をブロックしました（月間上限 {} 文字を超過します）。",
-                        format_chars_with_commas(limit)
-                    ),
+                    error_message: i18n::format_worker_err_quota_blocked(limit, locale),
                     outcomes,
                 };
             }
 
-            let (res, outcome) = client.translate(auth, effective_input, from.as_deref(), &to);
+            let (res, outcome) =
+                client.translate_locale(auth, effective_input, from.as_deref(), &to, locale);
             outcomes.push(outcome);
             match res {
                 Ok(item) => {
@@ -324,15 +359,13 @@ pub(super) fn execute_query_on_worker(
             if hard_guard_enabled && used_chars_snapshot.saturating_add(cost) > limit {
                 return WorkerEvent::QueryFailed {
                     request_id,
-                    error_message: format!(
-                        "ローカルクォータ保護により送信をブロックしました（月間上限 {} 文字を超過します）。",
-                        format_chars_with_commas(limit)
-                    ),
+                    error_message: i18n::format_worker_err_quota_blocked(limit, locale),
                     outcomes,
                 };
             }
 
-            let (res, outcome) = client.dictionary_lookup(auth, trimmed, &from, &to);
+            let (res, outcome) =
+                client.dictionary_lookup_locale(auth, trimmed, &from, &to, locale);
             outcomes.push(outcome);
             match res {
                 Ok(lookup) => WorkerEvent::DictionaryDone {
@@ -345,9 +378,7 @@ pub(super) fn execute_query_on_worker(
                 },
                 Err(err) => {
                     let error_message = if err.is_http_bad_request() {
-                        format!(
-                            "選択された言語ペア（{from} → {to}）は Azure 二言語辞書に対応していません。モードを「自動」または「対訳翻訳のみ」に切り替えてください。"
-                        )
+                        i18n::format_worker_err_dict_unsupported_pair(&from, &to, locale)
                     } else {
                         err.user_message
                     };
@@ -370,16 +401,13 @@ pub(super) fn execute_query_on_worker(
             if hard_guard_enabled && used_chars_snapshot.saturating_add(dict_cost) > limit {
                 return WorkerEvent::QueryFailed {
                     request_id,
-                    error_message: format!(
-                        "ローカルクォータ保護により送信をブロックしました（月間上限 {} 文字を超過します）。",
-                        format_chars_with_commas(limit)
-                    ),
+                    error_message: i18n::format_worker_err_quota_blocked(limit, locale),
                     outcomes,
                 };
             }
 
             let (dict_res, dict_outcome) =
-                client.dictionary_lookup(auth, trimmed, &dict_from, &dict_to);
+                client.dictionary_lookup_locale(auth, trimmed, &dict_from, &dict_to, locale);
             let dict_billed = if dict_outcome.http_status == 200 {
                 dict_cost
             } else {
@@ -415,19 +443,17 @@ pub(super) fn execute_query_on_worker(
             if hard_guard_enabled && running_used.saturating_add(trans_cost) > limit {
                 return WorkerEvent::QueryFailed {
                     request_id,
-                    error_message: format!(
-                        "辞書該当なし後の対訳フォールバックがローカルクォータ上限（{} 文字）を超えるため停止しました。",
-                        format_chars_with_commas(limit)
-                    ),
+                    error_message: i18n::format_worker_err_fallback_quota_blocked(limit, locale),
                     outcomes,
                 };
             }
 
-            let (tr_res, tr_outcome) = client.translate(
+            let (tr_res, tr_outcome) = client.translate_locale(
                 auth,
                 effective_input,
                 fallback_from.as_deref(),
                 &fallback_to,
+                locale,
             );
             outcomes.push(tr_outcome);
             match tr_res {
@@ -473,8 +499,9 @@ impl TranslatorApp {
 
     fn sync_quota_period_now(&mut self) {
         let now = Utc::now();
+        let locale = self.config.app_language;
         if let Some(qs) = &mut self.quota_store {
-            if let Err(err) = qs.sync_utc_now(now) {
+            if let Err(err) = qs.sync_utc_now_locale(now, locale) {
                 self.set_status(err, true);
             }
         } else {
@@ -490,8 +517,9 @@ impl TranslatorApp {
         let now = Utc::now();
         let ym = format_utc_ym(now);
         let ts = format_rfc3339_utc(now);
+        let locale = self.config.app_language;
         if let Some(qs) = &mut self.quota_store {
-            if let Err(err) = qs.record_outcomes_at(&ym, &ts, outcomes) {
+            if let Err(err) = qs.record_outcomes_at_locale(&ym, &ts, outcomes, locale) {
                 self.set_status(err, true);
             }
         } else {
@@ -517,7 +545,8 @@ impl TranslatorApp {
             ));
         }
 
-        match self.cred_store.get_api_key() {
+        let locale = self.config.app_language;
+        match self.cred_store.get_api_key_locale(locale) {
             Ok(Some(saved_key)) => {
                 self.has_saved_api_key = true;
                 Some(AzureAuth::new(
@@ -529,10 +558,7 @@ impl TranslatorApp {
             Ok(None) => {
                 self.has_saved_api_key = false;
                 self.open_settings_modal(Some(SettingsTab::ApiQuota));
-                self.set_status(
-                    "APIキーが設定されていません。「⚙ 設定」からキーを保存してください。",
-                    true,
-                );
+                self.set_status(i18n::status_missing_api_key_open_settings(locale), true);
                 None
             }
             Err(err) => {
@@ -562,9 +588,10 @@ impl TranslatorApp {
             self.pending_replace_entry_id = None;
         }
 
+        let locale = self.config.app_language;
         if self.config.ocr_only_mode {
             self.set_status(
-                "OCRのみモード有効中です。翻訳・辞書引きを実行するには「OCRのみ」をオフにしてください。",
+                crate::i18n::status_query_blocked_by_ocr_only(locale),
                 false,
             );
             return;
@@ -575,7 +602,7 @@ impl TranslatorApp {
 
         let effective_input = normalize_input_lines(&self.input_text);
         if effective_input.is_empty() {
-            self.set_status("翻訳・辞書引きするテキストを入力してください。", false);
+            self.set_status(crate::i18n::status_enter_text_to_query(locale), false);
             return;
         }
 
@@ -592,7 +619,7 @@ impl TranslatorApp {
             mode: override_mode.unwrap_or(self.query_mode),
         };
 
-        let estimated_min_cost = match plan_request(&effective_input, &routing) {
+        let estimated_min_cost = match plan_request_locale(&effective_input, &routing, locale) {
             InitialRoute::Empty => return,
             InitialRoute::ValidationError(msg) => {
                 self.set_status(msg, true);
@@ -619,10 +646,7 @@ impl TranslatorApp {
             .would_exceed_hard_guard(estimated_min_cost, self.config.local_quota_hard_guard)
         {
             self.set_status(
-                format!(
-                    "ローカルクォータ保護により送信をブロックしました（予想消費 +{} 文字で上限 2,000,000 文字を超過します）。",
-                    format_chars_with_commas(estimated_min_cost)
-                ),
+                crate::i18n::format_status_preflight_quota_blocked(estimated_min_cost, locale),
                 true,
             );
             return;
@@ -643,7 +667,7 @@ impl TranslatorApp {
         self.in_flight_replace_entry_id = latched_replace_id;
         let usage = self.current_quota_usage().clone();
 
-        self.set_status("Azure Translator v3.0 へ問い合わせ中...", false);
+        self.set_status(crate::i18n::status_querying_azure(locale), false);
 
         if self
             .worker_tx
@@ -655,6 +679,7 @@ impl TranslatorApp {
                 used_chars_snapshot: usage.used_chars,
                 monthly_limit_chars: usage.monthly_limit_chars,
                 hard_guard_enabled: self.config.local_quota_hard_guard,
+                locale,
                 ctx: ctx.clone(),
             })
             .is_err()
@@ -665,7 +690,7 @@ impl TranslatorApp {
             {
                 self.pending_replace_entry_id = Some(target_id);
             }
-            self.set_status("バックグラウンド通信スレッドへの送信に失敗しました。", true);
+            self.set_status(crate::i18n::status_worker_send_failed(locale), true);
         }
     }
 
@@ -679,24 +704,23 @@ impl TranslatorApp {
         };
         self.save_config();
 
+        let locale = self.config.app_language;
         let req_id = self.alloc_request_id();
         self.active_conn_test_id = Some(req_id);
-        self.set_status(
-            "接続テスト実行中 (/detect?api-version=3.0, 0文字消費)...",
-            false,
-        );
+        self.set_status(crate::i18n::status_connection_test_running(locale), false);
 
         if self
             .worker_tx
             .send(WorkerCommand::ConnectionTest {
                 request_id: req_id,
                 auth,
+                locale,
                 ctx: ctx.clone(),
             })
             .is_err()
         {
             self.active_conn_test_id = None;
-            self.set_status("バックグラウンド通信スレッドへの送信に失敗しました。", true);
+            self.set_status(crate::i18n::status_worker_send_failed(locale), true);
         }
     }
 
@@ -726,6 +750,7 @@ impl TranslatorApp {
             return;
         }
 
+        let locale = self.config.app_language;
         self.sync_quota_period_now();
         let ex_cost = cost_dictionary_examples(&normalized_source, &normalized_target);
         if self
@@ -736,10 +761,7 @@ impl TranslatorApp {
                 state.expanded_targets.remove(&normalized_target);
             }
             self.set_status(
-                format!(
-                    "ローカルクォータ保護により例文取得をブロックしました（予想消費 +{} 文字）。",
-                    format_chars_with_commas(ex_cost)
-                ),
+                crate::i18n::format_status_examples_quota_blocked(ex_cost, locale),
                 true,
             );
             return;
@@ -764,6 +786,7 @@ impl TranslatorApp {
                 to: to_lang,
                 normalized_source,
                 normalized_target: normalized_target.clone(),
+                locale,
                 ctx: ctx.clone(),
             })
             .is_err()
@@ -771,7 +794,7 @@ impl TranslatorApp {
             if let ResultView::Dictionary(state) = &mut self.result_view {
                 state.loading_examples_for.remove(&normalized_target);
             }
-            self.set_status("例文取得リクエストの送信に失敗しました。", true);
+            self.set_status(crate::i18n::status_examples_send_failed(locale), true);
         }
     }
 
@@ -856,19 +879,29 @@ impl TranslatorApp {
                         cards,
                         fallback_from_dictionary,
                     };
+                    let locale = self.config.app_language;
                     if replaced_in_place {
-                        self.set_status("選択中の履歴ロウを再翻訳して上書きしました。", false);
+                        self.set_status(
+                            crate::i18n::status_history_row_retranslated(locale),
+                            false,
+                        );
                     } else if fallback_from_dictionary {
                         self.set_status(
-                            format!(
-                                "辞書該当なしのため対訳翻訳へ自動フォールバックしました（{source_lang_badge} → {target_lang}, {card_count}文）。"
+                            crate::i18n::format_status_translation_fallback_done(
+                                &source_lang_badge,
+                                &target_lang,
+                                card_count,
+                                locale,
                             ),
                             false,
                         );
                     } else {
                         self.set_status(
-                            format!(
-                                "対訳翻訳完了（{source_lang_badge} → {target_lang}, {card_count}文）"
+                            crate::i18n::format_status_translation_done(
+                                &source_lang_badge,
+                                &target_lang,
+                                card_count,
+                                locale,
                             ),
                             false,
                         );
@@ -928,17 +961,25 @@ impl TranslatorApp {
                         }
                     }
 
+                    let locale = self.config.app_language;
                     self.result_view = ResultView::Dictionary(dict_state);
                     if replaced_in_place {
-                        self.set_status("選択中の履歴ロウを辞書引き結果で上書きしました。", false);
+                        self.set_status(
+                            crate::i18n::status_history_row_dict_updated(locale),
+                            false,
+                        );
                     } else if count == 0 {
                         self.set_status(
-                            format!("辞書に登録がありません（{from_lang} → {to_lang}）。"),
+                            crate::i18n::format_status_dict_no_entries(
+                                &from_lang, &to_lang, locale,
+                            ),
                             false,
                         );
                     } else {
                         self.set_status(
-                            format!("辞書引き完了（{from_lang} → {to_lang}, {count}件の訳語候補）"),
+                            crate::i18n::format_status_dict_done(
+                                &from_lang, &to_lang, count, locale,
+                            ),
                             false,
                         );
                     }
@@ -959,12 +1000,15 @@ impl TranslatorApp {
                         match result {
                             Ok(examples) => {
                                 let n = examples.len();
+                                let locale = self.config.app_language;
                                 state
                                     .examples_cache
                                     .insert(normalized_target.clone(), examples);
                                 self.set_status(
-                                    format!(
-                                        "「{normalized_target}」の例文を {n} 件取得しました（メモリキャッシュ済み）。"
+                                    crate::i18n::format_status_examples_loaded(
+                                        &normalized_target,
+                                        n,
+                                        locale,
                                     ),
                                     false,
                                 );

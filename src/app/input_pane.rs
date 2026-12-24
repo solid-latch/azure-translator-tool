@@ -4,8 +4,8 @@ use eframe::egui::{
     self, Align, Color32, FontId, Id, Key, Layout, RichText, ScrollArea, TextStyle, Ui,
 };
 
+use crate::i18n;
 use crate::icons::{InputPaneIcon, input_pane_icon_button, toggle_pill_button};
-use crate::quota::format_chars_with_commas;
 use crate::routing::normalize_input_lines;
 use crate::tray::OcrTriggerSource;
 
@@ -249,6 +249,7 @@ impl TranslatorApp {
         let normalized_input = normalize_input_lines(&self.input_text);
         let char_count = normalized_input.chars().count();
         let dark = self.config.dark_mode;
+        let locale = self.config.app_language;
         let (editor_fg, _, _) = reading_palette(dark);
         #[cfg(test)]
         let mut input_metrics = TestInputPaneMetrics::default();
@@ -269,7 +270,8 @@ impl TranslatorApp {
                     .insert(TextStyle::Button, FontId::proportional(12.0));
             }
             ui.horizontal(|ui| {
-                let lbl_resp = ui.label(RichText::new("入力").size(13.0).strong());
+                let lbl_resp =
+                    ui.label(RichText::new(i18n::input_pane_header(locale)).size(13.0).strong());
                 #[cfg(test)]
                 {
                     input_metrics.input_label_rect = lbl_resp.rect;
@@ -282,12 +284,9 @@ impl TranslatorApp {
                     ui.visuals().weak_text_color()
                 };
                 let cnt_resp = ui.label(
-                    RichText::new(format!(
-                        "{} 文字",
-                        format_chars_with_commas(char_count as u64)
-                    ))
-                    .size(11.5)
-                    .color(count_color),
+                    RichText::new(i18n::format_input_char_count(char_count, locale))
+                        .size(11.5)
+                        .color(count_color),
                 );
                 #[cfg(test)]
                 {
@@ -304,7 +303,7 @@ impl TranslatorApp {
                         dark,
                         false,
                         !self.input_text.is_empty(),
-                        "入力をクリア",
+                        i18n::clear_input_tooltip(locale),
                     );
                     #[cfg(test)]
                     {
@@ -314,19 +313,14 @@ impl TranslatorApp {
                         self.input_text.clear();
                     }
 
-                    let ocr_tooltip = if self.ocr_in_flight {
-                        "OCR認識を実行中...".to_string()
-                    } else if self.config.ocr_capture_hotkey.enabled
-                        && self.config.ocr_capture_hotkey.is_valid_combo()
-                    {
-                        format!(
-                            "範囲OCR取込 ({}) — 左クリック: 切り取り / 右クリック: ディレイ切り取り / Ctrl+V: 画像貼付OCR",
-                            self.config.ocr_capture_hotkey.format_display()
-                        )
-                    } else {
-                        "範囲OCR取込 (左クリック: 切り取り / 右クリック: ディレイ切り取り / Ctrl+V: 画像貼付OCR)"
-                            .to_string()
-                    };
+                    let active_hk = (self.config.ocr_capture_hotkey.enabled
+                        && self.config.ocr_capture_hotkey.is_valid_combo())
+                    .then(|| self.config.ocr_capture_hotkey.format_display_locale(locale));
+                    let ocr_tooltip = i18n::format_ocr_viewfinder_tooltip(
+                        self.ocr_in_flight,
+                        active_hk.as_deref(),
+                        locale,
+                    );
                     let ocr_resp = input_pane_icon_button(
                         ui,
                         InputPaneIcon::OcrViewfinder,
@@ -345,7 +339,7 @@ impl TranslatorApp {
                     let delay_secs = self.config.ocr_delay_secs;
                     ocr_resp.context_menu(|ui| {
                         ui.set_min_width(152.0);
-                        if ui.button("切り取り (即時)").clicked() {
+                        if ui.button(i18n::ocr_context_capture_now(locale)).clicked() {
                             ui.close_menu();
                             self.handle_ocr_capture_request(
                                 ctx,
@@ -353,7 +347,10 @@ impl TranslatorApp {
                                 OcrTriggerSource::InputPaneButton,
                             );
                         }
-                        if ui.button(format!("{delay_secs}秒後切り取り")).clicked() {
+                        if ui
+                            .button(i18n::format_ocr_capture_delayed(delay_secs, locale))
+                            .clicked()
+                        {
                             ui.close_menu();
                             self.handle_ocr_capture_request(
                                 ctx,
@@ -365,13 +362,20 @@ impl TranslatorApp {
 
                     let active_short_label = self
                         .active_installed_ocr_model()
-                        .map(|m| m.config.short_label.clone())
-                        .unwrap_or_else(|| "OCR未導入".to_string());
+                        .map(|m| m.config.localized_short_label(locale).to_string())
+                        .unwrap_or_else(|| {
+                            i18n::ocr_combo_unloaded_short_label(locale).to_string()
+                        });
                     let active_full_tooltip = self
                         .active_installed_ocr_model()
-                        .map(|m| format!("使用中のOCRモデル: {}", m.config.display_name))
+                        .map(|m| {
+                            i18n::format_active_ocr_model_tooltip(
+                                m.config.localized_display_name(locale),
+                                locale,
+                            )
+                        })
                         .unwrap_or_else(|| {
-                            "OCRモデル未導入 — クリックして設定からモデルを入手".to_string()
+                            i18n::unloaded_ocr_model_tooltip(locale).to_string()
                         });
                     let installed_options: Vec<(String, String, bool)> = self
                         .installed_ocr_models
@@ -379,7 +383,7 @@ impl TranslatorApp {
                         .map(|m| {
                             (
                                 m.config.id.clone(),
-                                m.config.display_name.clone(),
+                                m.config.localized_display_name(locale).to_string(),
                                 m.config.id == self.config.active_ocr_model_id,
                             )
                         })
@@ -392,7 +396,8 @@ impl TranslatorApp {
                         .show_ui(ui, |ui| {
                             ui.set_min_width(210.0);
                             if installed_options.is_empty() {
-                                let btn_resp = ui.button("モデルを入手 (設定を開く)...");
+                                let btn_resp =
+                                    ui.button(i18n::ocr_combo_get_models_btn(locale));
                                 #[cfg(test)]
                                 {
                                     input_metrics.ocr_model_manager_btn_rect = btn_resp.rect;
@@ -407,7 +412,8 @@ impl TranslatorApp {
                                     }
                                 }
                                 ui.separator();
-                                let btn_resp = ui.button("モデル追加・管理...");
+                                let btn_resp =
+                                    ui.button(i18n::ocr_combo_manage_models_btn(locale));
                                 #[cfg(test)]
                                 {
                                     input_metrics.ocr_model_manager_btn_rect = btn_resp.rect;
@@ -423,11 +429,8 @@ impl TranslatorApp {
                     }
                     ocr_combo.response.on_hover_text(active_full_tooltip);
 
-                    let enter_tooltip = if self.config.enter_to_submit {
-                        "Enterで実行 (Shift+Enterで改行): ON (クリックでOFF)"
-                    } else {
-                        "Enterで実行: OFF — Ctrl+Enterのみで実行 (クリックでON)"
-                    };
+                    let enter_tooltip =
+                        i18n::enter_to_submit_tooltip(self.config.enter_to_submit, locale);
                     let enter_resp = input_pane_icon_button(
                         ui,
                         InputPaneIcon::EnterKeyToggle,
@@ -458,15 +461,12 @@ impl TranslatorApp {
                     } else {
                         !self.config.ocr_only_mode && !in_flight && !normalized_input.is_empty()
                     };
-                    let play_tooltip = if ocr_only_replace_armed {
-                        "編集したテキストで選択中の履歴ロウを上書き確定（Ctrl+Enter）"
-                    } else if self.config.ocr_only_mode {
-                        "OCRのみモード有効中（翻訳を実行するには「OCRのみ」をオフにしてください）"
-                    } else if in_flight {
-                        "API通信中..."
-                    } else {
-                        "翻訳 / 辞書引き実行 (Ctrl+Enter)"
-                    };
+                    let play_tooltip = i18n::play_execute_tooltip(
+                        ocr_only_replace_armed,
+                        self.config.ocr_only_mode,
+                        in_flight,
+                        locale,
+                    );
                     let play_resp = input_pane_icon_button(
                         ui,
                         InputPaneIcon::PlayExecute { in_flight },
@@ -489,12 +489,12 @@ impl TranslatorApp {
 
                     let ocr_only_resp = toggle_pill_button(
                         ui,
-                        "OCRのみ",
+                        i18n::ocr_only_pill_label(locale),
                         crate::icons::ICON_BTN_SIZE.y,
                         dark,
                         self.config.ocr_only_mode,
                         true,
-                        "翻訳オフ（OCR抽出テキストのみを出力・履歴へ記録します。APIキー不要・文字数消費なし）",
+                        i18n::ocr_only_pill_tooltip(locale),
                     );
                     #[cfg(test)]
                     {
@@ -503,11 +503,10 @@ impl TranslatorApp {
                     if ocr_only_resp.clicked() {
                         self.config.ocr_only_mode = !self.config.ocr_only_mode;
                         self.save_config();
-                        if self.config.ocr_only_mode {
-                            self.set_status("OCRのみモードを有効にしました（翻訳オフ）", false);
-                        } else {
-                            self.set_status("OCRのみモードを解除しました", false);
-                        }
+                        self.set_status(
+                            i18n::status_ocr_only_toggled(self.config.ocr_only_mode, locale),
+                            false,
+                        );
                     }
                 });
             });
@@ -566,9 +565,7 @@ impl TranslatorApp {
                     egui::TextEdit::multiline(&mut self.input_text)
                         .id(input_id)
                         .text_color(editor_fg)
-                        .hint_text(
-                            "翻訳または辞書引きしたいテキストを入力...\n・単語/熟語 (1〜3語 or 短語): 自動で二言語辞書引き（該当なしなら対訳へ自動フォールバック）\n・文章 / 複数文: 文単位カード対訳表示（部分範囲選択・右クリック単語辞書引き対応）",
-                        )
+                        .hint_text(i18n::input_multiline_placeholder(locale))
                         .desired_width(f32::INFINITY),
                 );
             });

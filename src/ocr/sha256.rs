@@ -2,6 +2,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use crate::i18n::{self, UiLocale};
+
 const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
@@ -125,19 +127,20 @@ pub fn hash_bytes_hex(data: &[u8]) -> String {
 
 /// Streams `path` in 64 KB chunks and returns `(byte_len, lowercase_sha256_hex)`.
 pub fn hash_file_hex(path: &Path) -> Result<(u64, String), String> {
+    hash_file_hex_locale(path, UiLocale::Ja)
+}
+
+pub fn hash_file_hex_locale(path: &Path, locale: UiLocale) -> Result<(u64, String), String> {
     let mut file = File::open(path)
-        .map_err(|e| format!("ファイル {} の読み込みに失敗しました: {e}", path.display()))?;
+        .map_err(|e| i18n::format_ocr_sha256_read_err(&path.display(), &e, locale))?;
     let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
     let mut hasher = Sha256::new();
     let mut total = 0u64;
 
     loop {
-        let n = file.read(&mut buf).map_err(|e| {
-            format!(
-                "ファイル {} のハッシュ計算中にエラーが発生しました: {e}",
-                path.display()
-            )
-        })?;
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| i18n::format_ocr_sha256_hash_err(&path.display(), &e, locale))?;
         if n == 0 {
             break;
         }

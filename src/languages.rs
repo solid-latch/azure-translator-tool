@@ -1,3 +1,5 @@
+use crate::i18n::UiLocale;
+
 pub const AUTO_LANG_CODE: &str = "auto";
 pub const DEFAULT_UI_LANGUAGE: &str = "ja";
 pub const DEFAULT_FALLBACK_TARGET_LANG: &str = "en";
@@ -1020,47 +1022,65 @@ pub fn canonical_source_code(code: &str) -> Option<&'static str> {
     }
 }
 
-pub fn language_display_name<'a>(code: &'a str, ui_lang: &str) -> &'a str {
-    let is_en_ui = ui_lang.trim().eq_ignore_ascii_case("en");
+pub type SourceDropdownGroups = (Vec<&'static LanguageInfo>, Vec<&'static LanguageInfo>);
+pub type TargetDropdownGroups = (
+    &'static LanguageInfo,
+    Vec<&'static LanguageInfo>,
+    Vec<&'static LanguageInfo>,
+);
+
+/// Resolves the localized display name for `code` (`"auto"` or any catalog BCP-47 code)
+/// according to the active UI display `locale`.
+///
+/// Architectural note: when 3rd+ `UiLocale` variants are added in the future without dedicated
+/// 132-language name tables, they should map to `info.name_en` and A–Z sorting rather than
+/// Japanese Kanji/50-on.
+pub fn language_display_name_locale(code: &str, locale: UiLocale) -> &str {
     let trimmed = code.trim();
     if trimmed.eq_ignore_ascii_case(AUTO_LANG_CODE) {
-        if is_en_ui {
-            "Auto Detect"
-        } else {
-            "自動"
+        match locale {
+            UiLocale::Ja => "自動",
+            UiLocale::En => "Auto Detect",
         }
     } else if let Some(info) = find_language(trimmed) {
-        if is_en_ui {
-            info.name_en
-        } else {
-            info.name_ja
+        match locale {
+            UiLocale::Ja => info.name_ja,
+            UiLocale::En => info.name_en,
         }
     } else {
         code
     }
 }
 
-fn sort_remaining_languages(list: &mut Vec<&'static LanguageInfo>, ui_lang: &str) {
-    if ui_lang.trim().eq_ignore_ascii_case("en") {
-        list.sort_by(|a, b| {
-            a.name_en
-                .to_ascii_lowercase()
-                .cmp(&b.name_en.to_ascii_lowercase())
-                .then_with(|| a.code.cmp(b.code))
-        });
-    } else {
-        list.sort_by(|a, b| {
-            a.sort_key_ja
-                .cmp(b.sort_key_ja)
-                .then_with(|| a.code.cmp(b.code))
-        });
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn language_display_name<'a>(code: &'a str, ui_lang: &str) -> &'a str {
+    language_display_name_locale(code, UiLocale::from_code_lossy(ui_lang))
+}
+
+pub fn sort_remaining_languages_locale(list: &mut [&'static LanguageInfo], locale: UiLocale) {
+    match locale {
+        UiLocale::Ja => {
+            list.sort_by(|a, b| {
+                a.sort_key_ja
+                    .cmp(b.sort_key_ja)
+                    .then_with(|| a.code.cmp(b.code))
+            });
+        }
+        UiLocale::En => {
+            list.sort_by(|a, b| {
+                a.name_en
+                    .to_ascii_lowercase()
+                    .cmp(&b.name_en.to_ascii_lowercase())
+                    .then_with(|| a.code.cmp(b.code))
+            });
+        }
     }
 }
 
-pub fn build_source_dropdown_groups(
+pub fn build_source_dropdown_groups_locale(
     priority_langs: &[String],
-    ui_lang: &str,
-) -> (Vec<&'static LanguageInfo>, Vec<&'static LanguageInfo>) {
+    locale: UiLocale,
+) -> SourceDropdownGroups {
     let mut priority_group: Vec<&'static LanguageInfo> = Vec::with_capacity(priority_langs.len());
     for entry in priority_langs {
         if let Some(info) = find_language(entry)
@@ -1074,30 +1094,50 @@ pub fn build_source_dropdown_groups(
         .iter()
         .filter(|info| !priority_group.iter().any(|p| p.code == info.code))
         .collect();
-    sort_remaining_languages(&mut remaining_group, ui_lang);
+    sort_remaining_languages_locale(&mut remaining_group, locale);
 
     (priority_group, remaining_group)
 }
 
-pub fn build_target_dropdown_groups(
-    ui_lang: &str,
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn build_source_dropdown_groups(
     priority_langs: &[String],
-) -> (
-    &'static LanguageInfo,
-    Vec<&'static LanguageInfo>,
-    Vec<&'static LanguageInfo>,
-) {
-    let top_ui_lang = find_language(ui_lang).unwrap_or_else(|| {
-        find_language(DEFAULT_UI_LANGUAGE).expect("DEFAULT_UI_LANGUAGE ('ja') exists in catalog")
-    });
+    ui_lang: &str,
+) -> SourceDropdownGroups {
+    build_source_dropdown_groups_locale(priority_langs, UiLocale::from_code_lossy(ui_lang))
+}
+
+pub fn build_target_dropdown_groups_locale(
+    pinned_base_target_lang: &str,
+    priority_langs: &[String],
+    locale: UiLocale,
+) -> TargetDropdownGroups {
+    let default_ja_lang =
+        find_language(DEFAULT_UI_LANGUAGE).expect("DEFAULT_UI_LANGUAGE ('ja') exists in catalog");
+    let top_ui_lang = find_language(pinned_base_target_lang).unwrap_or(default_ja_lang);
+    let priority_already_has_ja = priority_langs
+        .iter()
+        .filter_map(|entry| find_language(entry))
+        .any(|info| info.code == DEFAULT_UI_LANGUAGE);
 
     let mut priority_group: Vec<&'static LanguageInfo> = Vec::with_capacity(priority_langs.len());
     for entry in priority_langs {
-        if let Some(info) = find_language(entry)
-            && info.code != top_ui_lang.code
-            && !priority_group.iter().any(|existing| existing.code == info.code)
-        {
-            priority_group.push(info);
+        if let Some(info) = find_language(entry) {
+            if info.code == top_ui_lang.code {
+                if top_ui_lang.code != DEFAULT_UI_LANGUAGE
+                    && !priority_already_has_ja
+                    && !priority_group
+                        .iter()
+                        .any(|existing| existing.code == DEFAULT_UI_LANGUAGE)
+                {
+                    priority_group.push(default_ja_lang);
+                }
+            } else if !priority_group
+                .iter()
+                .any(|existing| existing.code == info.code)
+            {
+                priority_group.push(info);
+            }
         }
     }
 
@@ -1107,9 +1147,21 @@ pub fn build_target_dropdown_groups(
             info.code != top_ui_lang.code && !priority_group.iter().any(|p| p.code == info.code)
         })
         .collect();
-    sort_remaining_languages(&mut remaining_group, ui_lang);
+    sort_remaining_languages_locale(&mut remaining_group, locale);
 
     (top_ui_lang, priority_group, remaining_group)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn build_target_dropdown_groups(
+    ui_lang: &str,
+    priority_langs: &[String],
+) -> TargetDropdownGroups {
+    build_target_dropdown_groups_locale(
+        ui_lang,
+        priority_langs,
+        UiLocale::from_code_lossy(ui_lang),
+    )
 }
 
 fn katakana_to_hiragana_lower(s: &str) -> String {
@@ -1470,5 +1522,86 @@ mod tests {
                 .iter()
                 .all(|info| !matches_language_search(info, "zzzz_nonexistent_lang"))
         );
+    }
+
+    #[test]
+    fn decoupled_app_language_en_with_pinned_ja_base_target_sorts_az_and_localizes_names() {
+        let prio_list: Vec<String> = DEFAULT_PRIORITY_LANGS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+
+        assert_eq!(language_display_name_locale("auto", UiLocale::En), "Auto Detect");
+        assert_eq!(language_display_name_locale("ja", UiLocale::En), "Japanese");
+        assert_eq!(language_display_name_locale("en", UiLocale::En), "English");
+        assert_eq!(language_display_name_locale("auto", UiLocale::Ja), "自動");
+        assert_eq!(language_display_name_locale("ja", UiLocale::Ja), "日本語");
+        assert_eq!(language_display_name_locale("en", UiLocale::Ja), "英語");
+
+        // `pinned_base_target_lang = "ja"` + `locale = UiLocale::En`:
+        // pins `"ja"` as #1 target entry while sorting remaining languages A–Z in English!
+        let (top_lang, prio_group, rem_group) =
+            build_target_dropdown_groups_locale("ja", &prio_list, UiLocale::En);
+        assert_eq!(top_lang.code, "ja");
+        assert_eq!(prio_group.len(), 9);
+        assert!(!prio_group.iter().any(|l| l.code == "ja"));
+        assert!(!rem_group.iter().any(|l| l.code == "ja"));
+        assert_eq!(
+            1 + prio_group.len() + rem_group.len(),
+            SUPPORTED_LANGUAGES.len()
+        );
+        for pair in rem_group.windows(2) {
+            assert!(
+                pair[0].name_en.to_ascii_lowercase() <= pair[1].name_en.to_ascii_lowercase(),
+                "Expected A-Z English collation under UiLocale::En, got {} before {}",
+                pair[0].name_en,
+                pair[1].name_en
+            );
+        }
+
+        let (_, src_rem_en) = build_source_dropdown_groups_locale(&[], UiLocale::En);
+        assert_eq!(src_rem_en.len(), SUPPORTED_LANGUAGES.len());
+        assert_eq!(src_rem_en.first().unwrap().name_en, "Afrikaans");
+        assert_eq!(src_rem_en.last().unwrap().name_en, "Zulu");
+    }
+
+    #[test]
+    fn target_dropdown_vacated_slot_inserts_ja_without_duplication_and_keeps_empty_priority_empty()
+    {
+        // 1. Custom `priority_langs` containing `"en"` without `"ja"` places `"ja"` (`"Japanese"`)
+        //    into the exact slot vacated by `"en"`, excludes `"en"` everywhere below `top_ui_lang`,
+        //    and excludes `"ja"` from `remaining_group` without duplicates.
+        let custom_no_ja = vec![
+            "ko".to_string(),
+            "EN".to_string(),
+            "en".to_string(),
+            "fr".to_string(),
+        ];
+        let (top_custom, prio_custom, rem_custom) =
+            build_target_dropdown_groups_locale("en", &custom_no_ja, UiLocale::En);
+        assert_eq!(top_custom.code, "en");
+        let prio_codes: Vec<&str> = prio_custom.iter().map(|l| l.code).collect();
+        assert_eq!(prio_codes, vec!["ko", "ja", "fr"]);
+        assert_eq!(
+            language_display_name_locale(prio_custom[1].code, UiLocale::En),
+            "Japanese"
+        );
+        assert!(!prio_custom.iter().any(|l| l.code == "en"));
+        assert!(!rem_custom.iter().any(|l| l.code == "en"));
+        assert!(!rem_custom.iter().any(|l| l.code == "ja"));
+        assert_eq!(
+            1 + prio_custom.len() + rem_custom.len(),
+            SUPPORTED_LANGUAGES.len()
+        );
+
+        // 2. Explicit empty `priority_langs` (`&[]`) with `pinned_base_target_lang == "en"`
+        //    must keep `priority_group` strictly empty while placing `"ja"` in `remaining_group`.
+        let (top_empty, prio_empty, rem_empty) =
+            build_target_dropdown_groups_locale("en", &[], UiLocale::En);
+        assert_eq!(top_empty.code, "en");
+        assert!(prio_empty.is_empty());
+        assert!(!rem_empty.iter().any(|l| l.code == "en"));
+        assert!(rem_empty.iter().any(|l| l.code == "ja" && l.name_en == "Japanese"));
+        assert_eq!(1 + rem_empty.len(), SUPPORTED_LANGUAGES.len());
     }
 }

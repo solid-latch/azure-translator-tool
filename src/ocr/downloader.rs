@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use crate::config::write_json_atomic;
+use crate::config::write_json_atomic_locale;
+use crate::i18n::{self, UiLocale};
 use crate::ocr::OcrWorkerEvent;
 use crate::ocr::manifest::{
     ModelFileRole, ModelFileSpec, OcrEngineType, OcrModelCatalogEntry, is_allowed_http_source_url,
@@ -63,6 +64,7 @@ fn validate_staged_part_file(
     engine_type: OcrEngineType,
     spec: &ModelFileSpec,
     part_path: &Path,
+    locale: UiLocale,
 ) -> Result<(), String> {
     if spec.role.is_onnx() {
         // `rten::Model::load_file` dispatches ONNX vs FlatBuffers by `.onnx` extension, so
@@ -70,66 +72,60 @@ fn validate_staged_part_file(
         let check_onnx_path = onnx_validation_temp_path(part_path);
         let _ = fs::remove_file(&check_onnx_path);
         fs::rename(part_path, &check_onnx_path).map_err(|e| {
-            format!(
-                "一時ファイル {} のONNX検証準備に失敗しました: {e}",
-                part_path.display()
-            )
+            i18n::format_ocr_dl_prepare_onnx_verify_err(&part_path.display(), &e, locale)
         })?;
 
         // Load and immediately drop `rten::Model` so ONNX graph integrity is verified without retaining RAM.
         let load_res = rten::Model::load_file(&check_onnx_path);
         if let Err(e) = load_res {
             let _ = fs::remove_file(&check_onnx_path);
-            return Err(format!(
-                "{} のONNXモデル検証に失敗しました (破損または不正なデータ): {e}",
-                spec.filename
+            return Err(i18n::format_ocr_dl_onnx_verify_err(
+                &spec.filename,
+                &e,
+                locale,
             ));
         }
         drop(load_res);
 
         fs::rename(&check_onnx_path, part_path).map_err(|e| {
             let _ = fs::remove_file(&check_onnx_path);
-            format!(
-                "検証済み一時ファイル {} の復元に失敗しました: {e}",
-                part_path.display()
-            )
+            i18n::format_ocr_dl_restore_temp_err(&part_path.display(), &e, locale)
         })?;
         Ok(())
     } else if spec.role.is_text_asset() {
-        let bytes = fs::read(part_path).map_err(|e| {
-            format!(
-                "{} の検証用読み込みに失敗しました: {e}",
-                spec.filename
-            )
-        })?;
+        let bytes = fs::read(part_path)
+            .map_err(|e| i18n::format_ocr_dl_read_verify_err(&spec.filename, &e, locale))?;
         if bytes.is_empty() {
-            return Err(format!("{} が空ファイルです。", spec.filename));
+            return Err(i18n::format_ocr_dl_empty_file_err(&spec.filename, locale));
         }
-        let text = std::str::from_utf8(&bytes).map_err(|e| {
-            format!(
-                "{} が有効なUTF-8テキストではありません: {e}",
-                spec.filename
-            )
-        })?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| i18n::format_ocr_dl_invalid_utf8_err(&spec.filename, &e, locale))?;
         if text.trim().is_empty() {
-            return Err(format!("{} の辞書・語彙データが空です。", spec.filename));
+            return Err(i18n::format_ocr_dl_empty_dict_or_vocab_err(
+                &spec.filename,
+                locale,
+            ));
         }
         if engine_type == OcrEngineType::PaddleCtc && spec.role == ModelFileRole::DictionaryTxt {
-            let entries = crate::ocr::dict_loader::parse_paddle_dictionary(&spec.filename, text)?;
+            let entries = crate::ocr::dict_loader::parse_paddle_dictionary_locale(
+                &spec.filename,
+                text,
+                locale,
+            )?;
             if entries.len() < 10 {
-                return Err(format!(
-                    "{} の文字辞書エントリ数が不足しています ({} 件 < 最小 10 件)",
-                    spec.filename,
-                    entries.len()
+                return Err(i18n::format_ocr_dl_dict_too_few_entries(
+                    &spec.filename,
+                    entries.len(),
+                    locale,
                 ));
             }
         } else if engine_type == OcrEngineType::MangaOcr && spec.role == ModelFileRole::VocabTxt {
-            let vocab = crate::ocr::engine_manga::parse_manga_ocr_vocab(text)?;
+            let vocab = crate::ocr::engine_manga::parse_manga_ocr_vocab_locale(text, locale)?;
             if vocab.len() < 100 {
-                return Err(format!(
-                    "{} の語彙エントリ数が不足しています ({} 件 < 最小 100 件)",
-                    spec.filename,
-                    vocab.len()
+                return Err(i18n::format_ocr_dl_vocab_too_few_entries(
+                    &spec.filename,
+                    vocab.len(),
+                    locale,
                 ));
             }
         }
@@ -142,32 +138,50 @@ fn validate_staged_part_file(
 /// Synchronous, deterministic 64 KB streaming downloader & atomic installer.
 /// Writes solely to `<filename>.part` until ALL files pass size, SHA-256, and `rten`/UTF-8 validation,
 /// preserving any previously installed version on error or cancellation.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn download_and_install_model_sync(
+    entry: OcrModelCatalogEntry,
+    models_dir: &Path,
+    cancel_flag: &AtomicBool,
+    on_progress: impl FnMut(DownloadProgressUpdate),
+) -> DownloadOutcome {
+    download_and_install_model_sync_locale(
+        entry,
+        models_dir,
+        cancel_flag,
+        UiLocale::Ja,
+        on_progress,
+    )
+}
+
+pub fn download_and_install_model_sync_locale(
     mut entry: OcrModelCatalogEntry,
     models_dir: &Path,
     cancel_flag: &AtomicBool,
+    locale: UiLocale,
     mut on_progress: impl FnMut(DownloadProgressUpdate),
 ) -> DownloadOutcome {
-    if let Err(err) = entry.validate_and_normalize() {
+    if let Err(err) = entry.validate_and_normalize_locale(locale) {
         return DownloadOutcome::Failed(err);
     }
     if !entry.engine_type.is_supported_in_current_build() {
-        return DownloadOutcome::Failed(format!(
-            "モデル「{}」のエンジン形式はこのバージョンでは非対応です。",
-            entry.display_name
+        return DownloadOutcome::Failed(i18n::format_ocr_dl_unsupported_engine(
+            entry.localized_display_name(locale),
+            locale,
         ));
     }
     if !is_compatible_with_app(&entry.min_app_version) {
-        return DownloadOutcome::Failed(format!(
-            "モデル「{}」を利用するにはアプリの新しいバージョン (v{} 以上) が必要です。",
-            entry.display_name, entry.min_app_version
+        return DownloadOutcome::Failed(i18n::format_ocr_dl_requires_newer_app(
+            entry.localized_display_name(locale),
+            &entry.min_app_version,
+            locale,
         ));
     }
     for spec in &entry.files {
         if !is_allowed_http_source_url(&spec.url) {
-            return DownloadOutcome::Failed(format!(
-                "{} のダウンロードURLが不正または非HTTPSです。",
-                spec.filename
+            return DownloadOutcome::Failed(i18n::format_ocr_dl_invalid_url(
+                &spec.filename,
+                locale,
             ));
         }
     }
@@ -178,9 +192,10 @@ pub fn download_and_install_model_sync(
 
     let model_dir = models_dir.join(&entry.id);
     if let Err(e) = fs::create_dir_all(&model_dir) {
-        return DownloadOutcome::Failed(format!(
-            "モデル保存先 {} の作成に失敗しました: {e}",
-            model_dir.display()
+        return DownloadOutcome::Failed(i18n::format_ocr_dl_create_model_dir_err(
+            &model_dir.display(),
+            &e,
+            locale,
         ));
     }
 
@@ -193,7 +208,7 @@ pub fn download_and_install_model_sync(
     let client = match client_builder.build() {
         Ok(c) => c,
         Err(e) => {
-            return DownloadOutcome::Failed(format!("HTTPクライアントの初期化に失敗しました: {e}"));
+            return DownloadOutcome::Failed(i18n::format_http_client_init_err(&e, locale));
         }
     };
 
@@ -218,9 +233,10 @@ pub fn download_and_install_model_sync(
             Ok(r) => r,
             Err(e) => {
                 cleanup_part_files(&all_part_paths);
-                return DownloadOutcome::Failed(format!(
-                    "{} のダウンロード通信に失敗しました: {e}",
-                    file_spec.filename
+                return DownloadOutcome::Failed(i18n::format_ocr_dl_request_err(
+                    &file_spec.filename,
+                    &e,
+                    locale,
                 ));
             }
         };
@@ -228,9 +244,10 @@ pub fn download_and_install_model_sync(
         let status = resp.status();
         if !status.is_success() {
             cleanup_part_files(&all_part_paths);
-            return DownloadOutcome::Failed(format!(
-                "{} のダウンロードに失敗しました (HTTP {status})",
-                file_spec.filename
+            return DownloadOutcome::Failed(i18n::format_ocr_dl_http_status_err(
+                &file_spec.filename,
+                &status,
+                locale,
             ));
         }
 
@@ -252,9 +269,10 @@ pub fn download_and_install_model_sync(
             Ok(f) => f,
             Err(e) => {
                 cleanup_part_files(&all_part_paths);
-                return DownloadOutcome::Failed(format!(
-                    "一時ファイル {} の作成に失敗しました: {e}",
-                    part_path.display()
+                return DownloadOutcome::Failed(i18n::format_storage_create_temp_file_err(
+                    &part_path.display(),
+                    &e,
+                    locale,
                 ));
             }
         };
@@ -275,9 +293,10 @@ pub fn download_and_install_model_sync(
                 Err(e) => {
                     drop(part_file);
                     cleanup_part_files(&all_part_paths);
-                    return DownloadOutcome::Failed(format!(
-                        "{} の受信中に通信エラーが発生しました: {e}",
-                        file_spec.filename
+                    return DownloadOutcome::Failed(i18n::format_ocr_dl_stream_read_err(
+                        &file_spec.filename,
+                        &e,
+                        locale,
                     ));
                 }
             };
@@ -295,9 +314,10 @@ pub fn download_and_install_model_sync(
             if let Err(e) = part_file.write_all(&chunk_buf[..n]) {
                 drop(part_file);
                 cleanup_part_files(&all_part_paths);
-                return DownloadOutcome::Failed(format!(
-                    "一時ファイル {} への書き込みに失敗しました: {e}",
-                    part_path.display()
+                return DownloadOutcome::Failed(i18n::format_storage_write_temp_file_err(
+                    &part_path.display(),
+                    &e,
+                    locale,
                 ));
             }
 
@@ -320,9 +340,10 @@ pub fn download_and_install_model_sync(
         if let Err(e) = part_file.flush() {
             drop(part_file);
             cleanup_part_files(&all_part_paths);
-            return DownloadOutcome::Failed(format!(
-                "一時ファイル {} のフラッシュに失敗しました: {e}",
-                part_path.display()
+            return DownloadOutcome::Failed(i18n::format_storage_flush_temp_file_err(
+                &part_path.display(),
+                &e,
+                locale,
             ));
         }
         let _ = part_file.sync_all();
@@ -339,9 +360,11 @@ pub fn download_and_install_model_sync(
 
         if downloaded_bytes < file_spec.min_bytes {
             cleanup_part_files(&all_part_paths);
-            return DownloadOutcome::Failed(format!(
-                "{} のファイルサイズが小さすぎます ({} bytes < 最小 {} bytes)",
-                file_spec.filename, downloaded_bytes, file_spec.min_bytes
+            return DownloadOutcome::Failed(i18n::format_ocr_dl_file_too_small(
+                &file_spec.filename,
+                downloaded_bytes,
+                file_spec.min_bytes,
+                locale,
             ));
         }
 
@@ -350,13 +373,17 @@ pub fn download_and_install_model_sync(
             && !actual_sha.eq_ignore_ascii_case(expected_sha)
         {
             cleanup_part_files(&all_part_paths);
-            return DownloadOutcome::Failed(format!(
-                "{} のSHA-256ハッシュ検証に失敗しました (期待値: {}, 実際: {})",
-                file_spec.filename, expected_sha, actual_sha
+            return DownloadOutcome::Failed(i18n::format_ocr_dl_sha256_mismatch(
+                &file_spec.filename,
+                expected_sha,
+                &actual_sha,
+                locale,
             ));
         }
 
-        if let Err(err) = validate_staged_part_file(entry.engine_type, file_spec, &part_path) {
+        if let Err(err) =
+            validate_staged_part_file(entry.engine_type, file_spec, &part_path, locale)
+        {
             cleanup_part_files(&all_part_paths);
             return DownloadOutcome::Failed(err);
         }
@@ -380,9 +407,10 @@ pub fn download_and_install_model_sync(
     for (spec, part_path, final_path, bytes, sha) in validated_files {
         if let Err(e) = fs::rename(&part_path, &final_path) {
             cleanup_part_files(&all_part_paths);
-            return DownloadOutcome::Failed(format!(
-                "{} へのアトミック配置に失敗しました: {e}",
-                final_path.display()
+            return DownloadOutcome::Failed(i18n::format_ocr_dl_atomic_promote_err(
+                &final_path.display(),
+                &e,
+                locale,
             ));
         }
         installed_records.push(InstalledFileRecord {
@@ -397,13 +425,14 @@ pub fn download_and_install_model_sync(
     let cfg_json = match serde_json::to_string_pretty(&installed_cfg) {
         Ok(s) => s,
         Err(e) => {
-            return DownloadOutcome::Failed(format!(
-                "model_config.json のシリアライズに失敗しました: {e}"
-            ));
+            return DownloadOutcome::Failed(i18n::format_ocr_dl_serialize_config_err(&e, locale));
         }
     };
-    if let Err(err) = write_json_atomic(&model_dir.join(MODEL_CONFIG_FILENAME), cfg_json.as_bytes())
-    {
+    if let Err(err) = write_json_atomic_locale(
+        &model_dir.join(MODEL_CONFIG_FILENAME),
+        cfg_json.as_bytes(),
+        locale,
+    ) {
         return DownloadOutcome::Failed(err);
     }
 
@@ -415,6 +444,7 @@ pub fn spawn_ocr_model_download(
     models_dir: PathBuf,
     cancel_flag: Arc<AtomicBool>,
     window_hidden: Arc<AtomicBool>,
+    locale: UiLocale,
     ctx: egui::Context,
     evt_tx: Sender<OcrWorkerEvent>,
 ) {
@@ -428,10 +458,11 @@ pub fn spawn_ocr_model_download(
             };
 
             let model_id = entry.id.clone();
-            let outcome = download_and_install_model_sync(
+            let outcome = download_and_install_model_sync_locale(
                 entry,
                 &models_dir,
                 &cancel_flag,
+                locale,
                 |progress| {
                     let _ = evt_tx.send(OcrWorkerEvent::ModelDownloadProgress {
                         model_id: progress.model_id,
@@ -1036,5 +1067,161 @@ mod tests {
             inspect_ready_installed_model_in_dir(&models_dir, "test-manga-vocab", Some(&ok_entry))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn english_downloader_validation_errors_preserve_sha256_10_and_100_tokens() {
+        let tmp = TempDlDir::new("english_validation");
+        let models_dir = tmp.0.join("models");
+
+        // 1. Incompatible `min_app_version` interpolates localized English display name for built-in IDs.
+        let mut future_builtin = crate::ocr::manifest::builtin_en_ocrs_entry();
+        future_builtin.min_app_version = "9.9.0".to_string();
+        match download_and_install_model_sync_locale(
+            future_builtin,
+            &models_dir,
+            &AtomicBool::new(false),
+            UiLocale::En,
+            |_| {},
+        ) {
+            DownloadOutcome::Failed(msg) => {
+                assert!(
+                    msg.contains("English OCR (High-Noise / UI)"),
+                    "Expected localized English model display name, got: {msg}"
+                );
+                assert!(msg.contains("v9.9.0"));
+            }
+            other => panic!("Expected Failed for future min_app_version, got {other:?}"),
+        }
+
+        // 2. SHA-256 mismatch, < 10 Paddle dictionary entries, and < 100 Manga vocab entries in English.
+        let onnx_bytes = build_synthetic_valid_onnx_bytes(b'Q', 8_192);
+        let short_dict = b"a\nb\nc\n".to_vec();
+        let mut short_vocab = Vec::new();
+        for i in 0..25 {
+            short_vocab.push(format!("tok{i}"));
+        }
+        let short_vocab_bytes = format!("{}\n", short_vocab.join("\n")).into_bytes();
+
+        let mut srv = LoopbackServerGuard::spawn(
+            vec![
+                ("/det.onnx".to_string(), onnx_bytes.clone(), false),
+                ("/rec.onnx".to_string(), onnx_bytes.clone(), false),
+                ("/dict.txt".to_string(), short_dict, false),
+                ("/vocab.txt".to_string(), short_vocab_bytes, false),
+            ],
+            None,
+        );
+        let base = srv.base_url.clone();
+
+        let bad_sha_entry = OcrModelCatalogEntry {
+            id: "en-sha-test".to_string(),
+            display_name: "EN SHA Test".to_string(),
+            short_label: "SHA".to_string(),
+            description: String::new(),
+            version: "1.0.0".to_string(),
+            min_app_version: "0.1.0".to_string(),
+            engine_type: OcrEngineType::Ocrs,
+            preprocess: PreprocessConfig::default(),
+            tensors: TensorIoConfig::default(),
+            decode: DecodeConfig::default(),
+            files: vec![ModelFileSpec {
+                role: ModelFileRole::DetectionOnnx,
+                filename: "det.onnx".to_string(),
+                url: format!("{base}/det.onnx"),
+                min_bytes: 128,
+                approx_bytes: onnx_bytes.len() as u64,
+                sha256: Some("f".repeat(64)),
+            }],
+        };
+        match download_and_install_model_sync_locale(
+            bad_sha_entry,
+            &models_dir,
+            &AtomicBool::new(false),
+            UiLocale::En,
+            |_| {},
+        ) {
+            DownloadOutcome::Failed(msg) => {
+                assert!(msg.contains("SHA-256"), "Expected SHA-256 token in: {msg}");
+                assert!(msg.contains("checksum mismatch"), "Expected English SHA error: {msg}");
+            }
+            other => panic!("Expected Failed on SHA-256 mismatch, got {other:?}"),
+        }
+
+        let bad_dict_entry = OcrModelCatalogEntry {
+            id: "en-dict-test".to_string(),
+            display_name: "EN Dict Test".to_string(),
+            short_label: "Dict".to_string(),
+            description: String::new(),
+            version: "1.0.0".to_string(),
+            min_app_version: "0.1.0".to_string(),
+            engine_type: OcrEngineType::PaddleCtc,
+            preprocess: PreprocessConfig::default(),
+            tensors: TensorIoConfig::default(),
+            decode: DecodeConfig::default(),
+            files: vec![ModelFileSpec {
+                role: ModelFileRole::DictionaryTxt,
+                filename: "dict.txt".to_string(),
+                url: format!("{base}/dict.txt"),
+                min_bytes: 1,
+                approx_bytes: 16,
+                sha256: None,
+            }],
+        };
+        match download_and_install_model_sync_locale(
+            bad_dict_entry,
+            &models_dir,
+            &AtomicBool::new(false),
+            UiLocale::En,
+            |_| {},
+        ) {
+            DownloadOutcome::Failed(msg) => {
+                assert!(msg.contains("10"), "Expected minimum 10 token in: {msg}");
+                assert!(
+                    msg.starts_with("Character dictionary dict.txt has too few entries"),
+                    "Expected English dictionary error, got: {msg}"
+                );
+            }
+            other => panic!("Expected Failed on <10 dict entries, got {other:?}"),
+        }
+
+        let bad_vocab_entry = OcrModelCatalogEntry {
+            id: "en-vocab-test".to_string(),
+            display_name: "EN Vocab Test".to_string(),
+            short_label: "Vocab".to_string(),
+            description: String::new(),
+            version: "1.0.0".to_string(),
+            min_app_version: "0.1.0".to_string(),
+            engine_type: OcrEngineType::MangaOcr,
+            preprocess: PreprocessConfig::default(),
+            tensors: TensorIoConfig::default(),
+            decode: DecodeConfig::default(),
+            files: vec![ModelFileSpec {
+                role: ModelFileRole::VocabTxt,
+                filename: "vocab.txt".to_string(),
+                url: format!("{base}/vocab.txt"),
+                min_bytes: 1,
+                approx_bytes: 64,
+                sha256: None,
+            }],
+        };
+        match download_and_install_model_sync_locale(
+            bad_vocab_entry,
+            &models_dir,
+            &AtomicBool::new(false),
+            UiLocale::En,
+            |_| {},
+        ) {
+            DownloadOutcome::Failed(msg) => {
+                assert!(msg.contains("100"), "Expected minimum 100 token in: {msg}");
+                assert!(
+                    msg.starts_with("Vocabulary file vocab.txt has too few entries"),
+                    "Expected English vocab error, got: {msg}"
+                );
+            }
+            other => panic!("Expected Failed on <100 vocab entries, got {other:?}"),
+        }
+
+        srv.shutdown();
     }
 }

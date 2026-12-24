@@ -5,13 +5,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use eframe::egui::{self, Id, Key};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
-use crate::capture::{CaptureOutcomeEvent, read_clipboard_image_rgba};
+use crate::capture::{CaptureOutcomeEvent, read_clipboard_image_rgba_locale};
 use crate::config::HotkeyBinding;
 use crate::history::HistoryEntryKind;
+use crate::i18n::{self, OcrSourceKind, UiLocale};
+use crate::ocr::manifest::localized_builtin_ocr_meta;
 use crate::ocr::{
     InstalledOcrModel, OcrModelCatalogEntry, OcrWorkerCommand, OcrWorkerEvent,
-    delete_installed_model_dir, list_ready_installed_models, load_effective_manifest,
-    resolve_models_dir, spawn_ocr_model_download, spawn_remote_manifest_check,
+    delete_installed_model_dir_locale, list_ready_installed_models, load_effective_manifest,
+    resolve_models_dir_locale, spawn_ocr_model_download, spawn_remote_manifest_check,
 };
 use crate::quota::format_chars_with_commas;
 use crate::routing::normalize_input_lines;
@@ -100,6 +102,7 @@ enum HotkeyRecordOutcome {
 fn evaluate_hotkey_recording_events(
     events: &mut Vec<egui::Event>,
     other_slot_binding: &HotkeyBinding,
+    locale: UiLocale,
 ) -> HotkeyRecordOutcome {
     let mut outcome = HotkeyRecordOutcome::NoChange;
 
@@ -129,8 +132,7 @@ fn evaluate_hotkey_recording_events(
                 let shift = modifiers.shift;
                 if !(ctrl || alt || shift) {
                     outcome = HotkeyRecordOutcome::Rejected(
-                        "Ctrl / Alt / Shift のいずれかと組み合わせて押してください (Escでキャンセル)"
-                            .to_string(),
+                        i18n::hotkey_reject_missing_modifier(locale).to_string(),
                     );
                 } else {
                     let candidate = HotkeyBinding {
@@ -143,7 +145,7 @@ fn evaluate_hotkey_recording_events(
                     };
                     if candidate.same_combo(other_slot_binding) {
                         outcome = HotkeyRecordOutcome::Rejected(
-                            "もう一方のホットキーと同じ組み合わせは設定できません".to_string(),
+                            i18n::hotkey_reject_duplicate_combo(locale).to_string(),
                         );
                     } else {
                         outcome = HotkeyRecordOutcome::Recorded(candidate);
@@ -170,10 +172,16 @@ impl TranslatorApp {
             *active_guard = self.config.active_ocr_model_id.clone();
         }
         if let Some(tray) = &self.tray_handle {
+            let locale = self.config.app_language;
             let installed_pairs: Vec<(String, String)> = self
                 .installed_ocr_models
                 .iter()
-                .map(|m| (m.config.id.clone(), m.config.display_name.clone()))
+                .map(|m| {
+                    (
+                        m.config.id.clone(),
+                        m.config.localized_display_name(locale).to_string(),
+                    )
+                })
                 .collect();
             tray.sync_state(&self.config, installed_pairs);
         }
@@ -181,20 +189,24 @@ impl TranslatorApp {
 
     pub(super) fn refresh_fallback_hotkey_statuses(&mut self) {
         if self.tray_handle.is_none() {
-            self.toggle_hotkey_status = if self.config.toggle_window_hotkey.enabled
+            if self.config.toggle_window_hotkey.enabled
                 && self.config.toggle_window_hotkey.is_valid_combo()
             {
-                HotkeyRegStatus::Registered
+                if !matches!(self.toggle_hotkey_status, HotkeyRegStatus::Failed(_)) {
+                    self.toggle_hotkey_status = HotkeyRegStatus::Registered;
+                }
             } else {
-                HotkeyRegStatus::Disabled
-            };
-            self.ocr_hotkey_status = if self.config.ocr_capture_hotkey.enabled
+                self.toggle_hotkey_status = HotkeyRegStatus::Disabled;
+            }
+            if self.config.ocr_capture_hotkey.enabled
                 && self.config.ocr_capture_hotkey.is_valid_combo()
             {
-                HotkeyRegStatus::Registered
+                if !matches!(self.ocr_hotkey_status, HotkeyRegStatus::Failed(_)) {
+                    self.ocr_hotkey_status = HotkeyRegStatus::Registered;
+                }
             } else {
-                HotkeyRegStatus::Disabled
-            };
+                self.ocr_hotkey_status = HotkeyRegStatus::Disabled;
+            }
         }
     }
 
@@ -295,7 +307,7 @@ impl TranslatorApp {
             HotkeySlot::OcrCapture => self.config.toggle_window_hotkey.clone(),
         };
 
-        match evaluate_hotkey_recording_events(events, &other) {
+        match evaluate_hotkey_recording_events(events, &other, self.config.app_language) {
             HotkeyRecordOutcome::NoChange => {}
             HotkeyRecordOutcome::Cancelled => {
                 self.recording_hotkey = None;
@@ -339,8 +351,9 @@ impl TranslatorApp {
 
     fn reload_installed_ocr_models_from_disk(&mut self) {
         let dir_override = self.app_dir_override();
-        let models_dir = resolve_models_dir(dir_override.as_deref())
-            .unwrap_or_else(|_| PathBuf::from("models"));
+        let models_dir =
+            resolve_models_dir_locale(dir_override.as_deref(), self.config.app_language)
+                .unwrap_or_else(|_| PathBuf::from("models"));
         let manifest = load_effective_manifest(&models_dir);
         let installed = list_ready_installed_models(&models_dir, &manifest);
         self.ocr_models_dir = models_dir;
@@ -361,7 +374,7 @@ impl TranslatorApp {
         {
             self.config.active_ocr_model_id = first_installed.config.id.clone();
             if let Some(store) = &self.config_store {
-                let _ = store.save(&self.config);
+                let _ = store.save_locale(&self.config, self.config.app_language);
             }
         }
 
@@ -375,11 +388,12 @@ impl TranslatorApp {
     }
 
     pub(crate) fn select_active_ocr_model(&mut self, model_id: &str) -> bool {
+        let locale = self.config.app_language;
         let Some(display_name) = self
             .installed_ocr_models
             .iter()
             .find(|m| m.config.id == model_id)
-            .map(|m| m.config.display_name.clone())
+            .map(|m| m.config.localized_display_name(locale).to_string())
         else {
             return false;
         };
@@ -395,14 +409,17 @@ impl TranslatorApp {
             self.sync_tray_state();
         }
 
-        self.set_status(format!("OCRモデルを「{display_name}」に切り替えました。"), false);
+        self.set_status(
+            i18n::format_status_ocr_model_switched(&display_name, locale),
+            false,
+        );
         true
     }
 
     pub(super) fn prompt_missing_ocr_models(&mut self) {
         self.open_settings_modal(Some(SettingsTab::Ocr));
         self.set_status(
-            "OCRモデルが未導入です。設定画面の「OCRモデル」からダウンロードしてください。",
+            i18n::status_ocr_model_missing(self.config.app_language),
             true,
         );
     }
@@ -411,9 +428,13 @@ impl TranslatorApp {
         if self.active_ocr_download.is_some() {
             return;
         }
+        let locale = self.config.app_language;
         if !entry.is_supported_and_compatible() {
             self.set_status(
-                format!("「{}」は現在のアプリバージョンでは非対応です。", entry.display_name),
+                i18n::format_status_ocr_model_incompatible(
+                    entry.localized_display_name(locale),
+                    locale,
+                ),
                 true,
             );
             return;
@@ -426,10 +447,10 @@ impl TranslatorApp {
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let file_count = entry.files.len().max(1);
-        let display_name = entry.display_name.clone();
+        let display_name = entry.localized_display_name(locale).to_string();
         self.active_ocr_download = Some(ActiveOcrDownloadState {
             model_id: entry.id.clone(),
-            display_name: display_name.clone(),
+            display_name: entry.display_name.clone(),
             file_index: 1,
             file_count,
             filename: String::new(),
@@ -438,7 +459,7 @@ impl TranslatorApp {
             cancel_flag: Arc::clone(&cancel_flag),
         });
         self.set_status(
-            format!("OCRモデル「{display_name}」のダウンロードを開始しました..."),
+            i18n::format_status_ocr_download_started(&display_name, locale),
             false,
         );
 
@@ -447,39 +468,50 @@ impl TranslatorApp {
             self.ocr_models_dir.clone(),
             cancel_flag,
             Arc::clone(&self.window_hidden),
+            locale,
             ctx.clone(),
             self.ocr_evt_tx.clone(),
         );
     }
 
     pub(super) fn cancel_active_ocr_model_download(&mut self) {
-        if let Some(dl) = &self.active_ocr_download {
+        let locale = self.config.app_language;
+        let msg = if let Some(dl) = &self.active_ocr_download {
             dl.cancel_flag.store(true, Ordering::SeqCst);
-            self.set_status(
-                format!("「{}」のダウンロード中止を要求しました...", dl.display_name),
-                false,
-            );
+            let name = localized_builtin_ocr_meta(&dl.model_id, locale)
+                .map(|m| m.display_name)
+                .unwrap_or(&dl.display_name);
+            Some(i18n::format_status_ocr_download_canceling(name, locale))
+        } else {
+            None
+        };
+        if let Some(msg) = msg {
+            self.set_status(msg, false);
         }
     }
 
     pub(super) fn delete_ocr_model_by_id(&mut self, model_id: &str) {
+        let locale = self.config.app_language;
         let display_name = self
             .ocr_manifest
             .models
             .iter()
             .find(|m| m.id == model_id)
-            .map(|m| m.display_name.clone())
+            .map(|m| m.localized_display_name(locale).to_string())
+            .or_else(|| {
+                localized_builtin_ocr_meta(model_id, locale).map(|m| m.display_name.to_string())
+            })
             .unwrap_or_else(|| model_id.to_string());
 
         let _ = self.ocr_tx.send(OcrWorkerCommand::InvalidateModel {
             model_id: Some(model_id.to_string()),
         });
 
-        match delete_installed_model_dir(&self.ocr_models_dir, model_id) {
+        match delete_installed_model_dir_locale(&self.ocr_models_dir, model_id, locale) {
             Ok(()) => {
                 self.refresh_ocr_model_status();
                 self.set_status(
-                    format!("OCRモデル「{display_name}」を削除しました。"),
+                    i18n::format_status_ocr_model_deleted(&display_name, locale),
                     false,
                 );
             }
@@ -494,6 +526,7 @@ impl TranslatorApp {
         if self.ocr_manifest_fetch_in_flight {
             return;
         }
+        let locale = self.config.app_language;
         self.config.ocr_manifest_url = self.ocr_manifest_url_draft.trim().to_string();
         self.save_config();
         self.ocr_manifest_url_draft = self.config.ocr_manifest_url.clone();
@@ -501,18 +534,19 @@ impl TranslatorApp {
         if self.config.ocr_manifest_url.is_empty() {
             self.refresh_ocr_model_status();
             self.set_status(
-                "内蔵OCRカタログと導入済みモデルの状態を更新しました。",
+                i18n::status_ocr_builtin_catalog_refreshed(locale),
                 false,
             );
             return;
         }
 
         self.ocr_manifest_fetch_in_flight = true;
-        self.set_status("外部OCRカタログの更新を確認中...", false);
+        self.set_status(i18n::status_ocr_remote_catalog_checking(locale), false);
         spawn_remote_manifest_check(
             self.config.ocr_manifest_url.clone(),
             self.ocr_models_dir.clone(),
             Arc::clone(&self.window_hidden),
+            locale,
             ctx.clone(),
             self.ocr_evt_tx.clone(),
         );
@@ -524,23 +558,27 @@ impl TranslatorApp {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
-        source_label: &'static str,
+        source: OcrSourceKind,
     ) {
         self.refresh_ocr_model_status();
+        let locale = self.config.app_language;
         let Some((model_id, model_dir, short_label)) = self
             .active_installed_ocr_model()
-            .map(|m| (m.config.id.clone(), m.model_dir.clone(), m.config.short_label.clone()))
+            .map(|m| {
+                (
+                    m.config.id.clone(),
+                    m.model_dir.clone(),
+                    m.config.localized_short_label(locale).to_string(),
+                )
+            })
         else {
             self.prompt_missing_ocr_models();
             return;
         };
 
         self.ocr_in_flight = true;
-        let progress_msg = if source_label == "クリップボード画像" {
-            format!("クリップボード画像のOCRを実行中 ({short_label})...")
-        } else {
-            format!("[{source_label}] OCR認識を実行中 ({short_label}, {width}×{height} px)...")
-        };
+        let progress_msg =
+            i18n::format_status_ocr_running(source, &short_label, width, height, locale);
         self.set_status(progress_msg, false);
         if self
             .ocr_tx
@@ -550,13 +588,14 @@ impl TranslatorApp {
                 width,
                 height,
                 rgba,
-                source_label,
+                source,
+                locale,
                 ctx: ctx.clone(),
             })
             .is_err()
         {
             self.ocr_in_flight = false;
-            self.set_status("OCRワーカーへの画像送信に失敗しました。", true);
+            self.set_status(i18n::status_ocr_worker_send_failed(locale), true);
         }
     }
 
@@ -566,11 +605,9 @@ impl TranslatorApp {
         delay_secs: u32,
         source: OcrTriggerSource,
     ) {
+        let locale = self.config.app_language;
         if self.ocr_in_flight {
-            self.set_status(
-                "OCRの認識処理を実行中です。完了までお待ちください。",
-                false,
-            );
+            self.set_status(i18n::status_ocr_already_in_flight(locale), false);
             return;
         }
         self.refresh_ocr_model_status();
@@ -581,22 +618,23 @@ impl TranslatorApp {
         if let Some(ctrl) = self.capture_ctrl.clone() {
             if delay_secs > 0 {
                 self.set_status(
-                    format!(
-                        "[{}] {}秒後に範囲切り取りを開始します（トレイアイコンに残り秒数を表示 / Escで中止）。",
-                        source.label(),
-                        delay_secs
+                    i18n::format_status_delayed_capture_started(
+                        OcrSourceKind::from(source),
+                        delay_secs,
+                        locale,
                     ),
                     false,
                 );
             }
-            ctrl.trigger_capture(delay_secs, source);
+            ctrl.trigger_capture(delay_secs, source, locale);
         } else {
-            self.set_status("画面キャプチャコントローラが利用できません。", true);
+            self.set_status(i18n::status_capture_controller_unavailable(locale), true);
         }
     }
 
     pub(super) fn poll_capture_events(&mut self, ctx: &egui::Context) {
         while let Ok(evt) = self.capture_rx.try_recv() {
+            let locale = self.config.app_language;
             match evt {
                 CaptureOutcomeEvent::MissingModels => {
                     self.emit_wake_and_focus_viewport_cmds(ctx);
@@ -610,7 +648,13 @@ impl TranslatorApp {
                     source,
                 } => {
                     self.emit_wake_and_focus_viewport_cmds(ctx);
-                    self.dispatch_rgba_to_ocr_worker(ctx, width, height, rgba, source.label());
+                    self.dispatch_rgba_to_ocr_worker(
+                        ctx,
+                        width,
+                        height,
+                        rgba,
+                        OcrSourceKind::from(source),
+                    );
                 }
                 CaptureOutcomeEvent::Canceled {
                     source,
@@ -619,14 +663,20 @@ impl TranslatorApp {
                     if restore_window {
                         self.emit_wake_and_focus_viewport_cmds(ctx);
                         self.set_status(
-                            format!("[{}] 範囲切り取りをキャンセルしました。", source.label()),
+                            i18n::format_status_capture_canceled(
+                                OcrSourceKind::from(source),
+                                locale,
+                            ),
                             false,
                         );
                     }
                 }
                 CaptureOutcomeEvent::Failed { source, error } => {
                     self.emit_wake_and_focus_viewport_cmds(ctx);
-                    self.set_status(format!("[{}] {error}", source.label()), true);
+                    self.set_status(
+                        format!("[{}] {error}", OcrSourceKind::from(source).label(locale)),
+                        true,
+                    );
                 }
             }
         }
@@ -635,14 +685,15 @@ impl TranslatorApp {
     pub(crate) fn apply_ocr_inference_result(
         &mut self,
         ctx: &egui::Context,
-        source_label: &str,
+        source: OcrSourceKind,
         result: Result<String, String>,
     ) {
         self.emit_wake_and_focus_viewport_cmds(ctx);
+        let locale = self.config.app_language;
         match result {
             Ok(text) => {
                 if text.trim().is_empty() {
-                    self.set_status("画像内にテキストが検出されませんでした。", false);
+                    self.set_status(i18n::status_ocr_no_text_detected(locale), false);
                 } else {
                     // Replace existing input text with the newly recognized OCR text for visual verification/editing.
                     self.input_text = text.clone();
@@ -652,11 +703,8 @@ impl TranslatorApp {
 
                     let char_count = normalize_input_lines(&self.input_text).chars().count();
                     let char_count_fmt = format_chars_with_commas(char_count as u64);
-                    let prefix = if source_label.is_empty() {
-                        String::new()
-                    } else {
-                        format!("[{source_label}] ")
-                    };
+                    let source_label = source.label(locale);
+                    let prefix = format!("[{source_label}] ");
 
                     if let Some(target_id) = self.pending_replace_entry_id {
                         if self.config.history_retain_mode && self.history_log.contains_id(target_id)
@@ -670,23 +718,21 @@ impl TranslatorApp {
                                     target_id,
                                     HistoryEntryKind::OcrOnly {
                                         extracted_text: text.clone(),
-                                        source_label: source_label.to_string(),
+                                        source,
                                     },
                                 );
                                 self.result_view = ResultView::OcrOnly {
                                     extracted_text: text,
-                                    source_label: source_label.to_string(),
+                                    source,
                                 };
                                 self.pending_replace_entry_id = None;
                                 ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
-                                let copy_suffix = if self.config.ocr_auto_copy {
-                                    "・クリップボードへコピー済"
-                                } else {
-                                    ""
-                                };
                                 self.set_status(
-                                    format!(
-                                        "{prefix}選択中の履歴ロウを再OCRで上書きしました ({char_count_fmt} 文字{copy_suffix})"
+                                    i18n::format_status_re_ocr_replaced_in_place(
+                                        &prefix,
+                                        &char_count_fmt,
+                                        self.config.ocr_auto_copy,
+                                        locale,
                                     ),
                                     false,
                                 );
@@ -694,7 +740,12 @@ impl TranslatorApp {
                             }
 
                             let has_key = self.has_saved_api_key
-                                || self.cred_store.get_api_key().ok().flatten().is_some();
+                                || self
+                                    .cred_store
+                                    .get_api_key_locale(locale)
+                                    .ok()
+                                    .flatten()
+                                    .is_some();
                             if has_key {
                                 self.has_saved_api_key = true;
                             }
@@ -702,14 +753,11 @@ impl TranslatorApp {
                                 self.start_query(ctx, false);
                             } else {
                                 ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
-                                let copy_suffix = if self.config.ocr_auto_copy {
-                                    "・コピー済"
-                                } else {
-                                    ""
-                                };
                                 self.set_status(
-                                    format!(
-                                        "{prefix}再OCRテキストを入力欄に反映しました（翻訳実行で選択ロウを上書きします）{copy_suffix}"
+                                    i18n::format_status_re_ocr_loaded_into_input(
+                                        &prefix,
+                                        self.config.ocr_auto_copy,
+                                        locale,
                                     ),
                                     false,
                                 );
@@ -724,41 +772,42 @@ impl TranslatorApp {
                         self.copy_feedback = None;
                         self.result_view = ResultView::OcrOnly {
                             extracted_text: text.clone(),
-                            source_label: source_label.to_string(),
+                            source,
                         };
                         if self.config.history_retain_mode {
                             self.history_log.push(HistoryEntryKind::OcrOnly {
                                 extracted_text: text,
-                                source_label: source_label.to_string(),
+                                source,
                             });
                             self.scroll_history_to_bottom = true;
                         }
                         ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
-                        let copy_suffix = if self.config.ocr_auto_copy {
-                            "・クリップボードへコピー済"
-                        } else {
-                            ""
-                        };
                         self.set_status(
-                            format!("{prefix}OCR抽出完了 ({char_count_fmt} 文字{copy_suffix})"),
+                            i18n::format_status_ocr_only_extraction_done(
+                                &prefix,
+                                &char_count_fmt,
+                                self.config.ocr_auto_copy,
+                                locale,
+                            ),
                             false,
                         );
                     } else if self.config.ocr_auto_translate {
                         let has_key = self.has_saved_api_key
-                            || self.cred_store.get_api_key().ok().flatten().is_some();
+                            || self
+                                .cred_store
+                                .get_api_key_locale(locale)
+                                .ok()
+                                .flatten()
+                                .is_some();
                         if has_key {
                             self.has_saved_api_key = true;
                             self.start_query(ctx, false);
                         } else {
                             ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
-                            let copy_suffix = if self.config.ocr_auto_copy {
-                                "・コピー済"
-                            } else {
-                                ""
-                            };
                             self.set_status(
-                                format!(
-                                    "OCR抽出完了（APIキー未設定のため自動翻訳をスキップしました）{copy_suffix}"
+                                i18n::format_status_ocr_skipped_auto_translate_no_key(
+                                    self.config.ocr_auto_copy,
+                                    locale,
                                 ),
                                 false,
                             );
@@ -766,14 +815,12 @@ impl TranslatorApp {
                     } else {
                         // Stop at input population (0 F0 chars billed) and focus editor.
                         ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
-                        let copy_suffix = if self.config.ocr_auto_copy {
-                            "・クリップボードへコピー済"
-                        } else {
-                            ""
-                        };
                         self.set_status(
-                            format!(
-                                "{prefix}OCR完了 ({char_count_fmt} 文字を入力欄に反映しました{copy_suffix} — Enter または ▶ で翻訳)"
+                            i18n::format_status_ocr_placed_in_input(
+                                &prefix,
+                                &char_count_fmt,
+                                self.config.ocr_auto_copy,
+                                locale,
                             ),
                             false,
                         );
@@ -808,29 +855,40 @@ impl TranslatorApp {
                     }
                 }
                 OcrWorkerEvent::ModelDownloadCanceled { model_id } => {
-                    let label = self
+                    let locale = self.config.app_language;
+                    let raw_label = self
                         .active_ocr_download
                         .take()
                         .filter(|d| d.model_id == model_id)
-                        .map(|d| d.display_name)
+                        .map(|d| d.display_name);
+                    let label = localized_builtin_ocr_meta(&model_id, locale)
+                        .map(|m| m.display_name.to_string())
+                        .or(raw_label)
                         .unwrap_or(model_id);
                     self.refresh_ocr_model_status();
-                    self.set_status(format!("「{label}」のダウンロードを中止しました。"), false);
+                    self.set_status(
+                        i18n::format_status_ocr_download_canceled(&label, locale),
+                        false,
+                    );
                 }
                 OcrWorkerEvent::ModelDownloadFinished { model_id, result } => {
+                    let locale = self.config.app_language;
                     let had_zero_installed = self.installed_ocr_models.is_empty();
-                    let label = self
+                    let dl_label = self
                         .active_ocr_download
                         .take()
                         .filter(|d| d.model_id == model_id)
-                        .map(|d| d.display_name)
+                        .map(|d| d.display_name);
+                    let label = localized_builtin_ocr_meta(&model_id, locale)
+                        .map(|m| m.display_name.to_string())
                         .or_else(|| {
                             self.ocr_manifest
                                 .models
                                 .iter()
                                 .find(|m| m.id == model_id)
-                                .map(|m| m.display_name.clone())
+                                .map(|m| m.localized_display_name(locale).to_string())
                         })
+                        .or(dl_label)
                         .unwrap_or_else(|| model_id.clone());
 
                     let _ = self.ocr_tx.send(OcrWorkerCommand::InvalidateModel {
@@ -845,7 +903,7 @@ impl TranslatorApp {
                             }
                             self.refresh_ocr_model_status();
                             self.set_status(
-                                format!("OCRモデル「{label}」のダウンロードと検証が完了しました。"),
+                                i18n::format_status_ocr_download_finished(&label, locale),
                                 false,
                             );
                         }
@@ -856,13 +914,14 @@ impl TranslatorApp {
                     }
                 }
                 OcrWorkerEvent::ManifestUpdateFinished(res) => {
+                    let locale = self.config.app_language;
                     self.ocr_manifest_fetch_in_flight = false;
                     match res {
                         Ok(updated_manifest) => {
                             let count = updated_manifest.models.len();
                             self.refresh_ocr_model_status();
                             self.set_status(
-                                format!("OCRモデルカタログを更新しました ({count} 件のモデル定義)。"),
+                                i18n::format_status_ocr_catalog_updated(count, locale),
                                 false,
                             );
                         }
@@ -871,12 +930,9 @@ impl TranslatorApp {
                         }
                     }
                 }
-                OcrWorkerEvent::InferenceFinished {
-                    source_label,
-                    result,
-                } => {
+                OcrWorkerEvent::InferenceFinished { source, result } => {
                     self.ocr_in_flight = false;
-                    self.apply_ocr_inference_result(ctx, source_label, result);
+                    self.apply_ocr_inference_result(ctx, source, result);
                 }
             }
         }
@@ -928,13 +984,19 @@ impl TranslatorApp {
         if !self.detect_image_paste_shortcut(ctx) {
             return;
         }
-        match read_clipboard_image_rgba() {
+        match read_clipboard_image_rgba_locale(self.config.app_language) {
             Ok(Some((w, h, rgba))) => {
                 self.refresh_ocr_model_status();
                 if self.active_installed_ocr_model().is_none() {
                     self.prompt_missing_ocr_models();
                 } else {
-                    self.dispatch_rgba_to_ocr_worker(ctx, w, h, rgba, "クリップボード画像");
+                    self.dispatch_rgba_to_ocr_worker(
+                        ctx,
+                        w,
+                        h,
+                        rgba,
+                        OcrSourceKind::ClipboardImage,
+                    );
                 }
             }
             Ok(None) => {}

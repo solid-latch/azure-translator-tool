@@ -17,6 +17,7 @@ use crate::history::{
     DictionarySummaryGroup, HistoryEntry, HistoryEntryId, HistoryEntryKind,
     format_entry_primary_text,
 };
+use crate::i18n::{self, OcrSourceKind, UiLocale};
 use crate::icons::{
     OutputBarToggleIcon, clear_output_icon_button, copy_all_badge_button, copy_bulk_badge_button,
     copy_icon_button, example_toggle_badge_button, history_banner_dismiss_button,
@@ -25,7 +26,7 @@ use crate::icons::{
 use crate::routing::{QueryMode, normalize_input_lines};
 
 use super::history_ui::{
-    DraggedHistoryRow, render_card_context_menu, render_dictionary_summary_card,
+    DraggedHistoryRow, render_card_context_menu_locale, render_dictionary_summary_card_locale,
     render_editable_history_entry_row, render_floating_drag_ghost_card,
 };
 use super::toolbar::{PIVOT_SLOT_WIDTH, PREFERRED_LANG_COMBO_WIDTH, SWAP_SIDE_GAP};
@@ -37,32 +38,19 @@ use super::{
 const MIDDLE_CLUSTER_BUFFER_GAP: f32 = 6.0;
 const OUTPUT_BAR_HEIGHT: f32 = 26.0;
 
+#[cfg(test)]
 pub(super) fn format_history_retain_tooltip(active: bool, entry_count: usize) -> String {
-    if active {
-        format!(
-            "履歴保持: オン（現在 {} 件）\n翻訳・辞書引き・OCR抽出の結果を消さずに時系列で積み重ねます。",
-            entry_count
-        )
-    } else {
-        "履歴保持: オフ\nオンにすると翻訳・辞書引き・OCR抽出の結果を時系列リストとして保持します。"
-            .to_string()
-    }
+    i18n::format_history_retain_tooltip_locale(active, entry_count, UiLocale::Ja)
 }
 
+#[cfg(test)]
 pub(super) fn hide_source_text_tooltip(hidden: bool) -> &'static str {
-    if hidden {
-        "原文非表示: オン（訳文のみ表示中）\nクリックすると対訳カードの原文を再表示します。"
-    } else {
-        "原文非表示: オフ（原文＋訳文を表示中）\nクリックすると対訳カードの原文を隠して訳文のみを表示します。"
-    }
+    i18n::hide_source_text_tooltip_locale(hidden, UiLocale::Ja)
 }
 
+#[cfg(test)]
 pub(super) fn history_list_edit_tooltip(active: bool) -> &'static str {
-    if active {
-        "履歴リスト編集: オン\nドラッグで並び替え、やり直し（差し替え）、個別削除ができます。"
-    } else {
-        "履歴リスト編集: オフ\nオンにすると履歴カードの並び替え・差し替え・個別削除ができます。"
-    }
+    i18n::history_list_edit_tooltip_locale(active, UiLocale::Ja)
 }
 
 pub(super) fn dictionary_view_to_summary_kind(dict_state: &DictionaryViewState) -> HistoryEntryKind {
@@ -170,7 +158,10 @@ impl TranslatorApp {
         self.latched_context_words.clear();
         self.copy_feedback = None;
         self.scroll_history_to_bottom = false;
-        self.set_status("出力履歴をクリアしました。", false);
+        self.set_status(
+            i18n::status_cleared_all_outputs(self.config.app_language),
+            false,
+        );
     }
 
     fn active_copy_target(&self) -> Option<CopyTargetId> {
@@ -209,6 +200,7 @@ impl TranslatorApp {
 
         let (hl_bg, hl_fg) = self.highlight_palette();
         let dark = self.config.dark_mode;
+        let locale = self.config.app_language;
         let (_, primary_reading_fg, secondary_reading_fg) = reading_palette(dark);
         let active_copy_target = self.active_copy_target();
         let all_copied = active_copy_target == Some(CopyTargetId::AllTranslations);
@@ -240,8 +232,11 @@ impl TranslatorApp {
                         .layout(Layout::left_to_right(Align::Center)),
                 );
                 let retain_active = self.config.history_retain_mode;
-                let retain_tooltip =
-                    format_history_retain_tooltip(retain_active, self.history_log.len());
+                let retain_tooltip = i18n::format_history_retain_tooltip_locale(
+                    retain_active,
+                    self.history_log.len(),
+                    locale,
+                );
                 let retain_resp = output_bar_toggle_icon_button(
                     &mut left_ui,
                     OutputBarToggleIcon::HistoryRetain,
@@ -263,7 +258,7 @@ impl TranslatorApp {
                         hidden: self.hide_source_text,
                     },
                     self.hide_source_text,
-                    hide_source_text_tooltip(self.hide_source_text),
+                    i18n::hide_source_text_tooltip_locale(self.hide_source_text, locale),
                     dark,
                 );
                 #[cfg(test)]
@@ -279,7 +274,7 @@ impl TranslatorApp {
                         &mut left_ui,
                         OutputBarToggleIcon::HistoryListEdit,
                         self.list_edit_mode,
-                        history_list_edit_tooltip(self.list_edit_mode),
+                        i18n::history_list_edit_tooltip_locale(self.list_edit_mode, locale),
                         dark,
                     );
                     #[cfg(test)]
@@ -308,7 +303,7 @@ impl TranslatorApp {
                     &mut right_ui,
                     dark,
                     can_clear,
-                    "出力と履歴を一括クリア",
+                    i18n::clear_output_tooltip(locale),
                 );
                 #[cfg(test)]
                 {
@@ -325,7 +320,8 @@ impl TranslatorApp {
                         dark,
                         all_copied,
                         can_copy_all,
-                        "履歴内の全出力テキストを時系列でまとめてコピー",
+                        i18n::copy_all_history_tooltip(locale),
+                        locale,
                     );
                     #[cfg(test)]
                     {
@@ -336,9 +332,9 @@ impl TranslatorApp {
                         let joined = self.history_log.format_all_for_copy(false);
                         ctx.copy_text(joined);
                         new_copy_feedback = Some(CopyTargetId::AllTranslations);
-                        copy_status = Some(format!(
-                            "履歴 {} 件をクリップボードにコピーしました。",
-                            self.history_log.len()
+                        copy_status = Some(i18n::format_status_copied_all_history(
+                            self.history_log.len(),
+                            locale,
                         ));
                     }
                     left_edge
@@ -350,6 +346,7 @@ impl TranslatorApp {
                                 dark,
                                 all_copied,
                                 !cards.is_empty(),
+                                locale,
                             );
                             #[cfg(test)]
                             {
@@ -364,9 +361,9 @@ impl TranslatorApp {
                                     .join("\n");
                                 ctx.copy_text(joined);
                                 new_copy_feedback = Some(CopyTargetId::AllTranslations);
-                                copy_status = Some(format!(
-                                    "全訳文（{}文）をクリップボードにコピーしました。",
-                                    cards.len()
+                                copy_status = Some(i18n::format_status_copied_all_translations(
+                                    cards.len(),
+                                    locale,
                                 ));
                             }
                             left_edge
@@ -378,7 +375,8 @@ impl TranslatorApp {
                                 dark,
                                 all_copied,
                                 can_copy,
-                                "OCR抽出テキストをまとめてコピー",
+                                i18n::copy_bulk_ocr_tooltip(locale),
+                                locale,
                             );
                             #[cfg(test)]
                             {
@@ -388,9 +386,8 @@ impl TranslatorApp {
                             if copy_resp.clicked() {
                                 ctx.copy_text(extracted_text.clone());
                                 new_copy_feedback = Some(CopyTargetId::AllTranslations);
-                                copy_status = Some(
-                                    "OCR抽出テキストをクリップボードにコピーしました。".to_string(),
-                                );
+                                copy_status =
+                                    Some(i18n::status_copied_bulk_ocr(locale).to_string());
                             }
                             left_edge
                         }
@@ -400,7 +397,8 @@ impl TranslatorApp {
                                 dark,
                                 all_copied,
                                 true,
-                                "辞書引き結果の要約をコピー",
+                                i18n::copy_dict_summary_bulk_tooltip(locale),
+                                locale,
                             );
                             #[cfg(test)]
                             {
@@ -414,10 +412,11 @@ impl TranslatorApp {
                                 };
                                 ctx.copy_text(format_entry_primary_text(&summary_entry));
                                 new_copy_feedback = Some(CopyTargetId::AllTranslations);
-                                copy_status = Some(format!(
-                                    "「{}」の辞書要約をクリップボードにコピーしました。",
-                                    dict_state.lookup.display_source
-                                ));
+                                copy_status =
+                                    Some(i18n::format_status_copied_dict_summary_to_clipboard(
+                                        &dict_state.lookup.display_source,
+                                        locale,
+                                    ));
                             }
                             left_edge
                         }
@@ -427,7 +426,8 @@ impl TranslatorApp {
                                 dark,
                                 false,
                                 false,
-                                "コピー可能な出力がありません",
+                                i18n::copy_nothing_tooltip(locale),
+                                locale,
                             );
                             #[cfg(test)]
                             {
@@ -537,7 +537,7 @@ impl TranslatorApp {
                             ui.style_mut().spacing.item_spacing.x = 6.0;
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new("履歴ロウを削除しました")
+                                    RichText::new(i18n::undo_banner_deleted_label(locale))
                                         .size(12.0)
                                         .color(primary_reading_fg),
                                 )
@@ -546,8 +546,11 @@ impl TranslatorApp {
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.style_mut().spacing.item_spacing.x = 4.0;
-                                let dismiss_resp =
-                                    history_banner_dismiss_button(ui, dark, "閉じる");
+                                let dismiss_resp = history_banner_dismiss_button(
+                                    ui,
+                                    dark,
+                                    i18n::undo_banner_dismiss_tooltip(locale),
+                                );
                                 #[cfg(test)]
                                 {
                                     test_metrics.undo_dismiss_btn_rect = Some(dismiss_resp.rect);
@@ -559,7 +562,8 @@ impl TranslatorApp {
                                 let undo_resp = history_undo_action_button(
                                     ui,
                                     dark,
-                                    "直前に削除したロウを元の位置に復元 (Ctrl+Z)",
+                                    i18n::undo_banner_restore_tooltip(locale),
+                                    locale,
                                 );
                                 #[cfg(test)]
                                 {
@@ -590,13 +594,11 @@ impl TranslatorApp {
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() * 0.28).max(24.0));
                     ui.label(
-                        RichText::new(
-                            "履歴保持モード有効：翻訳またはOCR切り取りを行うと、ここに時系列で結果が積み重なります。",
-                        )
-                        .color(ui.visuals().weak_text_color()),
+                        RichText::new(i18n::empty_history_retain_title(locale))
+                            .color(ui.visuals().weak_text_color()),
                     );
                     ui.add_space(6.0);
-                    ui.small("古い結果が上、新しい結果が下に自動追加されます。「原文非表示」で訳文のみの読書表示に切り替えられます。");
+                    ui.small(i18n::empty_history_retain_subtext(locale));
                 });
             } else {
                 let hide_source_text = self.hide_source_text;
@@ -627,6 +629,7 @@ impl TranslatorApp {
                                         font_size,
                                         pending_replace_id == Some(entry.id),
                                         active_dragged_id == Some(entry.id),
+                                        locale,
                                         &mut redo_entry_target,
                                         &mut delete_entry_target,
                                     );
@@ -649,21 +652,25 @@ impl TranslatorApp {
                                         } => {
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    RichText::new(format!(
-                                                        "対訳 [{} → {} / {}文]",
-                                                        source_lang_badge.to_ascii_uppercase(),
-                                                        target_lang.to_ascii_uppercase(),
-                                                        cards.len()
-                                                    ))
+                                                    RichText::new(
+                                                        i18n::format_history_translation_header(
+                                                            &source_lang_badge.to_ascii_uppercase(),
+                                                            &target_lang.to_ascii_uppercase(),
+                                                            cards.len(),
+                                                            locale,
+                                                        ),
+                                                    )
                                                     .size(11.5)
                                                     .monospace()
                                                     .color(ui.visuals().weak_text_color()),
                                                 );
                                                 if *fallback_from_dictionary {
                                                     ui.label(
-                                                        RichText::new("(辞書該当なし→対訳)")
-                                                            .size(11.0)
-                                                            .color(ui.visuals().weak_text_color()),
+                                                        RichText::new(
+                                                            i18n::fallback_from_dict_badge(locale),
+                                                        )
+                                                        .size(11.0)
+                                                        .color(ui.visuals().weak_text_color()),
                                                     );
                                                 }
                                             });
@@ -674,7 +681,7 @@ impl TranslatorApp {
                                                     == Some(CopyTargetId::HistorySentenceCard(
                                                         entry.id, card.index,
                                                     ));
-                                                let _ = render_sentence_card(
+                                                let _ = render_sentence_card_locale(
                                                     ui,
                                                     ctx,
                                                     card,
@@ -684,6 +691,7 @@ impl TranslatorApp {
                                                     card_copied,
                                                     font_size,
                                                     pointer_pos,
+                                                    locale,
                                                     &mut self.latched_context_words,
                                                     &mut new_copy_feedback,
                                                     &mut deferred_action,
@@ -694,19 +702,20 @@ impl TranslatorApp {
 
                                         HistoryEntryKind::OcrOnly {
                                             extracted_text,
-                                            source_label,
+                                            source,
                                         } => {
                                             let entry_copied = active_copy_target
                                                 == Some(CopyTargetId::HistoryEntry(entry.id));
-                                            let _ = render_ocr_only_card(
+                                            let _ = render_ocr_only_card_locale(
                                                 ui,
                                                 ctx,
                                                 extracted_text,
-                                                source_label,
+                                                *source,
                                                 Some(entry.id),
                                                 dark,
                                                 entry_copied,
                                                 font_size,
+                                                locale,
                                                 &mut new_copy_feedback,
                                                 &mut deferred_action,
                                                 &mut copy_status,
@@ -721,7 +730,7 @@ impl TranslatorApp {
                                         } => {
                                             let entry_copied = active_copy_target
                                                 == Some(CopyTargetId::HistoryEntry(entry.id));
-                                            let _ = render_dictionary_summary_card(
+                                            let _ = render_dictionary_summary_card_locale(
                                                 ui,
                                                 ctx,
                                                 entry,
@@ -732,6 +741,7 @@ impl TranslatorApp {
                                                 dark,
                                                 entry_copied,
                                                 font_size,
+                                                locale,
                                                 &mut new_copy_feedback,
                                                 &mut copy_status,
                                             );
@@ -883,7 +893,7 @@ impl TranslatorApp {
                 } else if let Some((dragged_id, target_slot)) = reorder_target
                     && self.history_log.move_entry_to_slot(dragged_id, target_slot)
                 {
-                    self.set_status("履歴ロウの順番を入れ替えました。", false);
+                    self.set_status(i18n::status_history_rows_reordered(locale), false);
                 }
 
                 if self.list_edit_mode
@@ -899,6 +909,7 @@ impl TranslatorApp {
                         ptr_pos,
                         dark,
                         font_size,
+                        locale,
                     );
                     #[cfg(test)]
                     {
@@ -913,14 +924,11 @@ impl TranslatorApp {
                 ResultView::Empty => {
                     ui.vertical_centered(|ui| {
                         ui.add_space((ui.available_height() * 0.28).max(24.0));
-                        let empty_title = if self.config.ocr_only_mode {
-                            "OCR抽出テキストがここに表示されます"
-                        } else {
-                            "翻訳結果または二言語辞書がここに表示されます"
-                        };
+                        let empty_title =
+                            i18n::empty_oneshot_title(self.config.ocr_only_mode, locale);
                         ui.label(RichText::new(empty_title).color(ui.visuals().weak_text_color()));
                         ui.add_space(6.0);
-                        ui.small("結果テキストはマウスドラッグによる部分範囲選択（Ctrl+C）や右クリックからの単語コピー・辞書引きに対応しています。");
+                        ui.small(i18n::empty_oneshot_subtext(locale));
                     });
                 }
 
@@ -931,13 +939,17 @@ impl TranslatorApp {
                     fallback_from_dictionary,
                 } => {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("対訳結果").size(13.0).strong());
                         ui.label(
-                            RichText::new(format!(
-                                "[{} → {} / {}文]",
-                                source_lang_badge.to_ascii_uppercase(),
-                                target_lang.to_ascii_uppercase(),
-                                cards.len()
+                            RichText::new(i18n::oneshot_translation_header(locale))
+                                .size(13.0)
+                                .strong(),
+                        );
+                        ui.label(
+                            RichText::new(i18n::format_oneshot_translation_meta(
+                                &source_lang_badge.to_ascii_uppercase(),
+                                &target_lang.to_ascii_uppercase(),
+                                cards.len(),
+                                locale,
                             ))
                             .size(12.0)
                             .monospace()
@@ -945,7 +957,7 @@ impl TranslatorApp {
                         );
                         if *fallback_from_dictionary {
                             ui.label(
-                                RichText::new("(辞書該当なし→対訳)")
+                                RichText::new(i18n::fallback_from_dict_badge(locale))
                                     .size(11.0)
                                     .color(ui.visuals().weak_text_color()),
                             );
@@ -962,7 +974,7 @@ impl TranslatorApp {
                             for card in cards {
                                 let card_copied = active_copy_target
                                     == Some(CopyTargetId::SentenceCard(card.index));
-                                let _ = render_sentence_card(
+                                let _ = render_sentence_card_locale(
                                     ui,
                                     ctx,
                                     card,
@@ -972,6 +984,7 @@ impl TranslatorApp {
                                     card_copied,
                                     font_size,
                                     pointer_pos,
+                                    locale,
                                     &mut self.latched_context_words,
                                     &mut new_copy_feedback,
                                     &mut deferred_action,
@@ -983,7 +996,7 @@ impl TranslatorApp {
 
                 ResultView::OcrOnly {
                     extracted_text,
-                    source_label,
+                    source,
                 } => {
                     let card_copied = active_copy_target == Some(CopyTargetId::OcrOnlyCard);
                     let font_size = self.config.font_size;
@@ -991,15 +1004,16 @@ impl TranslatorApp {
                         .id_salt("ocr_only_result_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            let _ = render_ocr_only_card(
+                            let _ = render_ocr_only_card_locale(
                                 ui,
                                 ctx,
                                 extracted_text,
-                                source_label,
+                                *source,
                                 None,
                                 dark,
                                 card_copied,
                                 font_size,
+                                locale,
                                 &mut new_copy_feedback,
                                 &mut deferred_action,
                                 &mut copy_status,
@@ -1030,6 +1044,7 @@ impl TranslatorApp {
                                 ui,
                                 dark,
                                 self.active_query_id.is_none() && !self.config.ocr_only_mode,
+                                locale,
                             )
                             .clicked()
                             {
@@ -1044,8 +1059,8 @@ impl TranslatorApp {
 
                     if dict_state.lookup.translations.is_empty() {
                         ui.add_space(16.0);
-                        ui.label(RichText::new("辞書に登録がありません").strong());
-                        ui.small("右上の「文章訳」ボタンで通常の対訳翻訳を実行できます。");
+                        ui.label(RichText::new(i18n::dict_empty_candidates_label(locale)).strong());
+                        ui.small(i18n::dict_empty_candidates_helper(locale));
                     } else {
                         ScrollArea::vertical()
                             .id_salt("dictionary_candidates_scroll")
@@ -1110,9 +1125,9 @@ impl TranslatorApp {
                                                         )
                                                         .selectable(true),
                                                     );
-                                                    ui.small(format!(
-                                                        "(確信度 {:.2})",
-                                                        item.confidence
+                                                    ui.small(i18n::format_dict_confidence(
+                                                        item.confidence,
+                                                        locale,
                                                     ));
 
                                                     // Right cluster (visual left-to-right: [CopyIcon] [例文 ∨/∧])
@@ -1127,6 +1142,7 @@ impl TranslatorApp {
                                                                 is_expanded,
                                                                 is_loading,
                                                                 item.has_examples(),
+                                                                locale,
                                                             )
                                                             .clicked()
                                                             {
@@ -1151,9 +1167,11 @@ impl TranslatorApp {
                                                             }
 
                                                             let copy_tip = if cand_copied {
-                                                                "コピーしました"
+                                                                i18n::copied_tooltip(locale)
                                                             } else {
-                                                                "この訳語をコピー"
+                                                                i18n::copy_dict_candidate_tooltip(
+                                                                    locale,
+                                                                )
                                                             };
                                                             if copy_icon_button(
                                                                 ui,
@@ -1171,10 +1189,12 @@ impl TranslatorApp {
                                                                         cand_idx,
                                                                     ),
                                                                 );
-                                                                copy_status = Some(format!(
-                                                                    "「{}」をコピーしました。",
-                                                                    item.display_target
-                                                                ));
+                                                                copy_status = Some(
+                                                                    i18n::format_status_copied_quoted(
+                                                                        &item.display_target,
+                                                                        locale,
+                                                                    ),
+                                                                );
                                                             }
                                                         },
                                                     );
@@ -1183,7 +1203,9 @@ impl TranslatorApp {
                                                 if !item.back_translations.is_empty() {
                                                     ui.add_space(4.0);
                                                     ui.horizontal_wrapped(|ui| {
-                                                        ui.small("逆翻訳:");
+                                                        ui.small(i18n::back_translations_label(
+                                                            locale,
+                                                        ));
                                                         for bt in &item.back_translations {
                                                             ui.label(
                                                                 RichText::new(format!(
@@ -1205,16 +1227,18 @@ impl TranslatorApp {
                                                     paint_subtle_card_divider(ui, dark);
                                                     if is_loading {
                                                         ui.add_space(6.0);
-                                                        ui.small("例文を取得中...");
+                                                        ui.small(i18n::loading_examples_label(
+                                                            locale,
+                                                        ));
                                                     } else if let Some(examples) = dict_state
                                                         .examples_cache
                                                         .get(&item.normalized_target)
                                                     {
                                                         if examples.is_empty() {
                                                             ui.add_space(6.0);
-                                                            ui.small(
-                                                                "該当する例文がありませんでした。",
-                                                            );
+                                                            ui.small(i18n::empty_examples_label(
+                                                                locale,
+                                                            ));
                                                         } else {
                                                             ui.add_space(8.0);
                                                             let _ = render_dictionary_examples_list(
@@ -1268,7 +1292,7 @@ impl TranslatorApp {
                 }
                 DeferredUiAction::SetInputText(text) => {
                     self.input_text = text;
-                    self.set_status("原文を入力欄へセットしました。", false);
+                    self.set_status(i18n::status_set_input_text(locale), false);
                 }
                 DeferredUiAction::ToggleExample {
                     normalized_source,
@@ -1289,6 +1313,7 @@ impl TranslatorApp {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_sentence_card(
     ui: &mut Ui,
@@ -1300,6 +1325,41 @@ pub(super) fn render_sentence_card(
     card_copied: bool,
     font_size: f32,
     pointer_pos: Option<Pos2>,
+    latched_context_words: &mut HashMap<(Option<HistoryEntryId>, usize), String>,
+    new_copy_feedback: &mut Option<CopyTargetId>,
+    deferred_action: &mut Option<DeferredUiAction>,
+    copy_status: &mut Option<String>,
+) -> egui::Response {
+    render_sentence_card_locale(
+        ui,
+        ctx,
+        card,
+        scope_entry_id,
+        hide_source_text,
+        dark,
+        card_copied,
+        font_size,
+        pointer_pos,
+        UiLocale::Ja,
+        latched_context_words,
+        new_copy_feedback,
+        deferred_action,
+        copy_status,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_sentence_card_locale(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    card: &SentenceCard,
+    scope_entry_id: Option<HistoryEntryId>,
+    hide_source_text: bool,
+    dark: bool,
+    card_copied: bool,
+    font_size: f32,
+    pointer_pos: Option<Pos2>,
+    locale: UiLocale,
     latched_context_words: &mut HashMap<(Option<HistoryEntryId>, usize), String>,
     new_copy_feedback: &mut Option<CopyTargetId>,
     deferred_action: &mut Option<DeferredUiAction>,
@@ -1340,9 +1400,9 @@ pub(super) fn render_sentence_card(
                         let (copy_btn_resp, header_gap_resp) = ui
                             .with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let tip = if card_copied {
-                                    "コピーしました"
+                                    i18n::copied_tooltip(locale)
                                 } else {
-                                    "この文の訳文をコピー"
+                                    i18n::copy_sentence_card_tooltip(locale)
                                 };
                                 let btn_resp = copy_icon_button(ui, dark, card_copied, tip);
                                 if btn_resp.clicked() {
@@ -1353,10 +1413,11 @@ pub(super) fn render_sentence_card(
                                         }
                                         None => CopyTargetId::SentenceCard(card.index),
                                     });
-                                    *copy_status = Some(format!(
-                                        "#{} の訳文をコピーしました。",
-                                        card.index + 1
-                                    ));
+                                    *copy_status =
+                                        Some(i18n::format_status_copied_sentence_translation(
+                                            card.index + 1,
+                                            locale,
+                                        ));
                                 }
 
                                 let rem_w = ui.available_width();
@@ -1381,11 +1442,12 @@ pub(super) fn render_sentence_card(
                                 latched_context_words.remove(&card_key);
                             }
                             header_hit.context_menu(|ui| {
-                                render_card_context_menu(
+                                render_card_context_menu_locale(
                                     ui,
                                     ctx,
                                     card,
                                     None,
+                                    locale,
                                     deferred_action,
                                     copy_status,
                                 );
@@ -1451,22 +1513,24 @@ pub(super) fn render_sentence_card(
 
                 if let Some((src_resp, _)) = src_resp_and_galley {
                     src_resp.context_menu(|ui| {
-                        render_card_context_menu(
+                        render_card_context_menu_locale(
                             ui,
                             ctx,
                             card,
                             latched_word.as_deref(),
+                            locale,
                             deferred_action,
                             copy_status,
                         );
                     });
                 }
                 trans_resp.context_menu(|ui| {
-                    render_card_context_menu(
+                    render_card_context_menu_locale(
                         ui,
                         ctx,
                         card,
                         latched_word.as_deref(),
+                        locale,
                         deferred_action,
                         copy_status,
                     );
@@ -1481,12 +1545,13 @@ pub(super) fn render_sentence_card(
     .inner
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_ocr_only_card(
     ui: &mut Ui,
     ctx: &egui::Context,
     extracted_text: &str,
-    source_label: &str,
+    source: OcrSourceKind,
     scope_entry_id: Option<HistoryEntryId>,
     dark: bool,
     card_copied: bool,
@@ -1495,7 +1560,39 @@ pub(super) fn render_ocr_only_card(
     deferred_action: &mut Option<DeferredUiAction>,
     copy_status: &mut Option<String>,
 ) -> egui::Response {
+    render_ocr_only_card_locale(
+        ui,
+        ctx,
+        extracted_text,
+        source,
+        scope_entry_id,
+        dark,
+        card_copied,
+        font_size,
+        UiLocale::Ja,
+        new_copy_feedback,
+        deferred_action,
+        copy_status,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_ocr_only_card_locale(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    extracted_text: &str,
+    source: OcrSourceKind,
+    scope_entry_id: Option<HistoryEntryId>,
+    dark: bool,
+    card_copied: bool,
+    font_size: f32,
+    locale: UiLocale,
+    new_copy_feedback: &mut Option<CopyTargetId>,
+    deferred_action: &mut Option<DeferredUiAction>,
+    copy_status: &mut Option<String>,
+) -> egui::Response {
     let id_salt = ("ocr_only_card", scope_entry_id.unwrap_or(0));
+    let source_label = source.label(locale);
     ui.push_id(id_salt, |ui| {
         let card_stroke = Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
         let card_fill = if dark {
@@ -1515,24 +1612,22 @@ pub(super) fn render_ocr_only_card(
                 let copy_resp = ui
                     .horizontal(|ui| {
                         ui.label(
-                            RichText::new("OCR抽出")
+                            RichText::new(i18n::ocr_card_header_badge(locale))
                                 .size(11.5)
                                 .strong()
                                 .color(secondary_reading_fg),
                         );
-                        if !source_label.is_empty() {
-                            ui.label(
-                                RichText::new(format!("[{source_label}]"))
-                                    .size(11.0)
-                                    .color(ui.visuals().weak_text_color()),
-                            );
-                        }
+                        ui.label(
+                            RichText::new(format!("[{source_label}]"))
+                                .size(11.0)
+                                .color(ui.visuals().weak_text_color()),
+                        );
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let tip = if card_copied {
-                                "コピーしました"
+                                i18n::copied_tooltip(locale)
                             } else {
-                                "このOCR抽出テキストをコピー"
+                                i18n::copy_ocr_card_tooltip(locale)
                             };
                             let btn_resp = copy_icon_button(ui, dark, card_copied, tip);
                             if btn_resp.clicked() {
@@ -1542,7 +1637,7 @@ pub(super) fn render_ocr_only_card(
                                     None => CopyTargetId::OcrOnlyCard,
                                 });
                                 *copy_status =
-                                    Some("OCR抽出テキストをコピーしました。".to_string());
+                                    Some(i18n::status_copied_ocr_card(locale).to_string());
                             }
                             btn_resp
                         })
@@ -1558,12 +1653,18 @@ pub(super) fn render_ocr_only_card(
                     font_size + 0.5,
                 );
                 text_resp.context_menu(|ui| {
-                    if ui.button("抽出テキストをコピー").clicked() {
+                    if ui
+                        .button(i18n::context_menu_copy_extracted_text(locale))
+                        .clicked()
+                    {
                         ctx.copy_text(extracted_text.to_string());
-                        *copy_status = Some("OCR抽出テキストをコピーしました。".to_string());
+                        *copy_status = Some(i18n::status_copied_ocr_card(locale).to_string());
                         ui.close_menu();
                     }
-                    if ui.button("このテキストを入力欄へセット").clicked() {
+                    if ui
+                        .button(i18n::context_menu_send_text_to_input(locale))
+                        .clicked()
+                    {
                         *deferred_action =
                             Some(DeferredUiAction::SetInputText(extracted_text.to_string()));
                         ui.close_menu();

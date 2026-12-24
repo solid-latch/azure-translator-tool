@@ -17,7 +17,9 @@ use crate::quota::format_chars_with_commas;
 use crate::routing::normalize_input_lines;
 use crate::tray::{HotkeyRegStatus, OcrTriggerSource, TrayEvent, TrayHandle};
 
-use super::{ActiveOcrDownloadState, HotkeySlot, INPUT_TEXT_EDIT_ID, ResultView, TranslatorApp};
+use super::{
+    ActiveOcrDownloadState, HotkeySlot, INPUT_TEXT_EDIT_ID, ResultView, SettingsTab, TranslatorApp,
+};
 
 pub(super) fn egui_key_to_win32_vk(key: egui::Key) -> Option<u32> {
     match key {
@@ -218,12 +220,57 @@ impl TranslatorApp {
     }
 
     pub(super) fn hide_window_to_tray(&mut self, ctx: &egui::Context) {
+        self.flush_settings_text_drafts();
+        self.cleanup_settings_transient_substates();
         self.reset_unlocked_pair_to_defaults();
-        self.recording_hotkey = None;
-        self.hotkey_record_hint = None;
         self.copy_feedback = None;
         self.window_hidden.store(true, Ordering::SeqCst);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    pub(super) fn handle_tray_event(&mut self, ctx: &egui::Context, evt: TrayEvent) {
+        match evt {
+            TrayEvent::ShowAndFocusWindow => {
+                self.emit_wake_and_focus_viewport_cmds(ctx);
+            }
+            TrayEvent::HideWindowToTray => {
+                self.hide_window_to_tray(ctx);
+            }
+            TrayEvent::OpenSettings => {
+                self.emit_wake_and_focus_viewport_cmds(ctx);
+                self.open_settings_modal(None);
+            }
+            TrayEvent::OpenOcrSettings => {
+                self.emit_wake_and_focus_viewport_cmds(ctx);
+                self.open_settings_modal(Some(SettingsTab::Ocr));
+            }
+            TrayEvent::SetAlwaysOnTop(val) => {
+                self.config.always_on_top = val;
+                self.save_config();
+                let level = if val {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                };
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            }
+            TrayEvent::SelectOcrModel(selected_id) => {
+                self.reload_installed_ocr_models_from_disk();
+                let _ = self.select_active_ocr_model(&selected_id);
+            }
+            TrayEvent::HotkeyStatusUpdated {
+                toggle_status,
+                ocr_status,
+            } => {
+                self.toggle_hotkey_status = toggle_status;
+                self.ocr_hotkey_status = ocr_status;
+            }
+            TrayEvent::ExitRequested => {
+                self.exit_requested = true;
+                self.window_hidden.store(false, Ordering::SeqCst);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
     }
 
     pub(super) fn poll_tray_events(&mut self, ctx: &egui::Context) {
@@ -235,45 +282,7 @@ impl TranslatorApp {
         }
 
         for evt in drained {
-            match evt {
-                TrayEvent::ShowAndFocusWindow => {
-                    self.emit_wake_and_focus_viewport_cmds(ctx);
-                }
-                TrayEvent::HideWindowToTray => {
-                    self.hide_window_to_tray(ctx);
-                }
-                TrayEvent::OpenSettings => {
-                    self.emit_wake_and_focus_viewport_cmds(ctx);
-                    self.refresh_ocr_model_status();
-                    self.show_settings_modal = true;
-                }
-                TrayEvent::SetAlwaysOnTop(val) => {
-                    self.config.always_on_top = val;
-                    self.save_config();
-                    let level = if val {
-                        egui::WindowLevel::AlwaysOnTop
-                    } else {
-                        egui::WindowLevel::Normal
-                    };
-                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-                }
-                TrayEvent::SelectOcrModel(selected_id) => {
-                    self.reload_installed_ocr_models_from_disk();
-                    let _ = self.select_active_ocr_model(&selected_id);
-                }
-                TrayEvent::HotkeyStatusUpdated {
-                    toggle_status,
-                    ocr_status,
-                } => {
-                    self.toggle_hotkey_status = toggle_status;
-                    self.ocr_hotkey_status = ocr_status;
-                }
-                TrayEvent::ExitRequested => {
-                    self.exit_requested = true;
-                    self.window_hidden.store(false, Ordering::SeqCst);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            }
+            self.handle_tray_event(ctx, evt);
         }
     }
 
@@ -390,8 +399,8 @@ impl TranslatorApp {
         true
     }
 
-    fn prompt_missing_ocr_models(&mut self) {
-        self.show_settings_modal = true;
+    pub(super) fn prompt_missing_ocr_models(&mut self) {
+        self.open_settings_modal(Some(SettingsTab::Ocr));
         self.set_status(
             "OCRモデルが未導入です。設定画面の「OCRモデル」からダウンロードしてください。",
             true,

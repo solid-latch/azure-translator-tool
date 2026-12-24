@@ -11,7 +11,7 @@ use crate::languages::{
 };
 use crate::routing::QueryMode;
 
-use super::{SPLITTER_THICKNESS, TranslatorApp};
+use super::{SPLITTER_THICKNESS, SettingsTab, TranslatorApp};
 
 const CLUSTER_BUFFER_GAP: f32 = 6.0;
 pub(super) const PREFERRED_LANG_COMBO_WIDTH: f32 = 140.0;
@@ -39,6 +39,7 @@ pub(crate) struct TestToolbarMetrics {
     pub target_combo_rect: Rect,
     pub query_mode_rect: Rect,
     pub pair_lock_rect: Rect,
+    pub settings_gear_rect: Rect,
     pub target_first_priority_item_rect: Rect,
 }
 
@@ -55,6 +56,7 @@ impl Default for TestToolbarMetrics {
             target_combo_rect: Rect::NOTHING,
             query_mode_rect: Rect::NOTHING,
             pair_lock_rect: Rect::NOTHING,
+            settings_gear_rect: Rect::NOTHING,
             target_first_priority_item_rect: Rect::NOTHING,
         }
     }
@@ -429,14 +431,17 @@ impl TranslatorApp {
                     self.show_settings_modal,
                 )
                 .on_hover_text(gear_tooltip);
+                #[cfg(test)]
+                {
+                    toolbar_metrics.settings_gear_rect = gear_resp.rect;
+                }
                 if gear_resp.clicked() {
-                    self.show_settings_modal = !self.show_settings_modal;
                     if self.show_settings_modal {
-                        self.refresh_ocr_model_status();
+                        self.close_settings_modal();
+                    } else if gear_needs_attention {
+                        self.open_settings_modal(Some(SettingsTab::ApiQuota));
                     } else {
-                        self.confirm_quota_reset = false;
-                        self.recording_hotkey = None;
-                        self.hotkey_record_hint = None;
+                        self.open_settings_modal(None);
                     }
                 }
 

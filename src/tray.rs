@@ -84,6 +84,7 @@ const ID_TRAY_ALWAYS_ON_TOP: usize = 1004;
 const ID_TRAY_SETTINGS: usize = 1005;
 const ID_TRAY_EXIT: usize = 1006;
 const ID_TRAY_CANCEL_COUNTDOWN: usize = 1007;
+const ID_TRAY_OCR_SETTINGS: usize = 1008;
 pub const ID_TRAY_OCR_MODEL_BASE: u32 = 2000;
 const ID_TRAY_OCR_MODEL_MAX_COUNT: usize = 64;
 
@@ -150,6 +151,7 @@ pub enum TrayEvent {
     ShowAndFocusWindow,
     HideWindowToTray,
     OpenSettings,
+    OpenOcrSettings,
     SetAlwaysOnTop(bool),
     SelectOcrModel(String),
     HotkeyStatusUpdated {
@@ -1373,7 +1375,7 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &HelperWindowState) {
 
     let ocr_submenu_children = if snap.installed_ocr_models.is_empty() {
         vec![TrayMenuItemSpec::action(
-            ID_TRAY_SETTINGS,
+            ID_TRAY_OCR_SETTINGS,
             "モデル未導入 (設定を開く)...",
             false,
         )]
@@ -1394,7 +1396,7 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &HelperWindowState) {
         }
         children.push(TrayMenuItemSpec::Separator);
         children.push(TrayMenuItemSpec::action(
-            ID_TRAY_SETTINGS,
+            ID_TRAY_OCR_SETTINGS,
             "OCRモデル管理...",
             false,
         ));
@@ -1500,6 +1502,16 @@ unsafe fn show_tray_context_menu(helper_hwnd: HWND, state: &HelperWindowState) {
             }
             state.set_window_hidden(false);
             let _ = state.evt_tx.send(TrayEvent::OpenSettings);
+            unsafe {
+                request_repaint_if_main_visible(state);
+            }
+        }
+        ID_TRAY_OCR_SETTINGS => {
+            unsafe {
+                safe_wake_main_window(state.main_hwnd);
+            }
+            state.set_window_hidden(false);
+            let _ = state.evt_tx.send(TrayEvent::OpenOcrSettings);
             unsafe {
                 request_repaint_if_main_visible(state);
             }
@@ -2105,7 +2117,7 @@ mod tests {
                         false,
                     ),
                     TrayMenuItemSpec::Separator,
-                    TrayMenuItemSpec::action(ID_TRAY_SETTINGS, "OCRモデル管理...", false),
+                    TrayMenuItemSpec::action(ID_TRAY_OCR_SETTINGS, "OCRモデル管理...", false),
                 ],
             ),
             TrayMenuItemSpec::action(ID_TRAY_SETTINGS, "OCRモデル切替", false),
@@ -2143,10 +2155,13 @@ mod tests {
             for pos in 0..3 {
                 let mut mii: MENUITEMINFOW = zeroed();
                 mii.cbSize = size_of::<MENUITEMINFOW>() as u32;
-                mii.fMask = MIIM_DATA;
+                mii.fMask = MIIM_DATA | MIIM_ID;
                 assert_ne!(GetMenuItemInfoW(root_hmenu, pos, 1, &mut mii), 0);
                 assert!(mii.dwItemData >= 1 && mii.dwItemData <= 7);
                 assert!(seen_item_data.insert(mii.dwItemData));
+                if pos == 2 {
+                    assert_eq!(mii.wID, ID_TRAY_SETTINGS as u32);
+                }
             }
             for pos in 0..4 {
                 let mut mii: MENUITEMINFOW = zeroed();
@@ -2161,6 +2176,8 @@ mod tests {
                 } else if pos == 1 {
                     assert_eq!(mii.wID, ID_TRAY_OCR_MODEL_BASE + 1);
                     assert_eq!(mii.fState & MFS_CHECKED, 0);
+                } else if pos == 3 {
+                    assert_eq!(mii.wID, ID_TRAY_OCR_SETTINGS as u32);
                 }
             }
             assert_eq!(seen_item_data.len(), 7);

@@ -1,12 +1,15 @@
 use chrono::Utc;
+use eframe::egui::epaint::PathShape;
 use eframe::egui::{
-    self, Align, Color32, FontId, Layout, Rect, RichText, ScrollArea, Stroke, TextStyle, Ui,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Layout, Pos2, Rect,
+    RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui,
 };
 
 use crate::config::{
     FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, HotkeyBinding, OCR_DELAY_SECS_MAX,
     OCR_DELAY_SECS_MIN,
 };
+use crate::icons::spinner_arc_points;
 use crate::languages::{
     LanguageInfo, build_source_dropdown_groups, build_target_dropdown_groups,
     language_display_name, matches_language_search,
@@ -17,9 +20,38 @@ use crate::tray::HotkeyRegStatus;
 
 use super::{
     ActiveOcrDownloadState, HotkeySlot, SETTINGS_API_TOGGLE_BTN_WIDTH, SETTINGS_GRID_COL_GAP,
-    SETTINGS_GRID_ROW_GAP, SETTINGS_LABEL_COL_WIDTH, TranslatorApp, paint_subtle_card_divider,
-    reading_palette,
+    SETTINGS_GRID_ROW_GAP, SETTINGS_LABEL_COL_WIDTH, SettingsTab, TranslatorApp,
+    paint_subtle_card_divider, reading_palette,
 };
+
+const SETTINGS_TAB_HEIGHT: f32 = 30.0;
+const SETTINGS_TAB_GAP: f32 = 6.0;
+const SETTINGS_TAB_BAR_CHROME_HEIGHT: f32 = SETTINGS_TAB_HEIGHT + 6.0 + 1.0 + 8.0;
+
+pub(crate) const SETTINGS_MODAL_WINDOW_ID: &str = "settings_modal_window";
+
+fn settings_modal_backdrop(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(17, 20, 27)
+    } else {
+        Color32::from_rgb(241, 245, 249)
+    }
+}
+
+fn composite_over_opaque(base: Color32, over: Color32) -> Color32 {
+    let a = f32::from(over.a()) / 255.0;
+    let inv_a = 1.0 - a;
+    let r = (f32::from(over.r()) * a + f32::from(base.r()) * inv_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let g = (f32::from(over.g()) * a + f32::from(base.g()) * inv_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let b = (f32::from(over.b()) * a + f32::from(base.b()) * inv_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(r, g, b)
+}
 
 impl TranslatorApp {
     pub(super) fn render_settings_modal(&mut self, ctx: &egui::Context) {
@@ -28,35 +60,62 @@ impl TranslatorApp {
         }
 
         let dark = self.config.dark_mode;
-        let modal_backdrop = if dark {
-            Color32::from_rgb(17, 20, 27)
-        } else {
-            Color32::from_rgb(241, 245, 249)
-        };
+        let modal_backdrop = settings_modal_backdrop(dark);
         let window_frame = egui::Frame::window(&ctx.style())
             .fill(modal_backdrop)
             .inner_margin(egui::Margin::symmetric(14, 12));
 
+        let screen_rect = ctx.screen_rect();
+        let target_body_h = (screen_rect.height() - 125.0).clamp(210.0, 480.0);
+        let target_inner_h = SETTINGS_TAB_BAR_CHROME_HEIGHT + target_body_h;
+        let est_outer_h = (target_inner_h + 60.0).min(screen_rect.height());
+        let default_x = ((screen_rect.width() - 580.0_f32.min(screen_rect.width())) * 0.5)
+            .max(screen_rect.left());
+        let default_y = ((screen_rect.height() - est_outer_h) * 0.5).max(screen_rect.top());
+
+        let window_id = Id::new(SETTINGS_MODAL_WINDOW_ID);
+        let clamped_pos = ctx.memory(|m| m.area_rect(window_id)).and_then(|prev_rect| {
+            let eff_h = prev_rect.height().min(est_outer_h);
+            if prev_rect.min.y + eff_h > screen_rect.bottom() + 0.5
+                || prev_rect.min.x + prev_rect.width() > screen_rect.right() + 0.5
+            {
+                let next_x = prev_rect
+                    .min
+                    .x
+                    .min((screen_rect.right() - prev_rect.width()).max(screen_rect.left()))
+                    .max(screen_rect.left());
+                let next_y = prev_rect
+                    .min
+                    .y
+                    .min((screen_rect.bottom() - eff_h).max(screen_rect.top()))
+                    .max(screen_rect.top());
+                Some(Pos2::new(next_x, next_y))
+            } else {
+                None
+            }
+        });
+
         let mut open = self.show_settings_modal;
-        egui::Window::new(
-            "設定 (外観 / 翻訳・言語 / 常駐・ホットキー・OCR / Azure API / F0 クォータ)",
-        )
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(580.0)
-        .min_width(520.0)
-        .frame(window_frame)
-        .show(ctx, |ui| {
+        let mut window = egui::Window::new("設定")
+            .id(window_id)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_pos(Pos2::new(default_x, default_y))
+            .default_width(580.0)
+            .min_width(520.0)
+            .max_height(target_inner_h)
+            .frame(window_frame);
+        if let Some(pos) = clamped_pos {
+            window = window.current_pos(pos);
+        }
+        window.show(ctx, |ui| {
             let _ = self.render_settings_modal_contents(ctx, ui);
         });
 
         if !open {
-            self.confirm_quota_reset = false;
-            self.recording_hotkey = None;
-            self.hotkey_record_hint = None;
+            self.close_settings_modal();
         }
-        self.show_settings_modal = open;
     }
 
     fn render_hotkey_setting_row(
@@ -174,6 +233,164 @@ impl TranslatorApp {
         });
     }
 
+    fn render_settings_tab_bar(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut Ui,
+        dark: bool,
+        primary_reading_fg: Color32,
+        secondary_reading_fg: Color32,
+        metrics: &mut SettingsModalLayoutMetrics,
+    ) {
+        let modal_backdrop = settings_modal_backdrop(dark);
+        let api_needs_attention = self.settings_gear_needs_attention();
+        let ocr_has_activity =
+            self.active_ocr_download.is_some() || self.ocr_manifest_fetch_in_flight;
+
+        #[cfg(test)]
+        {
+            metrics.api_tab_has_attention_dot = api_needs_attention;
+            metrics.ocr_tab_has_activity_spinner = ocr_has_activity;
+        }
+        #[cfg(not(test))]
+        let _ = &metrics;
+
+        let avail_w = ui.available_width();
+        let tab_w = ((avail_w - 3.0 * SETTINGS_TAB_GAP) / 4.0).max(80.0);
+        let mut clicked_tab: Option<SettingsTab> = None;
+
+        ui.horizontal(|ui| {
+            ui.style_mut().spacing.item_spacing.x = SETTINGS_TAB_GAP;
+
+            for tab in SettingsTab::ALL {
+                let selected = tab == self.active_settings_tab;
+                let (tab_rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(tab_w, SETTINGS_TAB_HEIGHT),
+                    Sense::click(),
+                );
+                if resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+
+                #[cfg(test)]
+                metrics.tab_rects.push(tab_rect);
+
+                if resp.clicked() {
+                    clicked_tab = Some(tab);
+                }
+
+                if ui.is_rect_visible(tab_rect) {
+                    let hovered = resp.hovered();
+                    let (fill, border, fg) = if selected {
+                        let fill = if dark {
+                            Color32::from_rgba_unmultiplied(
+                                59,
+                                130,
+                                246,
+                                if hovered { 78 } else { 58 },
+                            )
+                        } else {
+                            Color32::from_rgba_unmultiplied(
+                                59,
+                                130,
+                                246,
+                                if hovered { 60 } else { 40 },
+                            )
+                        };
+                        let border_color = if dark {
+                            if hovered {
+                                Color32::from_rgb(96, 165, 250)
+                            } else {
+                                Color32::from_rgb(59, 130, 246)
+                            }
+                        } else {
+                            Color32::from_rgb(37, 99, 235)
+                        };
+                        (
+                            fill,
+                            Stroke::new(1.5_f32, border_color),
+                            ui.visuals().strong_text_color(),
+                        )
+                    } else {
+                        let fill = if hovered {
+                            ui.visuals().widgets.hovered.bg_fill
+                        } else if dark {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 8)
+                        } else {
+                            Color32::from_rgba_unmultiplied(15, 23, 42, 6)
+                        };
+                        let border_color = if dark {
+                            if hovered {
+                                Color32::from_rgb(100, 116, 139)
+                            } else {
+                                Color32::from_rgb(68, 75, 90)
+                            }
+                        } else if hovered {
+                            Color32::from_rgb(148, 163, 184)
+                        } else {
+                            Color32::from_rgb(203, 213, 225)
+                        };
+                        let fg = if hovered {
+                            primary_reading_fg
+                        } else {
+                            secondary_reading_fg
+                        };
+                        (fill, Stroke::new(1.0_f32, border_color), fg)
+                    };
+
+                    let painter = ui.painter();
+                    painter.rect(
+                        tab_rect,
+                        CornerRadius::same(6),
+                        fill,
+                        border,
+                        StrokeKind::Inside,
+                    );
+                    painter.text(
+                        tab_rect.center(),
+                        Align2::CENTER_CENTER,
+                        tab.label(),
+                        FontId::proportional(12.5),
+                        fg,
+                    );
+
+                    if tab == SettingsTab::ApiQuota && api_needs_attention {
+                        let dot_center = Pos2::new(tab_rect.max.x - 8.0, tab_rect.min.y + 8.0);
+                        let halo_color = composite_over_opaque(modal_backdrop, fill);
+                        painter.circle(
+                            dot_center,
+                            3.5_f32,
+                            Color32::from_rgb(245, 158, 11),
+                            Stroke::new(1.0_f32, halo_color),
+                        );
+                    }
+
+                    if tab == SettingsTab::Ocr && ocr_has_activity {
+                        let spin_center =
+                            Pos2::new(tab_rect.max.x - 12.0, tab_rect.center().y);
+                        let raw_time = ctx.input(|i| i.time);
+                        let safe_time = if raw_time.is_finite() { raw_time } else { 0.0 };
+                        let pts = spinner_arc_points(spin_center, 4.5_f32, safe_time, 16);
+                        let spinner_color = if dark {
+                            Color32::from_rgb(96, 165, 250)
+                        } else {
+                            Color32::from_rgb(37, 99, 235)
+                        };
+                        painter.add(Shape::Path(PathShape::line(
+                            pts,
+                            Stroke::new(1.5_f32, spinner_color),
+                        )));
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        });
+
+        if let Some(next_tab) = clicked_tab {
+            self.switch_settings_tab(next_tab);
+        }
+    }
+
     pub(super) fn render_settings_modal_contents(
         &mut self,
         ctx: &egui::Context,
@@ -201,18 +418,36 @@ impl TranslatorApp {
                     .text_styles
                     .insert(TextStyle::Small, FontId::proportional(11.5));
                 style.spacing.button_padding = egui::vec2(10.0, 5.0);
-                style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+                style.spacing.item_spacing = egui::vec2(8.0, 0.0);
                 style.spacing.interact_size.y = 26.0;
             }
 
-            ScrollArea::vertical()
-                .id_salt("settings_modal_scroll")
-                .max_height(560.0)
+            self.render_settings_tab_bar(
+                ctx,
+                ui,
+                dark,
+                primary_reading_fg,
+                secondary_reading_fg,
+                &mut metrics,
+            );
+            ui.add_space(6.0);
+            paint_subtle_card_divider(ui, dark);
+            ui.add_space(8.0);
+
+            let screen_h = ctx.screen_rect().height();
+            let target_body_h = (screen_h - 125.0).clamp(210.0, 480.0);
+            let body_top_y = ui.cursor().top();
+
+            let scroll_out = ScrollArea::vertical()
+                .id_salt(("settings_modal_scroll", self.active_settings_tab))
+                .max_height(target_body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.scope(|ui| {
-                        ui.style_mut().spacing.item_spacing.y = 0.0;
+                        ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 0.0);
 
+                        match self.active_settings_tab {
+                            SettingsTab::AppearanceTray => {
                         // Card 1: Appearance & Typography settings
                         let card1_rect = render_settings_section_card(
                             ui,
@@ -260,7 +495,7 @@ impl TranslatorApp {
                                                 self.save_config();
                                             }
                                         });
-                                        metrics.col2_left_x[0] = row1.response.rect.min.x;
+                                        metrics.col2_left_x.push(row1.response.rect.min.x);
                                         ui.end_row();
 
                                         render_settings_grid_label(
@@ -367,7 +602,70 @@ impl TranslatorApp {
 
                         ui.add_space(12.0);
 
-                        // Card 2: Translation & Language Management
+                        // Card 2: System Tray Residency & Global Hotkeys
+                        let card_tray_hotkey_rect = render_settings_section_card(
+                            ui,
+                            dark,
+                            primary_reading_fg,
+                            secondary_reading_fg,
+                            "常駐・ホットキー設定",
+                            Some("タスクトレイ格納時の動作と、グローバルホットキー (初期値OFF) を設定します。"),
+                            |ui| {
+                                ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
+                                egui::Grid::new("settings_tray_hotkey_grid")
+                                    .num_columns(2)
+                                    .spacing([SETTINGS_GRID_COL_GAP, SETTINGS_GRID_ROW_GAP])
+                                    .show(ui, |ui| {
+                                        render_settings_grid_label(
+                                            ui,
+                                            "閉じるボタン (×)",
+                                            secondary_reading_fg,
+                                        );
+                                        let tray_row1 = ui.horizontal_wrapped(|ui| {
+                                            if ui
+                                                .checkbox(
+                                                    &mut self.config.close_to_tray,
+                                                    "タスクトレイに格納する (完全終了はトレイ右クリック「終了」から)",
+                                                )
+                                                .changed()
+                                            {
+                                                self.save_config();
+                                            }
+                                        });
+                                        metrics.col2_left_x.push(tray_row1.response.rect.min.x);
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "表示切替ホットキー",
+                                            secondary_reading_fg,
+                                        );
+                                        self.render_hotkey_setting_row(
+                                            ui,
+                                            HotkeySlot::ToggleWindow,
+                                            secondary_reading_fg,
+                                        );
+                                        ui.end_row();
+
+                                        render_settings_grid_label(
+                                            ui,
+                                            "範囲OCRホットキー",
+                                            secondary_reading_fg,
+                                        );
+                                        self.render_hotkey_setting_row(
+                                            ui,
+                                            HotkeySlot::OcrCapture,
+                                            secondary_reading_fg,
+                                        );
+                                        ui.end_row();
+                                    });
+                            },
+                        );
+                        metrics.card_rects.push(card_tray_hotkey_rect);
+                            }
+
+                            SettingsTab::TranslationLanguage => {
+                        // Card 1: Translation & Language Management
                         let card_lang_rect = render_settings_section_card(
                             ui,
                             dark,
@@ -441,7 +739,7 @@ impl TranslatorApp {
                                                 "「翻訳元: 自動 → 翻訳先: アプリ設定言語」の状態で入れ替えボタン（⇄）を押した際、翻訳先に設定される第2言語を選択します。",
                                             );
                                         });
-                                        metrics.col2_left_x[1] = fb_row.response.rect.min.x;
+                                        metrics.col2_left_x.push(fb_row.response.rect.min.x);
                                         ui.end_row();
                                     });
 
@@ -1080,77 +1378,29 @@ impl TranslatorApp {
                             },
                         );
                         metrics.card_rects.push(card_lang_rect);
+                            }
 
-                        ui.add_space(12.0);
-
-                        // Card 3: System Tray Residency, Global Hotkeys & OCR Settings
-                        let card_tray_rect = render_settings_section_card(
+                            SettingsTab::Ocr => {
+                        // Card 1: OCR Behavior Settings
+                        let card_ocr_behavior_rect = render_settings_section_card(
                             ui,
                             dark,
                             primary_reading_fg,
                             secondary_reading_fg,
-                            "常駐・ホットキー・OCR設定",
-                            Some("タスクトレイ格納時の動作、グローバルホットキー (初期値OFF)、範囲OCRのディレイ秒数を設定します。"),
+                            "OCR動作設定",
+                            Some("範囲OCRのディレイ秒数や、テキスト抽出後の自動動作を設定します。"),
                             |ui| {
                                 ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
-                                let card_avail_w = ui.available_width();
-                                let col2_w = (card_avail_w
-                                    - SETTINGS_LABEL_COL_WIDTH
-                                    - SETTINGS_GRID_COL_GAP)
-                                    .max(220.0);
-                                egui::Grid::new("settings_tray_hotkey_ocr_grid")
+                                egui::Grid::new("settings_ocr_behavior_grid")
                                     .num_columns(2)
                                     .spacing([SETTINGS_GRID_COL_GAP, SETTINGS_GRID_ROW_GAP])
                                     .show(ui, |ui| {
                                         render_settings_grid_label(
                                             ui,
-                                            "閉じるボタン (×)",
-                                            secondary_reading_fg,
-                                        );
-                                        let tray_row1 = ui.horizontal_wrapped(|ui| {
-                                            if ui
-                                                .checkbox(
-                                                    &mut self.config.close_to_tray,
-                                                    "タスクトレイに格納する (完全終了はトレイ右クリック「終了」から)",
-                                                )
-                                                .changed()
-                                            {
-                                                self.save_config();
-                                            }
-                                        });
-                                        metrics.col2_left_x[2] = tray_row1.response.rect.min.x;
-                                        ui.end_row();
-
-                                        render_settings_grid_label(
-                                            ui,
-                                            "表示切替ホットキー",
-                                            secondary_reading_fg,
-                                        );
-                                        self.render_hotkey_setting_row(
-                                            ui,
-                                            HotkeySlot::ToggleWindow,
-                                            secondary_reading_fg,
-                                        );
-                                        ui.end_row();
-
-                                        render_settings_grid_label(
-                                            ui,
-                                            "範囲OCRホットキー",
-                                            secondary_reading_fg,
-                                        );
-                                        self.render_hotkey_setting_row(
-                                            ui,
-                                            HotkeySlot::OcrCapture,
-                                            secondary_reading_fg,
-                                        );
-                                        ui.end_row();
-
-                                        render_settings_grid_label(
-                                            ui,
                                             "ディレイ切り取り",
                                             secondary_reading_fg,
                                         );
-                                        ui.horizontal_wrapped(|ui| {
+                                        let delay_row = ui.horizontal_wrapped(|ui| {
                                             if ui
                                                 .add(
                                                     egui::Slider::new(
@@ -1172,6 +1422,7 @@ impl TranslatorApp {
                                                 .color(secondary_reading_fg),
                                             );
                                         });
+                                        metrics.col2_left_x.push(delay_row.response.rect.min.x);
                                         ui.end_row();
 
                                         render_settings_grid_label(
@@ -1215,13 +1466,38 @@ impl TranslatorApp {
                                             self.save_config();
                                         }
                                         ui.end_row();
+                                    });
+                            },
+                        );
+                        metrics.card_rects.push(card_ocr_behavior_rect);
 
+                        ui.add_space(12.0);
+
+                        // Card 2: OCR Model Management
+                        let card_ocr_models_rect = render_settings_section_card(
+                            ui,
+                            dark,
+                            primary_reading_fg,
+                            secondary_reading_fg,
+                            "OCRモデル管理",
+                            None,
+                            |ui| {
+                                ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 8.0);
+                                let card_avail_w = ui.available_width();
+                                let col2_w = (card_avail_w
+                                    - SETTINGS_LABEL_COL_WIDTH
+                                    - SETTINGS_GRID_COL_GAP)
+                                    .max(220.0);
+                                egui::Grid::new("settings_ocr_models_grid")
+                                    .num_columns(2)
+                                    .spacing([SETTINGS_GRID_COL_GAP, SETTINGS_GRID_ROW_GAP])
+                                    .show(ui, |ui| {
                                         render_settings_grid_label(
                                             ui,
                                             "OCRカタログ",
                                             secondary_reading_fg,
                                         );
-                                        ui.horizontal(|ui| {
+                                        let catalog_row = ui.horizontal(|ui| {
                                             let check_btn_w = 78.0_f32;
                                             let gap = 6.0_f32;
                                             ui.style_mut().spacing.item_spacing.x = gap;
@@ -1238,11 +1514,7 @@ impl TranslatorApp {
                                                 ),
                                             );
                                             if url_resp.lost_focus() {
-                                                self.config.ocr_manifest_url =
-                                                    self.ocr_manifest_url_draft.clone();
-                                                self.save_config();
-                                                self.ocr_manifest_url_draft =
-                                                    self.config.ocr_manifest_url.clone();
+                                                self.flush_settings_text_drafts();
                                             }
                                             let check_label = if self.ocr_manifest_fetch_in_flight {
                                                 "確認中..."
@@ -1263,6 +1535,7 @@ impl TranslatorApp {
                                                 self.trigger_ocr_manifest_update_check(ctx);
                                             }
                                         });
+                                        metrics.col2_left_x.push(catalog_row.response.rect.min.x);
                                         ui.end_row();
 
                                         render_settings_grid_label(
@@ -1570,11 +1843,11 @@ impl TranslatorApp {
                                     });
                             },
                         );
-                        metrics.card_rects.push(card_tray_rect);
+                        metrics.card_rects.push(card_ocr_models_rect);
+                            }
 
-                        ui.add_space(12.0);
-
-                        // Card 4: Azure API Credentials
+                            SettingsTab::ApiQuota => {
+                        // Card 1: Azure API Credentials
                         let card2_rect = render_settings_section_card(
                             ui,
                             dark,
@@ -1608,14 +1881,10 @@ impl TranslatorApp {
                                         );
                                         let ep_outer_rect =
                                             ep_resp.rect.expand2(egui::vec2(8.0, 6.0));
-                                        metrics.col2_left_x[3] = ep_outer_rect.min.x;
+                                        metrics.col2_left_x.push(ep_outer_rect.min.x);
                                         metrics.endpoint_rect = ep_outer_rect;
                                         if ep_resp.lost_focus() {
-                                            self.config.azure_endpoint =
-                                                self.endpoint_draft.clone();
-                                            self.save_config();
-                                            self.endpoint_draft =
-                                                self.config.azure_endpoint.clone();
+                                            self.flush_settings_text_drafts();
                                         }
                                         ui.end_row();
 
@@ -1639,11 +1908,7 @@ impl TranslatorApp {
                                             metrics.region_rect =
                                                 reg_resp.rect.expand2(egui::vec2(8.0, 6.0));
                                             if reg_resp.lost_focus() {
-                                                self.config.azure_region =
-                                                    self.region_draft.clone();
-                                                self.save_config();
-                                                self.region_draft =
-                                                    self.config.azure_region.clone();
+                                                self.flush_settings_text_drafts();
                                             }
                                             ui.label(
                                                 RichText::new(
@@ -1986,24 +2251,46 @@ impl TranslatorApp {
                                                 }
                                             }
                                         });
-                                        metrics.col2_left_x[4] = override_row.response.rect.min.x;
+                                        metrics.col2_left_x.push(override_row.response.rect.min.x);
                                         ui.end_row();
                                     });
                             },
                         );
                         metrics.card_rects.push(card3_rect);
+                            }
+                        }
                     });
                 });
+
+            let elapsed_h = (ui
+                .min_rect()
+                .bottom()
+                .max(scroll_out.inner_rect.bottom())
+                - body_top_y)
+                .max(0.0);
+            if elapsed_h < target_body_h {
+                ui.allocate_exact_size(
+                    egui::vec2(1.0, target_body_h - elapsed_h),
+                    Sense::hover(),
+                );
+            }
         });
 
         metrics
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(super) struct SettingsModalLayoutMetrics {
+    #[cfg(test)]
+    pub(super) tab_rects: Vec<Rect>,
+    #[cfg(test)]
+    pub(super) api_tab_has_attention_dot: bool,
+    #[cfg(test)]
+    pub(super) ocr_tab_has_activity_spinner: bool,
     pub(super) card_rects: Vec<Rect>,
-    pub(super) col2_left_x: [f32; 5],
+    pub(super) col2_left_x: Vec<f32>,
     pub(super) endpoint_rect: Rect,
     pub(super) region_rect: Rect,
     pub(super) api_toggle_btn_rect: Rect,
@@ -2035,8 +2322,14 @@ pub(super) struct SettingsModalLayoutMetrics {
 impl Default for SettingsModalLayoutMetrics {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            tab_rects: Vec::new(),
+            #[cfg(test)]
+            api_tab_has_attention_dot: false,
+            #[cfg(test)]
+            ocr_tab_has_activity_spinner: false,
             card_rects: Vec::new(),
-            col2_left_x: [0.0; 5],
+            col2_left_x: Vec::new(),
             endpoint_rect: Rect::NOTHING,
             region_rect: Rect::NOTHING,
             api_toggle_btn_rect: Rect::NOTHING,

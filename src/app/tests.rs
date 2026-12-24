@@ -538,6 +538,7 @@ fn settings_modal_five_section_cards_align_columns_cleanly() {
                 active_query_id: None,
                 active_conn_test_id: None,
                 show_settings_modal: true,
+                active_settings_tab: SettingsTab::AppearanceTray,
                 settings_lang_search_query: String::new(),
                 settings_selected_priority_lang: Some("ja".to_string()),
                 settings_selected_available_lang: Some("sv".to_string()),
@@ -573,134 +574,211 @@ fn settings_modal_five_section_cards_align_columns_cleanly() {
                 ctrl_v_down_latched: false,
             };
 
-            let mut run_modal_pass = |font_size: f32| {
+            let mut run_modal_pass = |tab: SettingsTab, font_size: f32| {
+                app.active_settings_tab = tab;
                 app.config.font_size = font_size;
                 app.sync_fonts_and_visuals(&ctx);
                 let mut metrics = SettingsModalLayoutMetrics::default();
+                let modal_screen_rect =
+                    Rect::from_min_size(Pos2::ZERO, egui::vec2(modal_width, screen_rect.height()));
                 let raw_input = egui::RawInput {
-                    screen_rect: Some(screen_rect),
+                    screen_rect: Some(modal_screen_rect),
                     ..Default::default()
                 };
                 let _ = ctx.run(raw_input, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
-                        ui.set_min_width(modal_width);
-                        ui.set_max_width(modal_width);
-                        metrics = app.render_settings_modal_contents(ctx, ui);
-                    });
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            ui.set_min_width(modal_width);
+                            ui.set_max_width(modal_width);
+                            metrics = app.render_settings_modal_contents(ctx, ui);
+                        });
                 });
                 metrics
             };
 
-            // Warm-up + measure at default 15.0 px and max 22.0 px body font size
-            let _ = run_modal_pass(15.0);
-            let m15 = run_modal_pass(15.0);
-            let m22 = run_modal_pass(22.0);
+            let mut all_col2_x_15 = Vec::new();
+            let mut all_col2_x_22 = Vec::new();
 
-            assert_eq!(m15.card_rects.len(), 5);
-            assert_eq!(m22.card_rects.len(), 5);
+            for tab in SettingsTab::ALL {
+                // Warm-up + measure at default 15.0 px and max 22.0 px body font size
+                let _ = run_modal_pass(tab, 15.0);
+                let m15 = run_modal_pass(tab, 15.0);
+                let m22 = run_modal_pass(tab, 22.0);
 
-            for m in [&m15, &m22] {
-                // Verify 12.0 px inter-card spacing between all 5 elevated section cards
-                for pair in m.card_rects.windows(2) {
+                let expected_cards = match tab {
+                    SettingsTab::AppearanceTray => 2,
+                    SettingsTab::TranslationLanguage => 1,
+                    SettingsTab::Ocr => 2,
+                    SettingsTab::ApiQuota => 2,
+                };
+                assert_eq!(m15.card_rects.len(), expected_cards);
+                assert_eq!(m22.card_rects.len(), expected_cards);
+                assert_eq!(m15.col2_left_x.len(), expected_cards);
+                assert_eq!(m22.col2_left_x.len(), expected_cards);
+
+                // Stationary 4-tab horizontal strip across 15.0 px -> 22.0 px body font size
+                assert_eq!(m15.tab_rects.len(), 4);
+                assert_eq!(m22.tab_rects.len(), 4);
+                for idx in 0..4 {
                     assert!(
-                        ((pair[1].min.y - pair[0].max.y) - 12.0).abs() < 0.5,
-                        "Expected 12.0px spacing between cards at width={modal_width}, got {} ({pair:?})",
-                        pair[1].min.y - pair[0].max.y
+                        (m15.tab_rects[idx].min.x - m22.tab_rects[idx].min.x).abs() < 0.5
+                            && (m15.tab_rects[idx].min.y - m22.tab_rects[idx].min.y).abs() < 0.5
+                            && (m15.tab_rects[idx].width() - m22.tab_rects[idx].width()).abs()
+                                < 0.5
+                            && (m15.tab_rects[idx].height() - m22.tab_rects[idx].height()).abs()
+                                < 0.5,
+                        "Tab #{idx} shifted when body font_size changed 15->22 on {tab:?}: {:?} vs {:?}",
+                        m15.tab_rects[idx],
+                        m22.tab_rects[idx]
                     );
                 }
 
-                // Verify unified Column-2 left X alignment across all 5 section cards
-                for idx in 1..5 {
+                for m in [&m15, &m22] {
+                    let ref_tab_cy = m.tab_rects[0].center().y;
+                    for (idx, tr) in m.tab_rects.iter().enumerate() {
+                        assert!(
+                            (tr.center().y - ref_tab_cy).abs() <= 0.5,
+                            "Tab #{idx} wrapped off single horizontal row on {tab:?}: {tr:?}"
+                        );
+                    }
+                    for i in 0..3 {
+                        assert!(
+                            m.tab_rects[i].right() + 5.5 <= m.tab_rects[i + 1].left(),
+                            "Tabs #{i} and #{} overlapped or lost gap at width={modal_width}: {:?}",
+                            i + 1,
+                            m.tab_rects
+                        );
+                    }
                     assert!(
-                        (m.col2_left_x[0] - m.col2_left_x[idx]).abs() < 1.0,
-                        "Column 2 left edges misaligned across 5 cards at width={modal_width}: {:?}",
-                        m.col2_left_x
+                        m.tab_rects[3].right() <= modal_width + 0.5,
+                        "Rightmost tab overflowed modal_width={modal_width}: {:?}",
+                        m.tab_rects[3]
+                    );
+
+                    // Verify 12.0 px inter-card spacing on 2-card tabs
+                    for pair in m.card_rects.windows(2) {
+                        assert!(
+                            ((pair[1].min.y - pair[0].max.y) - 12.0).abs() < 0.5,
+                            "Expected 12.0px spacing between cards on {tab:?} at width={modal_width}, got {} ({pair:?})",
+                            pair[1].min.y - pair[0].max.y
+                        );
+                    }
+
+                    match tab {
+                        SettingsTab::AppearanceTray => {}
+                        SettingsTab::TranslationLanguage => {
+                            // Verify zero horizontal overflow and clean 3-column geometry in "翻訳・言語設定"
+                            let card_lang = m.card_rects[0];
+                            let inner_left = card_lang.min.x + 15.0;
+                            let inner_right = card_lang.max.x - 15.0;
+                            for (name, r) in [
+                                ("fallback_combo", m.fallback_combo_rect),
+                                ("restore_defaults_btn", m.restore_defaults_btn_rect),
+                                ("priority_list_frame", m.priority_list_frame_rect),
+                                ("center_actions_col", m.center_actions_col_rect),
+                                ("available_list_frame", m.available_list_frame_rect),
+                                ("lang_search_input", m.lang_search_input_rect),
+                                ("lang_search_clear_btn", m.lang_search_clear_btn_rect),
+                                ("add_lang_btn", m.add_lang_btn_rect),
+                                ("remove_lang_btn", m.remove_lang_btn_rect),
+                                ("move_up_btn", m.move_up_btn_rect),
+                                ("move_down_btn", m.move_down_btn_rect),
+                            ] {
+                                assert!(
+                                    r.width() >= 20.0 && r.height() >= 20.0,
+                                    "Invalid TranslationLanguage widget rect {name} at width={modal_width}: {r:?}"
+                                );
+                                assert!(
+                                    r.min.x >= inner_left - 1.0 && r.max.x <= inner_right + 1.0,
+                                    "TranslationLanguage widget {name} ({r:?}) overflowed card inner bounds [{inner_left}, {inner_right}] at width={modal_width}"
+                                );
+                            }
+
+                            assert!(
+                                m.restore_defaults_btn_rect.width() >= 103.5,
+                                "Restore Defaults button must reserve >= 104px for English localization: {:?}",
+                                m.restore_defaults_btn_rect
+                            );
+                            assert!(
+                                m.priority_list_frame_rect.max.x <= m.add_lang_btn_rect.min.x - 4.0
+                                    && m.add_lang_btn_rect.max.x
+                                        <= m.available_list_frame_rect.min.x - 4.0,
+                                "3-column In/Out customizer columns collided at width={modal_width}: left={:?}, center_btn={:?}, right={:?}",
+                                m.priority_list_frame_rect,
+                                m.add_lang_btn_rect,
+                                m.available_list_frame_rect
+                            );
+                            assert!(
+                                (m.priority_list_frame_rect.min.y
+                                    - m.available_list_frame_rect.min.y)
+                                    .abs()
+                                    < 0.5
+                                    && (m.priority_list_frame_rect.max.y
+                                        - m.available_list_frame_rect.max.y)
+                                        .abs()
+                                        < 0.5,
+                                "Left and Right list boxes misaligned vertically: {:?} vs {:?}",
+                                m.priority_list_frame_rect,
+                                m.available_list_frame_rect
+                            );
+                            assert!(
+                                m.lang_search_input_rect.max.x
+                                    <= m.lang_search_clear_btn_rect.min.x + 0.5
+                                    && m.lang_search_clear_btn_rect.max.x
+                                        <= m.available_list_frame_rect.max.x + 1.0,
+                                "Search input ({:?}) and clear button ({:?}) collided or overflowed right pane ({:?})",
+                                m.lang_search_input_rect,
+                                m.lang_search_clear_btn_rect,
+                                m.available_list_frame_rect
+                            );
+                        }
+                        SettingsTab::Ocr => {}
+                        SettingsTab::ApiQuota => {
+                            // Verify Endpoint input, Region input, and API key [表示]/[隠す] button align flush on right edge
+                            assert!(
+                                (m.endpoint_rect.max.x - m.region_rect.max.x).abs() < 1.0,
+                                "Endpoint and Region right edges differ: {:?} vs {:?}",
+                                m.endpoint_rect,
+                                m.region_rect
+                            );
+                            assert!(
+                                (m.endpoint_rect.max.x - m.api_toggle_btn_rect.max.x).abs() < 1.0,
+                                "Endpoint right edge and API toggle button right edge differ: {:?} vs {:?}",
+                                m.endpoint_rect,
+                                m.api_toggle_btn_rect
+                            );
+                        }
+                    }
+                }
+
+                if tab == SettingsTab::AppearanceTray {
+                    // Verify pinned modal font metrics keep the font-size slider stationary when font_size changes 15 -> 22 px
+                    assert!(
+                        (m15.font_slider_rect.min.y - m22.font_slider_rect.min.y).abs() < 1.0
+                            && (m15.font_slider_rect.height() - m22.font_slider_rect.height())
+                                .abs()
+                                < 1.0,
+                        "Font-size slider shifted when body font_size changed 15->22: {:?} vs {:?}",
+                        m15.font_slider_rect,
+                        m22.font_slider_rect
                     );
                 }
 
-                // Verify zero horizontal overflow and clean 3-column geometry in Card #2 ("翻訳・言語設定")
-                let card2 = m.card_rects[1];
-                let inner_left = card2.min.x + 15.0;
-                let inner_right = card2.max.x - 15.0;
-                for (name, r) in [
-                    ("fallback_combo", m.fallback_combo_rect),
-                    ("restore_defaults_btn", m.restore_defaults_btn_rect),
-                    ("priority_list_frame", m.priority_list_frame_rect),
-                    ("center_actions_col", m.center_actions_col_rect),
-                    ("available_list_frame", m.available_list_frame_rect),
-                    ("lang_search_input", m.lang_search_input_rect),
-                    ("lang_search_clear_btn", m.lang_search_clear_btn_rect),
-                    ("add_lang_btn", m.add_lang_btn_rect),
-                    ("remove_lang_btn", m.remove_lang_btn_rect),
-                    ("move_up_btn", m.move_up_btn_rect),
-                    ("move_down_btn", m.move_down_btn_rect),
-                ] {
-                    assert!(
-                        r.width() >= 20.0 && r.height() >= 20.0,
-                        "Invalid Card #2 widget rect {name} at width={modal_width}: {r:?}"
-                    );
-                    assert!(
-                        r.min.x >= inner_left - 1.0 && r.max.x <= inner_right + 1.0,
-                        "Card #2 widget {name} ({r:?}) overflowed card inner bounds [{inner_left}, {inner_right}] at width={modal_width}"
-                    );
-                }
-
-                assert!(
-                    m.restore_defaults_btn_rect.width() >= 103.5,
-                    "Restore Defaults button must reserve >= 104px for English localization: {:?}",
-                    m.restore_defaults_btn_rect
-                );
-                assert!(
-                    m.priority_list_frame_rect.max.x <= m.add_lang_btn_rect.min.x - 4.0
-                        && m.add_lang_btn_rect.max.x <= m.available_list_frame_rect.min.x - 4.0,
-                    "3-column In/Out customizer columns collided at width={modal_width}: left={:?}, center_btn={:?}, right={:?}",
-                    m.priority_list_frame_rect,
-                    m.add_lang_btn_rect,
-                    m.available_list_frame_rect
-                );
-                assert!(
-                    (m.priority_list_frame_rect.min.y - m.available_list_frame_rect.min.y).abs()
-                        < 0.5
-                        && (m.priority_list_frame_rect.max.y - m.available_list_frame_rect.max.y)
-                            .abs()
-                            < 0.5,
-                    "Left and Right list boxes misaligned vertically: {:?} vs {:?}",
-                    m.priority_list_frame_rect,
-                    m.available_list_frame_rect
-                );
-                assert!(
-                    m.lang_search_input_rect.max.x <= m.lang_search_clear_btn_rect.min.x + 0.5
-                        && m.lang_search_clear_btn_rect.max.x
-                            <= m.available_list_frame_rect.max.x + 1.0,
-                    "Search input ({:?}) and clear button ({:?}) collided or overflowed right pane ({:?})",
-                    m.lang_search_input_rect,
-                    m.lang_search_clear_btn_rect,
-                    m.available_list_frame_rect
-                );
-
-                // Verify Endpoint input, Region input, and API key [表示]/[隠す] button align flush on right edge
-                assert!(
-                    (m.endpoint_rect.max.x - m.region_rect.max.x).abs() < 1.0,
-                    "Endpoint and Region right edges differ: {:?} vs {:?}",
-                    m.endpoint_rect,
-                    m.region_rect
-                );
-                assert!(
-                    (m.endpoint_rect.max.x - m.api_toggle_btn_rect.max.x).abs() < 1.0,
-                    "Endpoint right edge and API toggle button right edge differ: {:?} vs {:?}",
-                    m.endpoint_rect,
-                    m.api_toggle_btn_rect
-                );
+                all_col2_x_15.extend_from_slice(&m15.col2_left_x);
+                all_col2_x_22.extend_from_slice(&m22.col2_left_x);
             }
 
-            // Verify pinned modal font metrics keep the font-size slider stationary when font_size changes 15 -> 22 px
-            assert!(
-                (m15.font_slider_rect.min.y - m22.font_slider_rect.min.y).abs() < 1.0
-                    && (m15.font_slider_rect.height() - m22.font_slider_rect.height()).abs() < 1.0,
-                "Font-size slider shifted when body font_size changed 15->22: {:?} vs {:?}",
-                m15.font_slider_rect,
-                m22.font_slider_rect
-            );
+            assert_eq!(all_col2_x_15.len(), 7);
+            assert_eq!(all_col2_x_22.len(), 7);
+            for col2_list in [&all_col2_x_15, &all_col2_x_22] {
+                for &x in &col2_list[1..] {
+                    assert!(
+                        (col2_list[0] - x).abs() < 1.0,
+                        "Column 2 left edges misaligned across all 7 cards in 4 tabs at width={modal_width}: {col2_list:?}"
+                    );
+                }
+            }
         }
     }
 }
@@ -909,6 +987,7 @@ fn ocr_result_replaces_input_text_and_respects_ocr_auto_translate_flag() {
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        active_settings_tab: SettingsTab::AppearanceTray,
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
         settings_selected_available_lang: None,
@@ -1130,6 +1209,7 @@ fn ocr_auto_copy_and_ocr_only_mode_populate_clipboard_and_history_without_azure_
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        active_settings_tab: SettingsTab::AppearanceTray,
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
         settings_selected_available_lang: None,
@@ -1682,6 +1762,7 @@ fn list_edit_mode_delete_and_in_place_redo_via_ocr_only_and_re_ocr() {
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        active_settings_tab: SettingsTab::AppearanceTray,
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
         settings_selected_available_lang: None,
@@ -1926,6 +2007,7 @@ fn list_edit_mode_in_place_redo_via_azure_translation_and_error_recovery() {
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        active_settings_tab: SettingsTab::AppearanceTray,
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
         settings_selected_available_lang: None,
@@ -4029,6 +4111,8 @@ fn settings_language_management_persists_fallback_and_priority_lists_without_tra
     assert!(!raw_json.contains("selected_priority"));
     assert!(!raw_json.contains("selected_available"));
     assert!(!raw_json.contains("スウェ"));
+    assert!(!raw_json.contains("active_settings_tab"));
+    assert!(!raw_json.contains("SettingsTab"));
 
     // 3. Remove all priority languages down to `[]` -> confirm `[]` persists on reload without resetting!
     while let Some(first_code) = app.config.priority_languages.first().cloned() {
@@ -4057,7 +4141,7 @@ fn settings_language_management_persists_fallback_and_priority_lists_without_tra
     //    - Click `"×"` clear button -> clears `settings_lang_search_query`.
     //    - Click `"← 追加"` button -> adds selected available language `"sv"`.
     //    - Click `"初期値に戻す"` button -> restores `DEFAULT_PRIORITY_LANGS` and persists!
-    app.show_settings_modal = true;
+    app.open_settings_modal(Some(SettingsTab::TranslationLanguage));
     app.settings_lang_search_query = "zzzz_no_match".to_string();
     let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(960.0, 1480.0));
     let run_ui_frame = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
@@ -4128,6 +4212,9 @@ fn settings_language_management_persists_fallback_and_priority_lists_without_tra
         .collect();
     assert_eq!(app.config.priority_languages, expected_defaults);
     assert_eq!(store.load().unwrap().priority_languages, expected_defaults);
+    let post_ui_json = fs::read_to_string(store.config_path()).unwrap();
+    assert!(!post_ui_json.contains("active_settings_tab"));
+    assert!(!post_ui_json.contains("SettingsTab"));
     assert_eq!(app.source_lang, "fr");
     assert_eq!(app.target_lang, "de");
 }
@@ -4151,25 +4238,29 @@ fn settings_modal_window_and_priority_action_buttons_operate_through_egui_frames
         None,
         None,
     );
-    app.show_settings_modal = true;
+    app.open_settings_modal(Some(SettingsTab::AppearanceTray));
 
     let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1024.0, 1200.0));
 
-    // Verify full `render_settings_modal` (`egui::Window` with updated 5-card title) renders cleanly without ID clash.
-    for _ in 0..2 {
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(screen_rect),
-                ..Default::default()
-            },
-            |ctx| {
-                app.render_settings_modal(ctx);
-            },
-        );
+    // Verify full `render_settings_modal` (`egui::Window::new("設定")`) renders cleanly across all 4 tabs without ID clash.
+    for tab in SettingsTab::ALL {
+        app.switch_settings_tab(tab);
+        for _ in 0..2 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.render_settings_modal(ctx);
+                },
+            );
+        }
     }
     assert!(app.show_settings_modal);
 
-    // Exercise `[↑ 上へ]`, `[↓ 下へ]`, and `[除外 →]` buttons via real pointer clicks at 580.0 px default width.
+    // Exercise switching to `SettingsTab::TranslationLanguage` via pointer click on `tab_rects[1]`,
+    // then `[↑ 上へ]`, `[↓ 下へ]`, and `[除外 →]` buttons via real pointer clicks at 580.0 px default width.
     let ctx_contents = egui::Context::default();
     ctx_contents.options_mut(|o| o.warn_on_id_clash = true);
     let run_frame = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
@@ -4218,9 +4309,15 @@ fn settings_modal_window_and_priority_action_buttons_operate_through_egui_frames
         run_frame(app, Vec::new())
     };
 
+    app.switch_settings_tab(SettingsTab::AppearanceTray);
     app.settings_selected_priority_lang = Some("fr".to_string());
     let _ = run_frame(&mut app, Vec::new());
-    let m0 = run_frame(&mut app, Vec::new());
+    let m_tab0 = run_frame(&mut app, Vec::new());
+    assert_eq!(m_tab0.tab_rects.len(), 4);
+
+    // Click tab #2 (`SettingsTab::TranslationLanguage`)
+    let m0 = click_btn(&mut app, m_tab0.tab_rects[1].center());
+    assert_eq!(app.active_settings_tab, SettingsTab::TranslationLanguage);
 
     // Click `[↑ 上へ]` -> `["en", "fr", "ja"]`
     let m1 = click_btn(&mut app, m0.move_up_btn_rect.center());
@@ -4244,6 +4341,451 @@ fn settings_modal_window_and_priority_action_buttons_operate_through_egui_frames
     );
     assert_eq!(app.settings_selected_priority_lang.as_deref(), Some("ja"));
     assert_eq!(app.settings_selected_available_lang.as_deref(), Some("fr"));
+}
+
+#[test]
+fn settings_tabs_maintain_uniform_window_height_and_fit_min_viewport() {
+    let win_id = Id::new(settings_modal::SETTINGS_MODAL_WINDOW_ID);
+
+    for (vp_w, vp_h) in [(1060.0_f32, 660.0_f32), (520.0_f32, 360.0_f32)] {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.warn_on_id_clash = true);
+        let cred_store: Arc<dyn CredentialStore> =
+            Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+        let mut app = TranslatorApp::new(
+            &ctx,
+            AppConfig::default(),
+            None,
+            None,
+            cred_store,
+            None,
+            None,
+        );
+        app.open_settings_modal(Some(SettingsTab::AppearanceTray));
+
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(vp_w, vp_h));
+        let mut tab_window_rects = Vec::with_capacity(4);
+
+        for tab in SettingsTab::ALL {
+            app.switch_settings_tab(tab);
+            for _ in 0..3 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen_rect),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        app.render_settings_modal(ctx);
+                    },
+                );
+            }
+            let win_rect = ctx
+                .memory(|m| m.area_rect(win_id))
+                .expect("Expected settings_modal_window Area rect");
+            tab_window_rects.push((tab, win_rect));
+        }
+
+        let base_h = tab_window_rects[0].1.height();
+        for &(tab, rect) in &tab_window_rects {
+            assert!(
+                (rect.height() - base_h).abs() <= 1.0,
+                "Settings window outer height jumped on {tab:?} at viewport {vp_w}x{vp_h}: {tab_window_rects:?}"
+            );
+            if (vp_h - 360.0).abs() < f32::EPSILON {
+                assert!(
+                    rect.height() <= 360.0,
+                    "Settings window outer height ({}) exceeded 360.0px min viewport on {tab:?}: {rect:?}",
+                    rect.height()
+                );
+                assert!(
+                    rect.bottom() <= 360.5,
+                    "Settings window bottom ({}) clipped below 360.0px min viewport on {tab:?}: {rect:?}",
+                    rect.bottom()
+                );
+            }
+        }
+    }
+
+    // Also verify shrinking an already-open Settings window in the same egui::Context from 1060x660 -> 520x360 clamps cleanly.
+    let ctx_live = egui::Context::default();
+    ctx_live.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app_live = TranslatorApp::new(
+        &ctx_live,
+        AppConfig::default(),
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    app_live.open_settings_modal(Some(SettingsTab::Ocr));
+    let std_screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1060.0, 660.0));
+    let min_screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(520.0, 360.0));
+    for _ in 0..3 {
+        let _ = ctx_live.run(
+            egui::RawInput {
+                screen_rect: Some(std_screen),
+                ..Default::default()
+            },
+            |ctx| app_live.render_settings_modal(ctx),
+        );
+    }
+    for _ in 0..3 {
+        let _ = ctx_live.run(
+            egui::RawInput {
+                screen_rect: Some(min_screen),
+                ..Default::default()
+            },
+            |ctx| app_live.render_settings_modal(ctx),
+        );
+    }
+    let shrunk_rect = ctx_live.memory(|m| m.area_rect(win_id)).unwrap();
+    assert!(
+        shrunk_rect.height() <= 360.0 && shrunk_rect.bottom() <= 360.5,
+        "Live-shrunk Settings window overflowed 360px min viewport: {shrunk_rect:?}"
+    );
+}
+
+#[test]
+fn settings_tab_switch_and_close_clean_up_transient_states_and_flush_drafts() {
+    use std::sync::atomic::AtomicU64;
+
+    static SETTINGS_CLEANUP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = SETTINGS_CLEANUP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_settings_tab_cleanup_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir).unwrap();
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig::default(),
+        Some(store.clone()),
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    // 1. Open on AppearanceTray, arm hotkey recording + hint, then switch to ApiQuota:
+    //    must cancel recording_hotkey and hotkey_record_hint so Event::Text is no longer swallowed.
+    app.open_settings_modal(Some(SettingsTab::AppearanceTray));
+    app.recording_hotkey = Some(HotkeySlot::ToggleWindow);
+    app.hotkey_record_hint = Some((
+        HotkeySlot::ToggleWindow,
+        "Ctrl / Alt / Shift のいずれかと組み合わせて押してください".to_string(),
+    ));
+    app.switch_settings_tab(SettingsTab::ApiQuota);
+    assert_eq!(app.active_settings_tab, SettingsTab::ApiQuota);
+    assert_eq!(app.recording_hotkey, None);
+    assert_eq!(app.hotkey_record_hint, None);
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1060.0, 660.0));
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(screen_rect),
+            ..Default::default()
+        },
+        |ctx| {
+            ctx.memory_mut(|m| m.request_focus(Id::new(INPUT_TEXT_EDIT_ID)));
+            eframe::App::update(&mut app, ctx, &mut frame);
+        },
+    );
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(screen_rect),
+            events: vec![egui::Event::Text("typed-after-switch".to_string())],
+            ..Default::default()
+        },
+        |ctx| {
+            eframe::App::update(&mut app, ctx, &mut frame);
+        },
+    );
+    assert_eq!(
+        app.input_text, "typed-after-switch",
+        "Event::Text must not be swallowed after switching away from AppearanceTray"
+    );
+
+    // 2. On ApiQuota, edit endpoint_draft & region_draft without blurring TextEdit, populate api_key_draft,
+    //    unmask show_api_key, and arm confirm_quota_reset -> switch to Ocr:
+    app.endpoint_draft = "  https://custom.translator.azure.cn/  ".to_string();
+    app.region_draft = "  eastasia  ".to_string();
+    app.api_key_draft = "draft-secret-123".to_string();
+    app.show_api_key = true;
+    app.confirm_quota_reset = true;
+
+    app.switch_settings_tab(SettingsTab::Ocr);
+    assert_eq!(app.active_settings_tab, SettingsTab::Ocr);
+    assert_eq!(
+        app.config.azure_endpoint,
+        "https://custom.translator.azure.cn"
+    );
+    assert_eq!(app.config.azure_region, "eastasia");
+    assert_eq!(app.endpoint_draft, "https://custom.translator.azure.cn");
+    assert_eq!(app.region_draft, "eastasia");
+    assert!(!app.confirm_quota_reset);
+    assert!(!app.show_api_key);
+    assert_eq!(
+        app.api_key_draft, "draft-secret-123",
+        "Unsaved api_key_draft must be preserved across tab switches"
+    );
+
+    let disk_after_api = store.load().unwrap();
+    assert_eq!(
+        disk_after_api.azure_endpoint,
+        "https://custom.translator.azure.cn"
+    );
+    assert_eq!(disk_after_api.azure_region, "eastasia");
+    let raw_json = fs::read_to_string(store.config_path()).unwrap();
+    assert!(
+        !raw_json.contains("draft-secret-123"),
+        "Secret api_key_draft must NEVER appear in config.json"
+    );
+    assert!(!raw_json.contains("active_settings_tab"));
+
+    // 3. On Ocr, edit ocr_manifest_url_draft and call close_settings_modal():
+    //    must flush and save ocr_manifest_url while remembering active_settings_tab == SettingsTab::Ocr.
+    app.ocr_manifest_url_draft = "  https://example.com/models_manifest.json  ".to_string();
+    app.close_settings_modal();
+    assert!(!app.show_settings_modal);
+    assert_eq!(app.active_settings_tab, SettingsTab::Ocr);
+    assert_eq!(
+        app.config.ocr_manifest_url,
+        "https://example.com/models_manifest.json"
+    );
+    assert_eq!(
+        store.load().unwrap().ocr_manifest_url,
+        "https://example.com/models_manifest.json"
+    );
+
+    // 4. Hiding to tray and on_exit also flush pending drafts and disarm transient states.
+    app.open_settings_modal(Some(SettingsTab::ApiQuota));
+    app.region_draft = "  japaneast  ".to_string();
+    app.confirm_quota_reset = true;
+    app.show_api_key = true;
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.hide_window_to_tray(ctx);
+    });
+    assert_eq!(store.load().unwrap().azure_region, "japaneast");
+    assert!(!app.confirm_quota_reset);
+    assert!(!app.show_api_key);
+
+    app.endpoint_draft = "   ".to_string(); // empty falls back to default Azure endpoint
+    eframe::App::on_exit(&mut app, None);
+    assert_eq!(
+        store.load().unwrap().azure_endpoint,
+        AppConfig::default().azure_endpoint
+    );
+}
+
+#[test]
+fn settings_contextual_deeplinks_session_memory_and_tab_indicators() {
+    use crate::tray::TrayEvent;
+
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store_impl = Arc::new(crate::credentials::InMemoryCredStore::new());
+    let cred_store: Arc<dyn CredentialStore> = cred_store_impl.clone();
+
+    // 1. Cold startup without saved API key keeps modal closed and active tab on AppearanceTray.
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig::default(),
+        None,
+        None,
+        Arc::clone(&cred_store),
+        None,
+        None,
+    );
+    assert!(!app.show_settings_modal);
+    assert_eq!(app.active_settings_tab, SettingsTab::AppearanceTray);
+    assert!(app.settings_gear_needs_attention());
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1060.0, 660.0));
+    let run_app_pass =
+        |app: &mut TranslatorApp, frame: &mut eframe::Frame, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, frame);
+                },
+            );
+        };
+    let click_in_app = |app: &mut TranslatorApp, frame: &mut eframe::Frame, pos: Pos2| {
+        run_app_pass(
+            app,
+            frame,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run_app_pass(
+            app,
+            frame,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    let measure_modal_metrics = |app: &mut TranslatorApp| -> SettingsModalLayoutMetrics {
+        let m_ctx = egui::Context::default();
+        m_ctx.options_mut(|o| o.warn_on_id_clash = true);
+        let mut out_m = SettingsModalLayoutMetrics::default();
+        let _ = m_ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_min_width(580.0);
+                    ui.set_max_width(580.0);
+                    out_m = app.render_settings_modal_contents(ctx, ui);
+                });
+            },
+        );
+        out_m
+    };
+
+    // 2. Toolbar gear click while attention is needed (`!has_saved_api_key && !ocr_only_mode`)
+    //    routes directly to `SettingsTab::ApiQuota` and renders `api_tab_has_attention_dot == true`.
+    run_app_pass(&mut app, &mut frame, Vec::new());
+    let gear_pos = app.last_toolbar_metrics.settings_gear_rect.center();
+    click_in_app(&mut app, &mut frame, gear_pos);
+    assert!(app.show_settings_modal);
+    assert_eq!(app.active_settings_tab, SettingsTab::ApiQuota);
+    assert!(measure_modal_metrics(&mut app).api_tab_has_attention_dot);
+
+    // Enabling `ocr_only_mode` clears `api_tab_has_attention_dot`.
+    app.config.ocr_only_mode = true;
+    assert!(!measure_modal_metrics(&mut app).api_tab_has_attention_dot);
+
+    // Saving an API key with `ocr_only_mode = false` also clears `api_tab_has_attention_dot`
+    // and lets toolbar gear remember the last selected tab in the session.
+    app.config.ocr_only_mode = false;
+    cred_store.set_api_key("saved-dpapi-key").unwrap();
+    app.has_saved_api_key = true;
+    assert!(!app.settings_gear_needs_attention());
+    assert!(!measure_modal_metrics(&mut app).api_tab_has_attention_dot);
+
+    app.switch_settings_tab(SettingsTab::TranslationLanguage);
+    click_in_app(&mut app, &mut frame, gear_pos); // toggle closed
+    assert!(!app.show_settings_modal);
+    assert_eq!(app.active_settings_tab, SettingsTab::TranslationLanguage);
+    click_in_app(&mut app, &mut frame, gear_pos); // toggle open -> restores session tab
+    assert!(app.show_settings_modal);
+    assert_eq!(app.active_settings_tab, SettingsTab::TranslationLanguage);
+
+    // 3. `resolve_auth_for_request` (missing key) routes to `SettingsTab::ApiQuota`.
+    app.close_settings_modal();
+    cred_store.delete_api_key().unwrap();
+    app.has_saved_api_key = false;
+    assert!(app.resolve_auth_for_request(false).is_none());
+    assert!(app.show_settings_modal);
+    assert_eq!(app.active_settings_tab, SettingsTab::ApiQuota);
+    assert!(app.status_is_error);
+
+    // Restore key so toolbar attention doesn't interfere with subsequent session-memory checks.
+    cred_store.set_api_key("saved-dpapi-key").unwrap();
+    app.has_saved_api_key = true;
+
+    // 4. `prompt_missing_ocr_models` routes to `SettingsTab::Ocr`.
+    app.switch_settings_tab(SettingsTab::AppearanceTray);
+    app.close_settings_modal();
+    app.prompt_missing_ocr_models();
+    assert!(app.show_settings_modal);
+    assert_eq!(app.active_settings_tab, SettingsTab::Ocr);
+
+    // 5. Input Pane OCR model dropdown ("モデルを入手 (設定を開く)...") routes to `SettingsTab::Ocr`.
+    app.switch_settings_tab(SettingsTab::TranslationLanguage);
+    app.close_settings_modal();
+    app.installed_ocr_models.clear();
+    run_app_pass(&mut app, &mut frame, Vec::new());
+    let input_m1: TestInputPaneMetrics = ctx
+        .data(|d| d.get_temp(Id::new("test_input_pane_metrics")))
+        .unwrap();
+    click_in_app(&mut app, &mut frame, input_m1.ocr_model_combo_rect.center());
+    run_app_pass(&mut app, &mut frame, Vec::new());
+    let input_m2: TestInputPaneMetrics = ctx
+        .data(|d| d.get_temp(Id::new("test_input_pane_metrics")))
+        .unwrap();
+    assert!(input_m2.ocr_model_manager_btn_rect.width() > 20.0);
+    click_in_app(
+        &mut app,
+        &mut frame,
+        input_m2.ocr_model_manager_btn_rect.center(),
+    );
+    assert!(app.show_settings_modal);
+    assert_eq!(app.active_settings_tab, SettingsTab::Ocr);
+
+    // 6. `TrayEvent::OpenSettings` preserves session-remembered tab, while `TrayEvent::OpenOcrSettings` routes to `SettingsTab::Ocr`.
+    app.switch_settings_tab(SettingsTab::TranslationLanguage);
+    app.close_settings_modal();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.handle_tray_event(ctx, TrayEvent::OpenSettings);
+    });
+    assert!(app.show_settings_modal);
+    assert_eq!(app.active_settings_tab, SettingsTab::TranslationLanguage);
+
+    app.close_settings_modal();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.handle_tray_event(ctx, TrayEvent::OpenOcrSettings);
+    });
+    assert!(app.show_settings_modal);
+    assert_eq!(app.active_settings_tab, SettingsTab::Ocr);
+
+    // 7. `ocr_tab_has_activity_spinner` reflects `active_ocr_download.is_some() || ocr_manifest_fetch_in_flight`.
+    assert!(!measure_modal_metrics(&mut app).ocr_tab_has_activity_spinner);
+    app.ocr_manifest_fetch_in_flight = true;
+    assert!(measure_modal_metrics(&mut app).ocr_tab_has_activity_spinner);
+    app.ocr_manifest_fetch_in_flight = false;
+    app.active_ocr_download = Some(ActiveOcrDownloadState {
+        model_id: "en-ocrs".to_string(),
+        display_name: "English OCR".to_string(),
+        file_index: 1,
+        file_count: 2,
+        filename: "text-detection.rten".to_string(),
+        downloaded_bytes: 512 * 1024,
+        total_bytes: Some(1024 * 1024),
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+    });
+    assert!(measure_modal_metrics(&mut app).ocr_tab_has_activity_spinner);
 }
 
 #[test]

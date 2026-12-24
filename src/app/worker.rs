@@ -21,7 +21,7 @@ use crate::routing::{
 };
 
 use super::result_pane::dictionary_view_to_summary_kind;
-use super::{DictionaryViewState, ResultView, TranslatorApp};
+use super::{DictionaryViewState, ResultView, SettingsTab, TranslatorApp};
 
 pub(super) enum WorkerCommand {
     ConnectionTest {
@@ -502,7 +502,7 @@ impl TranslatorApp {
         self.manual_quota_draft = self.current_quota_usage().used_chars.to_string();
     }
 
-    fn resolve_auth_for_request(&mut self, allow_unsaved_draft: bool) -> Option<AzureAuth> {
+    pub(super) fn resolve_auth_for_request(&mut self, allow_unsaved_draft: bool) -> Option<AzureAuth> {
         self.config.azure_endpoint = self.endpoint_draft.clone();
         self.config.azure_region = self.region_draft.clone();
         self.config.sanitize();
@@ -528,7 +528,7 @@ impl TranslatorApp {
             }
             Ok(None) => {
                 self.has_saved_api_key = false;
-                self.show_settings_modal = true;
+                self.open_settings_modal(Some(SettingsTab::ApiQuota));
                 self.set_status(
                     "APIキーが設定されていません。「⚙ 設定」からキーを保存してください。",
                     true,

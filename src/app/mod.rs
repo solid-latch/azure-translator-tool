@@ -126,6 +126,33 @@ pub enum HotkeySlot {
     OcrCapture,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub(crate) enum SettingsTab {
+    #[default]
+    AppearanceTray,
+    TranslationLanguage,
+    Ocr,
+    ApiQuota,
+}
+
+impl SettingsTab {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::AppearanceTray,
+        Self::TranslationLanguage,
+        Self::Ocr,
+        Self::ApiQuota,
+    ];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::AppearanceTray => "外観・常駐",
+            Self::TranslationLanguage => "翻訳・言語",
+            Self::Ocr => "OCR",
+            Self::ApiQuota => "API・クォータ",
+        }
+    }
+}
+
 struct DictionaryViewState {
     raw_input: String,
     from_lang: String,
@@ -233,6 +260,7 @@ pub struct TranslatorApp {
     active_conn_test_id: Option<u64>,
 
     show_settings_modal: bool,
+    pub(crate) active_settings_tab: SettingsTab,
     pub(super) settings_lang_search_query: String,
     pub(super) settings_selected_priority_lang: Option<String>,
     pub(super) settings_selected_available_lang: Option<String>,
@@ -389,6 +417,7 @@ impl TranslatorApp {
             active_query_id: None,
             active_conn_test_id: None,
             show_settings_modal: false,
+            active_settings_tab: SettingsTab::default(),
             settings_lang_search_query: String::new(),
             settings_selected_priority_lang: None,
             settings_selected_available_lang: None,
@@ -645,6 +674,83 @@ impl TranslatorApp {
         }
         self.save_config();
         true
+    }
+
+    fn sync_settings_drafts_into_config(&mut self) -> bool {
+        let trimmed_ep = self.endpoint_draft.trim().trim_end_matches('/').trim();
+        let next_endpoint = if trimmed_ep.is_empty() {
+            AppConfig::default().azure_endpoint
+        } else {
+            trimmed_ep.to_string()
+        };
+        let next_region = self.region_draft.trim().to_string();
+        let next_manifest_url = self.ocr_manifest_url_draft.trim().to_string();
+
+        let changed = next_endpoint != self.config.azure_endpoint
+            || next_region != self.config.azure_region
+            || next_manifest_url != self.config.ocr_manifest_url;
+
+        if changed {
+            self.config.azure_endpoint = next_endpoint;
+            self.config.azure_region = next_region;
+            self.config.ocr_manifest_url = next_manifest_url;
+        } else {
+            self.endpoint_draft = self.config.azure_endpoint.clone();
+            self.region_draft = self.config.azure_region.clone();
+            self.ocr_manifest_url_draft = self.config.ocr_manifest_url.clone();
+        }
+
+        changed
+    }
+
+    pub(crate) fn flush_settings_text_drafts(&mut self) -> bool {
+        if self.sync_settings_drafts_into_config() {
+            self.save_config();
+            self.endpoint_draft = self.config.azure_endpoint.clone();
+            self.region_draft = self.config.azure_region.clone();
+            self.ocr_manifest_url_draft = self.config.ocr_manifest_url.clone();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn cleanup_settings_transient_substates(&mut self) {
+        self.recording_hotkey = None;
+        self.hotkey_record_hint = None;
+        self.confirm_quota_reset = false;
+        self.show_api_key = false;
+    }
+
+    pub(crate) fn switch_settings_tab(&mut self, next_tab: SettingsTab) {
+        if next_tab == self.active_settings_tab {
+            return;
+        }
+        self.flush_settings_text_drafts();
+        self.cleanup_settings_transient_substates();
+        self.active_settings_tab = next_tab;
+        if next_tab == SettingsTab::Ocr {
+            self.refresh_ocr_model_status();
+        }
+    }
+
+    pub(crate) fn open_settings_modal(&mut self, target_tab: Option<SettingsTab>) {
+        let dest_tab = target_tab.unwrap_or(self.active_settings_tab);
+        if self.show_settings_modal && dest_tab != self.active_settings_tab {
+            self.flush_settings_text_drafts();
+            self.cleanup_settings_transient_substates();
+        }
+        self.active_settings_tab = dest_tab;
+        if !self.show_settings_modal || dest_tab == SettingsTab::Ocr {
+            self.refresh_ocr_model_status();
+        }
+        self.show_settings_modal = true;
+    }
+
+    pub(crate) fn close_settings_modal(&mut self) {
+        self.flush_settings_text_drafts();
+        self.cleanup_settings_transient_substates();
+        self.show_settings_modal = false;
     }
 
     fn save_config(&mut self) {
@@ -1038,6 +1144,7 @@ impl eframe::App for TranslatorApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = self.sync_settings_drafts_into_config();
         self.reset_unlocked_pair_to_defaults();
         self.save_config();
         if let Some(tray) = &mut self.tray_handle {

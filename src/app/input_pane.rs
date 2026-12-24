@@ -9,7 +9,9 @@ use crate::quota::format_chars_with_commas;
 use crate::routing::normalize_input_lines;
 use crate::tray::OcrTriggerSource;
 
-use super::{INPUT_HEADER_OCR_COMBO_WIDTH, INPUT_TEXT_EDIT_ID, TranslatorApp, reading_palette};
+use super::{
+    INPUT_HEADER_OCR_COMBO_WIDTH, INPUT_TEXT_EDIT_ID, SettingsTab, TranslatorApp, reading_palette,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SubmitTrigger {
@@ -219,6 +221,7 @@ pub(super) struct TestInputPaneMetrics {
     pub(super) play_btn_rect: Rect,
     pub(super) enter_toggle_rect: Rect,
     pub(super) ocr_model_combo_rect: Rect,
+    pub(super) ocr_model_manager_btn_rect: Rect,
     pub(super) ocr_viewfinder_rect: Rect,
     pub(super) trash_clear_rect: Rect,
 }
@@ -233,6 +236,7 @@ impl Default for TestInputPaneMetrics {
             play_btn_rect: Rect::NOTHING,
             enter_toggle_rect: Rect::NOTHING,
             ocr_model_combo_rect: Rect::NOTHING,
+            ocr_model_manager_btn_rect: Rect::NOTHING,
             ocr_viewfinder_rect: Rect::NOTHING,
             trash_clear_rect: Rect::NOTHING,
         }
@@ -388,7 +392,12 @@ impl TranslatorApp {
                         .show_ui(ui, |ui| {
                             ui.set_min_width(210.0);
                             if installed_options.is_empty() {
-                                if ui.button("モデルを入手 (設定を開く)...").clicked() {
+                                let btn_resp = ui.button("モデルを入手 (設定を開く)...");
+                                #[cfg(test)]
+                                {
+                                    input_metrics.ocr_model_manager_btn_rect = btn_resp.rect;
+                                }
+                                if btn_resp.clicked() {
                                     open_model_manager_modal = true;
                                 }
                             } else {
@@ -398,7 +407,12 @@ impl TranslatorApp {
                                     }
                                 }
                                 ui.separator();
-                                if ui.button("モデル追加・管理...").clicked() {
+                                let btn_resp = ui.button("モデル追加・管理...");
+                                #[cfg(test)]
+                                {
+                                    input_metrics.ocr_model_manager_btn_rect = btn_resp.rect;
+                                }
+                                if btn_resp.clicked() {
                                     open_model_manager_modal = true;
                                 }
                             }
@@ -508,8 +522,7 @@ impl TranslatorApp {
             let _ = self.select_active_ocr_model(&target_id);
         }
         if open_model_manager_modal {
-            self.refresh_ocr_model_status();
-            self.show_settings_modal = true;
+            self.open_settings_modal(Some(SettingsTab::Ocr));
         }
 
         ui.add_space(4.0);

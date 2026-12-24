@@ -8,7 +8,7 @@ use crate::config::{
     OCR_DELAY_SECS_MIN,
 };
 use crate::languages::{
-    LanguageInfo, NONE_LANG_CODE, build_source_dropdown_groups, build_target_dropdown_groups,
+    LanguageInfo, build_source_dropdown_groups, build_target_dropdown_groups,
     language_display_name, matches_language_search,
 };
 use crate::ocr::{OcrModelCatalogEntry, is_newer_version, open_models_root_directory};
@@ -385,7 +385,7 @@ impl TranslatorApp {
                                     .show(ui, |ui| {
                                         render_settings_grid_label(
                                             ui,
-                                            "母国語入力時の翻訳先",
+                                            "自動時の入れ替え先言語",
                                             secondary_reading_fg,
                                         );
                                         let fb_row = ui.horizontal(|ui| {
@@ -408,34 +408,24 @@ impl TranslatorApp {
                                             ))
                                             .show_ui(ui, |ui| {
                                                 ui.set_min_width(230.0);
-                                                ui.selectable_value(
-                                                    &mut next_fallback,
-                                                    NONE_LANG_CODE.to_string(),
-                                                    language_display_name(NONE_LANG_CODE, &ui_lang),
-                                                );
-                                                if !fb_priority_group.is_empty() {
-                                                    ui.separator();
-                                                    for info in &fb_priority_group {
-                                                        ui.selectable_value(
-                                                            &mut next_fallback,
-                                                            info.code.to_string(),
-                                                            language_display_name(
-                                                                info.code, &ui_lang,
-                                                            ),
-                                                        );
-                                                    }
+                                                for info in &fb_priority_group {
+                                                    ui.selectable_value(
+                                                        &mut next_fallback,
+                                                        info.code.to_string(),
+                                                        language_display_name(info.code, &ui_lang),
+                                                    );
                                                 }
-                                                if !fb_remaining_group.is_empty() {
+                                                if !fb_priority_group.is_empty()
+                                                    && !fb_remaining_group.is_empty()
+                                                {
                                                     ui.separator();
-                                                    for info in &fb_remaining_group {
-                                                        ui.selectable_value(
-                                                            &mut next_fallback,
-                                                            info.code.to_string(),
-                                                            language_display_name(
-                                                                info.code, &ui_lang,
-                                                            ),
-                                                        );
-                                                    }
+                                                }
+                                                for info in &fb_remaining_group {
+                                                    ui.selectable_value(
+                                                        &mut next_fallback,
+                                                        info.code.to_string(),
+                                                        language_display_name(info.code, &ui_lang),
+                                                    );
                                                 }
                                             })
                                             .response;
@@ -448,7 +438,7 @@ impl TranslatorApp {
                                                 self.save_config();
                                             }
                                             combo_resp.on_hover_text(
-                                                "「自動 → アプリ設定言語」の基本状態で母国語を入力した際、自動的に折り返して翻訳する第2言語を設定します。",
+                                                "「翻訳元: 自動 → 翻訳先: アプリ設定言語」の状態で入れ替えボタン（⇄）を押した際、翻訳先に設定される第2言語を選択します。",
                                             );
                                         });
                                         metrics.col2_left_x[1] = fb_row.response.rect.min.x;
@@ -457,7 +447,7 @@ impl TranslatorApp {
 
                                 ui.label(
                                     RichText::new(
-                                        "※「翻訳元: 自動 → 翻訳先: アプリ設定言語」の基本状態で母国語が検出された時のみ適用されます。",
+                                        "※「自動 ⇄ アプリ設定言語」の状態で中央の「⇄」を押すと「アプリ設定言語 ⇄ この言語」に切り替わります。",
                                     )
                                     .small()
                                     .color(ui.visuals().weak_text_color()),

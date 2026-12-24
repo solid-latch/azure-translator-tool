@@ -29,12 +29,13 @@ use crate::capture::{CaptureController, CaptureOutcomeEvent};
 use crate::config::{
     AppConfig, ConfigStore, FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, SplitOrientation,
+    default_swap_partner_for_ui,
 };
 use crate::credentials::CredentialStore;
 use crate::history::{DeletedHistoryEntry, HistoryEntryId, HistoryLog};
 use crate::languages::{
     AUTO_LANG_CODE, DEFAULT_PRIORITY_LANGS, build_source_dropdown_groups, canonical_lang_code,
-    matches_language_search,
+    language_display_name, matches_language_search,
 };
 use crate::ocr::{
     InstalledOcrModel, ModelsManifest, OcrWorkerCommand, OcrWorkerEvent,
@@ -235,6 +236,8 @@ pub struct TranslatorApp {
     pub(super) settings_lang_search_query: String,
     pub(super) settings_selected_priority_lang: Option<String>,
     pub(super) settings_selected_available_lang: Option<String>,
+    #[cfg(test)]
+    pub(super) last_toolbar_metrics: TestToolbarMetrics,
     endpoint_draft: String,
     region_draft: String,
     api_key_draft: String,
@@ -389,6 +392,8 @@ impl TranslatorApp {
             settings_lang_search_query: String::new(),
             settings_selected_priority_lang: None,
             settings_selected_available_lang: None,
+            #[cfg(test)]
+            last_toolbar_metrics: TestToolbarMetrics::default(),
             endpoint_draft,
             region_draft,
             api_key_draft: String::new(),
@@ -439,6 +444,53 @@ impl TranslatorApp {
             self.source_lang = AUTO_LANG_CODE.to_string();
             self.target_lang = self.config.ui_language.clone();
         }
+    }
+
+    pub(super) fn resolve_auto_swap_partner_lang(&self) -> String {
+        if let Some(code) = canonical_lang_code(&self.config.fallback_target_lang)
+            && !code.eq_ignore_ascii_case(&self.config.ui_language)
+        {
+            code.to_string()
+        } else {
+            default_swap_partner_for_ui(&self.config.ui_language).to_string()
+        }
+    }
+
+    fn compute_next_swapped_pair(&self) -> (String, String) {
+        if self.source_lang.trim().eq_ignore_ascii_case(AUTO_LANG_CODE) {
+            if self
+                .target_lang
+                .trim()
+                .eq_ignore_ascii_case(&self.config.ui_language)
+            {
+                (
+                    self.config.ui_language.clone(),
+                    self.resolve_auto_swap_partner_lang(),
+                )
+            } else {
+                (self.target_lang.clone(), self.config.ui_language.clone())
+            }
+        } else {
+            (self.target_lang.clone(), self.source_lang.clone())
+        }
+    }
+
+    pub(super) fn swap_translation_languages(&mut self) {
+        let (next_src, next_tgt) = self.compute_next_swapped_pair();
+        self.source_lang = next_src;
+        self.target_lang = next_tgt;
+        if self.config.pair_locked {
+            self.save_config();
+        }
+    }
+
+    pub(super) fn swap_button_tooltip(&self) -> String {
+        let (next_src, next_tgt) = self.compute_next_swapped_pair();
+        format!(
+            "翻訳方向を入れ替え（{} → {} に切替）",
+            language_display_name(&next_src, &self.config.ui_language),
+            language_display_name(&next_tgt, &self.config.ui_language)
+        )
     }
 
     pub(super) fn is_default_priority_languages(&self) -> bool {

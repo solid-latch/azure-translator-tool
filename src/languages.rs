@@ -1,5 +1,4 @@
 pub const AUTO_LANG_CODE: &str = "auto";
-pub const NONE_LANG_CODE: &str = "none";
 pub const DEFAULT_UI_LANGUAGE: &str = "ja";
 pub const DEFAULT_FALLBACK_TARGET_LANG: &str = "en";
 pub const DEFAULT_PRIORITY_LANGS: [&str; 10] = [
@@ -46,6 +45,7 @@ pub struct LanguageInfo {
     pub name_ja: &'static str,
     pub sort_key_ja: &'static str,
     pub name_en: &'static str,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub script_group: ScriptGroup,
 }
 
@@ -1029,12 +1029,6 @@ pub fn language_display_name<'a>(code: &'a str, ui_lang: &str) -> &'a str {
         } else {
             "自動"
         }
-    } else if trimmed.eq_ignore_ascii_case(NONE_LANG_CODE) {
-        if is_en_ui {
-            "None (Disabled)"
-        } else {
-            "なし（折り返さない）"
-        }
     } else if let Some(info) = find_language(trimmed) {
         if is_en_ui {
             info.name_en
@@ -1168,6 +1162,7 @@ pub fn is_cjk_ideograph_char(c: char) -> bool {
         || ('\u{20000}'..='\u{2FA1F}').contains(&c)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn is_hangul_char(c: char) -> bool {
     ('\u{AC00}'..='\u{D7AF}').contains(&c)
         || ('\u{1100}'..='\u{11FF}').contains(&c)
@@ -1187,6 +1182,7 @@ pub fn is_latin_alphabetic(c: char) -> bool {
         || ('\u{FF41}'..='\u{FF5A}').contains(&c)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn script_may_match_language(text: &str, lang_code: &str) -> bool {
     let Some(info) = find_language(lang_code) else {
         return true;
@@ -1404,8 +1400,8 @@ mod tests {
 
         assert_eq!(language_display_name("auto", "ja"), "自動");
         assert_eq!(language_display_name("auto", "en"), "Auto Detect");
-        assert_eq!(language_display_name("none", "ja"), "なし（折り返さない）");
-        assert_eq!(language_display_name("none", "en"), "None (Disabled)");
+        assert_eq!(language_display_name("en", "ja"), "英語");
+        assert_eq!(language_display_name("en", "en"), "English");
         assert_eq!(language_display_name("ja", "ja"), "日本語");
         assert_eq!(language_display_name("ja", "en"), "Japanese");
 

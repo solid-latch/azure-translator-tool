@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::languages::{
     AUTO_LANG_CODE, DEFAULT_FALLBACK_TARGET_LANG, DEFAULT_PRIORITY_LANGS, DEFAULT_UI_LANGUAGE,
-    NONE_LANG_CODE, canonical_lang_code, canonical_source_code,
+    canonical_lang_code, canonical_source_code,
 };
 use crate::ocr::{DEFAULT_OCR_MODEL_ID, is_safe_model_id};
 
 pub const DEFAULT_AZURE_ENDPOINT: &str = "https://api.cognitive.microsofttranslator.com";
 pub const DEFAULT_FONT_FAMILY: &str = "メイリオ";
-pub const MIN_WINDOW_WIDTH: f32 = 480.0;
+pub const MIN_WINDOW_WIDTH: f32 = 520.0;
 pub const MIN_WINDOW_HEIGHT: f32 = 360.0;
 pub const SPLIT_RATIO_MIN: f32 = 0.20;
 pub const SPLIT_RATIO_MAX: f32 = 0.80;
@@ -132,6 +132,14 @@ pub enum SplitOrientation {
     #[default]
     LeftRight,
     TopBottom,
+}
+
+pub fn default_swap_partner_for_ui(ui_lang: &str) -> &'static str {
+    if ui_lang.trim().eq_ignore_ascii_case("en") {
+        "ja"
+    } else {
+        "en"
+    }
 }
 
 fn default_ui_language() -> String {
@@ -257,18 +265,12 @@ impl AppConfig {
             .unwrap_or(DEFAULT_UI_LANGUAGE)
             .to_string();
 
-        if self
-            .fallback_target_lang
-            .trim()
-            .eq_ignore_ascii_case(NONE_LANG_CODE)
+        if let Some(code) = canonical_lang_code(&self.fallback_target_lang)
+            && !code.eq_ignore_ascii_case(&self.ui_language)
         {
-            self.fallback_target_lang = NONE_LANG_CODE.to_string();
-        } else if let Some(code) = canonical_lang_code(&self.fallback_target_lang) {
             self.fallback_target_lang = code.to_string();
-        } else if self.ui_language.eq_ignore_ascii_case("en") {
-            self.fallback_target_lang = NONE_LANG_CODE.to_string();
         } else {
-            self.fallback_target_lang = DEFAULT_FALLBACK_TARGET_LANG.to_string();
+            self.fallback_target_lang = default_swap_partner_for_ui(&self.ui_language).to_string();
         }
 
         let mut clean_priority: Vec<String> = Vec::with_capacity(self.priority_languages.len());
@@ -591,33 +593,33 @@ mod tests {
 
     #[test]
     fn step1_language_lock_sanitization_min_width_and_empty_priority_invariants() {
-        assert!((MIN_WINDOW_WIDTH - 480.0).abs() < f32::EPSILON);
+        assert!((MIN_WINDOW_WIDTH - 520.0).abs() < f32::EPSILON);
         assert!((MIN_WINDOW_HEIGHT - 360.0).abs() < f32::EPSILON);
 
         let tmp = TempTestDir::new("step1_lang_lock");
         let store = ConfigStore::with_dir(tmp.0.clone()).unwrap();
 
         // 1. Unlocked (`pair_locked == false`) forces `[source_lang, target_lang]` back to `["auto", ui_language]`
-        // and clamps narrow legacy 420px saved window widths up to MIN_WINDOW_WIDTH (480.0).
+        // and clamps narrow legacy 480px/420px saved window widths up to MIN_WINDOW_WIDTH (520.0).
         let unlocked_dirty = AppConfig {
             ui_language: "en".to_string(),
             fallback_target_lang: "NONE".to_string(),
             pair_locked: false,
             source_lang: "fr".to_string(),
             target_lang: "de".to_string(),
-            saved_lr_size: [420.0, 300.0],
+            saved_lr_size: [480.0, 300.0],
             saved_tb_size: [420.0, 360.0],
             ..AppConfig::default()
         };
         store.save(&unlocked_dirty).unwrap();
         let reloaded_unlocked = store.load().unwrap();
         assert_eq!(reloaded_unlocked.ui_language, "en");
-        assert_eq!(reloaded_unlocked.fallback_target_lang, "none");
+        assert_eq!(reloaded_unlocked.fallback_target_lang, "ja");
         assert!(!reloaded_unlocked.pair_locked);
         assert_eq!(reloaded_unlocked.source_lang, "auto");
         assert_eq!(reloaded_unlocked.target_lang, "en");
-        assert_eq!(reloaded_unlocked.saved_lr_size, [480.0, 360.0]);
-        assert_eq!(reloaded_unlocked.saved_tb_size, [480.0, 360.0]);
+        assert_eq!(reloaded_unlocked.saved_lr_size, [520.0, 360.0]);
+        assert_eq!(reloaded_unlocked.saved_tb_size, [520.0, 360.0]);
 
         // 2. Locked (`pair_locked == true`) normalizes aliases and persists custom pair across round-trip.
         let locked_custom = AppConfig {
@@ -660,7 +662,58 @@ mod tests {
             "Explicit empty priority_languages array must not be reset to defaults"
         );
         assert_eq!(empty_prio_loaded.ui_language, "en");
-        assert_eq!(empty_prio_loaded.fallback_target_lang, "none");
+        assert_eq!(empty_prio_loaded.fallback_target_lang, "ja");
+    }
+
+    #[test]
+    fn concrete_swap_partner_sanitization_rejects_none_empty_invalid_and_same_as_ui_lang() {
+        assert_eq!(default_swap_partner_for_ui("ja"), "en");
+        assert_eq!(default_swap_partner_for_ui("fr"), "en");
+        assert_eq!(default_swap_partner_for_ui("en"), "ja");
+        assert_eq!(default_swap_partner_for_ui("EN"), "ja");
+
+        for bad_fb in ["none", "NONE", "", "   ", "invalid-code", "ja", "JA"] {
+            let cfg = AppConfig {
+                ui_language: "ja".to_string(),
+                fallback_target_lang: bad_fb.to_string(),
+                ..AppConfig::default()
+            }
+            .sanitized();
+            assert_eq!(
+                cfg.fallback_target_lang, "en",
+                "Expected fallback_target_lang='en' for ui_language='ja' and raw={bad_fb:?}"
+            );
+        }
+
+        for bad_fb in ["none", "NONE", "", "   ", "invalid-code", "en", "EN"] {
+            let cfg = AppConfig {
+                ui_language: "en".to_string(),
+                fallback_target_lang: bad_fb.to_string(),
+                ..AppConfig::default()
+            }
+            .sanitized();
+            assert_eq!(
+                cfg.fallback_target_lang, "ja",
+                "Expected fallback_target_lang='ja' for ui_language='en' and raw={bad_fb:?}"
+            );
+        }
+
+        // Valid concrete swap partners distinct from ui_language are preserved (and alias-normalized).
+        let cfg_es_ja = AppConfig {
+            ui_language: "ja".to_string(),
+            fallback_target_lang: "ES".to_string(),
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(cfg_es_ja.fallback_target_lang, "es");
+
+        let cfg_es_en = AppConfig {
+            ui_language: "en".to_string(),
+            fallback_target_lang: "es".to_string(),
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(cfg_es_en.fallback_target_lang, "es");
     }
 
     #[test]

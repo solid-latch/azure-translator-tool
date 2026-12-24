@@ -589,8 +589,6 @@ impl TranslatorApp {
             target_lang: override_target_lang
                 .unwrap_or(self.target_lang.as_str())
                 .to_string(),
-            ui_language: self.config.ui_language.clone(),
-            fallback_target_lang: self.config.fallback_target_lang.clone(),
             mode: override_mode.unwrap_or(self.query_mode),
         };
 

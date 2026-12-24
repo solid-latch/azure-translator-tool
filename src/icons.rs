@@ -1,4 +1,4 @@
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, TAU};
 
 use eframe::egui::epaint::PathShape;
 use eframe::egui::{
@@ -9,6 +9,7 @@ use eframe::egui::{
 use crate::routing::QueryMode;
 
 pub const ICON_BTN_SIZE: Vec2 = egui::vec2(32.0, 28.0);
+pub const SWAP_ICON_BTN_SIZE: egui::Vec2 = egui::Vec2::new(28.0, 28.0);
 pub const BADGE_BTN_SIZE: Vec2 = egui::vec2(46.0, 28.0);
 pub const COPY_ICON_BTN_SIZE: Vec2 = egui::vec2(30.0, 26.0);
 pub const COPY_ALL_BADGE_SIZE: Vec2 = egui::vec2(58.0, 26.0);
@@ -38,6 +39,13 @@ pub enum InputPaneIcon {
     EnterKeyToggle,
     OcrViewfinder,
     TrashClear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputBarToggleIcon {
+    HistoryRetain,
+    HideSourceText { hidden: bool },
+    HistoryListEdit,
 }
 
 pub fn is_ratio_off_center(current_ratio: f32) -> bool {
@@ -136,6 +144,21 @@ fn resolve_emerald_copied_palette(dark_mode: bool) -> ButtonPalette {
             fg: Color32::from_rgb(4, 120, 87),
         }
     }
+}
+
+fn resolve_opaque_knockout_color(base: Color32, over: Color32) -> Color32 {
+    let a = f32::from(over.a()) / 255.0;
+    let inv_a = 1.0 - a;
+    let r = (f32::from(over.r()) * a + f32::from(base.r()) * inv_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let g = (f32::from(over.g()) * a + f32::from(base.g()) * inv_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let b = (f32::from(over.b()) * a + f32::from(base.b()) * inv_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(r, g, b)
 }
 
 fn attach_tooltip(resp: Response, tooltip: &str) -> Response {
@@ -396,6 +419,96 @@ pub fn ratio_reset_badge_button(ui: &mut Ui, dark_mode: bool, current_ratio: f32
     }
 
     resp
+}
+
+pub fn language_swap_icon_button(
+    ui: &mut egui::Ui,
+    tooltip: &str,
+    dark_mode: bool,
+) -> egui::Response {
+    language_swap_icon_button_sized(ui, SWAP_ICON_BTN_SIZE, tooltip, dark_mode)
+}
+
+pub fn language_swap_icon_button_sized(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    tooltip: &str,
+    dark_mode: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = resolve_button_palette(
+            ui,
+            dark_mode,
+            false,
+            true,
+            resp.hovered() || resp.is_pointer_button_down_on(),
+        );
+        let painter = ui.painter();
+        let corner_radius = if size.y <= 26.5 {
+            CornerRadius::same(5)
+        } else {
+            CornerRadius::same(6)
+        };
+        painter.rect(
+            rect,
+            corner_radius,
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        let stroke = Stroke::new(1.6_f32, pal.fg);
+        let center = rect.center();
+
+        // Upper right-pointing arrow (`→`)
+        let y_top = center.y - 3.3;
+        painter.line_segment(
+            [Pos2::new(center.x - 5.2, y_top), Pos2::new(center.x + 4.8, y_top)],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(center.x + 1.8, y_top - 2.6),
+                Pos2::new(center.x + 5.0, y_top),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(center.x + 1.8, y_top + 2.6),
+                Pos2::new(center.x + 5.0, y_top),
+            ],
+            stroke,
+        );
+
+        // Lower left-pointing arrow (`←`)
+        let y_bot = center.y + 3.3;
+        painter.line_segment(
+            [Pos2::new(center.x + 5.2, y_bot), Pos2::new(center.x - 4.8, y_bot)],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(center.x - 1.8, y_bot - 2.6),
+                Pos2::new(center.x - 5.0, y_bot),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(center.x - 1.8, y_bot + 2.6),
+                Pos2::new(center.x - 5.0, y_bot),
+            ],
+            stroke,
+        );
+    }
+
+    attach_tooltip(resp, tooltip)
 }
 
 pub fn input_pane_icon_button(
@@ -915,6 +1028,132 @@ pub fn copy_bulk_badge_button(
         tooltip
     };
     attach_tooltip(resp, effective_tip)
+}
+
+pub fn output_bar_toggle_icon_button(
+    ui: &mut egui::Ui,
+    icon: OutputBarToggleIcon,
+    active: bool,
+    tooltip: &str,
+    dark_mode: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(COPY_ICON_BTN_SIZE, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let pal = resolve_button_palette(
+            ui,
+            dark_mode,
+            active,
+            true,
+            resp.hovered() || resp.is_pointer_button_down_on(),
+        );
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(5),
+            pal.fill,
+            pal.border,
+            StrokeKind::Inside,
+        );
+
+        let c = rect.center();
+        match icon {
+            OutputBarToggleIcon::HistoryRetain => {
+                let radius = 6.4_f32;
+                let theta_start = 215.0_f32.to_radians();
+                let theta_end = (360.0_f32 + 155.0_f32).to_radians();
+                let segments = 20usize;
+                let mut arc_pts = Vec::with_capacity(segments + 1);
+                for i in 0..=segments {
+                    let t = (i as f32) / (segments as f32);
+                    let theta = theta_start + (theta_end - theta_start) * t;
+                    let (sin_t, cos_t) = theta.sin_cos();
+                    arc_pts.push(Pos2::new(c.x + cos_t * radius, c.y + sin_t * radius));
+                }
+                let stroke = Stroke::new(1.55_f32, pal.fg);
+                painter.add(Shape::Path(PathShape::line(arc_pts, stroke)));
+
+                let (sin_tip, cos_tip) = theta_start.sin_cos();
+                let tip = Pos2::new(c.x + cos_tip * radius, c.y + sin_tip * radius);
+                let tangent = egui::vec2(sin_tip, -cos_tip);
+                let normal = egui::vec2(cos_tip, sin_tip);
+                let wing_a = tip - tangent * 3.2 + normal * 2.3;
+                let wing_b = tip - tangent * 3.2 - normal * 2.3;
+                painter.add(Shape::Path(PathShape::line(
+                    vec![wing_a, tip, wing_b],
+                    stroke,
+                )));
+
+                painter.add(Shape::Path(PathShape::line(
+                    vec![Pos2::new(c.x, c.y - 3.6), c, Pos2::new(c.x + 2.6, c.y + 1.6)],
+                    stroke,
+                )));
+            }
+
+            OutputBarToggleIcon::HideSourceText { hidden } => {
+                let segments = 16usize;
+                let mut almond_pts = Vec::with_capacity(segments * 2);
+                for i in 0..=segments {
+                    let t = (i as f32) / (segments as f32);
+                    let x = c.x - 7.0 + 14.0 * t;
+                    let dy = 4.0 * (std::f32::consts::PI * t).sin();
+                    almond_pts.push(Pos2::new(x, c.y - dy));
+                }
+                for i in (1..segments).rev() {
+                    let t = (i as f32) / (segments as f32);
+                    let x = c.x - 7.0 + 14.0 * t;
+                    let dy = 4.0 * (std::f32::consts::PI * t).sin();
+                    almond_pts.push(Pos2::new(x, c.y + dy));
+                }
+                let stroke = Stroke::new(1.55_f32, pal.fg);
+                painter.add(Shape::Path(PathShape::closed_line(almond_pts, stroke)));
+                painter.circle_stroke(c, 2.1_f32, Stroke::new(1.5_f32, pal.fg));
+
+                if hidden {
+                    let slash_seg = [
+                        Pos2::new(c.x - 6.4, c.y + 5.2),
+                        Pos2::new(c.x + 6.4, c.y - 5.2),
+                    ];
+                    let knockout_bg =
+                        resolve_opaque_knockout_color(ui.visuals().panel_fill, pal.fill);
+                    painter.line_segment(slash_seg, Stroke::new(3.4_f32, knockout_bg));
+                    painter.line_segment(slash_seg, Stroke::new(1.6_f32, pal.fg));
+                }
+            }
+
+            OutputBarToggleIcon::HistoryListEdit => {
+                let u = egui::vec2(-FRAC_1_SQRT_2, FRAC_1_SQRT_2);
+                let n = egui::vec2(FRAC_1_SQRT_2, FRAC_1_SQRT_2);
+                let w = 2.0_f32;
+                let top_end = c - u * 5.2;
+                let collar = c - u * 3.2;
+                let nib_base = c + u * 2.4;
+                let tip = c + u * 5.8;
+                let stroke = Stroke::new(1.45_f32, pal.fg);
+
+                painter.add(Shape::Path(PathShape::closed_line(
+                    vec![
+                        top_end - n * w,
+                        top_end + n * w,
+                        nib_base + n * w,
+                        nib_base - n * w,
+                    ],
+                    stroke,
+                )));
+                painter.line_segment([collar - n * w, collar + n * w], stroke);
+                painter.add(Shape::Path(PathShape::line(
+                    vec![nib_base - n * w, tip, nib_base + n * w],
+                    stroke,
+                )));
+                painter.circle_filled(tip, 0.8_f32, pal.fg);
+            }
+        }
+    }
+
+    attach_tooltip(resp, tooltip)
 }
 
 pub fn clear_output_icon_button(
@@ -2048,6 +2287,282 @@ mod tests {
             assert!(
                 !out.shapes.is_empty(),
                 "Expected non-empty painted shapes for PairLock and QueryModeIcon"
+            );
+        }
+    }
+
+    #[test]
+    fn language_swap_icon_button_paints_and_handles_hover_and_click_in_dark_and_light_modes() {
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(240.0, 120.0));
+
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            let mut btn_rect = Rect::NOTHING;
+            let mut clicked = false;
+
+            // Pass 1: initial layout & vector paint verification
+            let out_initial = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let resp = language_swap_icon_button(
+                            ui,
+                            "翻訳方向を入れ替え（日本語 → 英語 に切替）",
+                            dark,
+                        );
+                        btn_rect = resp.rect;
+                        clicked = resp.clicked();
+                    });
+                },
+            );
+            assert!(
+                (btn_rect.width() - SWAP_ICON_BTN_SIZE.x).abs() < 1e-3
+                    && (btn_rect.height() - SWAP_ICON_BTN_SIZE.y).abs() < 1e-3,
+                "Expected 28x28 swap icon button rect (dark={dark}), got {btn_rect:?}"
+            );
+            assert!(
+                !out_initial.shapes.is_empty(),
+                "Expected non-empty vector shapes for language_swap_icon_button (dark={dark})"
+            );
+            assert!(!clicked);
+
+            // Pass 2: pointer hover + primary press switches cursor to PointingHand
+            let pos = btn_rect.center();
+            let out_press = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let resp = language_swap_icon_button(
+                            ui,
+                            "翻訳方向を入れ替え（日本語 → 英語 に切替）",
+                            dark,
+                        );
+                        clicked = resp.clicked();
+                    });
+                },
+            );
+            assert_eq!(
+                out_press.platform_output.cursor_icon,
+                CursorIcon::PointingHand,
+                "Interactive swap button must set PointingHand cursor on hover (dark={dark})"
+            );
+            assert!(!clicked);
+
+            // Pass 3: primary release fires clicked()
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let resp = language_swap_icon_button(
+                            ui,
+                            "翻訳方向を入れ替え（日本語 → 英語 に切替）",
+                            dark,
+                        );
+                        clicked = resp.clicked();
+                    });
+                },
+            );
+            assert!(
+                clicked,
+                "Expected primary click on language_swap_icon_button to succeed (dark={dark})"
+            );
+
+            // Also verify 28x26 height-flexible variant for the single-row middle output bar
+            let mut sized_rect = Rect::NOTHING;
+            let out_sized = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen_rect),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        sized_rect = language_swap_icon_button_sized(
+                            ui,
+                            egui::vec2(28.0, 26.0),
+                            "翻訳方向を入れ替え",
+                            dark,
+                        )
+                        .rect;
+                    });
+                },
+            );
+            assert!(
+                (sized_rect.width() - 28.0).abs() < 1e-3
+                    && (sized_rect.height() - 26.0).abs() < 1e-3,
+                "Expected 28x26 swap icon button rect (dark={dark}), got {sized_rect:?}"
+            );
+            assert!(!out_sized.shapes.is_empty());
+        }
+    }
+
+    #[test]
+    fn output_bar_toggle_icon_buttons_paint_and_handle_hover_and_click_across_all_variants_and_themes()
+    {
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(320.0, 140.0));
+        let cases = [
+            (OutputBarToggleIcon::HistoryRetain, false, "履歴保持: オフ"),
+            (
+                OutputBarToggleIcon::HistoryRetain,
+                true,
+                "履歴保持: オン（現在 12 件）",
+            ),
+            (
+                OutputBarToggleIcon::HideSourceText { hidden: false },
+                false,
+                "原文非表示: オフ",
+            ),
+            (
+                OutputBarToggleIcon::HideSourceText { hidden: true },
+                true,
+                "原文非表示: オン",
+            ),
+            (
+                OutputBarToggleIcon::HistoryListEdit,
+                false,
+                "履歴リスト編集: オフ",
+            ),
+            (
+                OutputBarToggleIcon::HistoryListEdit,
+                true,
+                "履歴リスト編集: オン",
+            ),
+        ];
+
+        for dark in [true, false] {
+            let mut open_eye_shapes = 0usize;
+            let mut slashed_eye_shapes = 0usize;
+
+            for (icon, active, tip) in cases {
+                let ctx = egui::Context::default();
+                let mut btn_rect = Rect::NOTHING;
+                let mut clicked = false;
+
+                // Pass 1: initial layout & procedural vector paint verification
+                let out_initial = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen_rect),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let resp =
+                                output_bar_toggle_icon_button(ui, icon, active, tip, dark);
+                            btn_rect = resp.rect;
+                            clicked = resp.clicked();
+                        });
+                    },
+                );
+                assert!(
+                    (btn_rect.width() - COPY_ICON_BTN_SIZE.x).abs() < 1e-3
+                        && (btn_rect.height() - COPY_ICON_BTN_SIZE.y).abs() < 1e-3,
+                    "Expected exact 30.0x26.0 rect for {icon:?} (active={active}, dark={dark}), got {btn_rect:?}"
+                );
+                assert!(
+                    !out_initial.shapes.is_empty(),
+                    "Expected non-empty painted shapes for {icon:?} (active={active}, dark={dark})"
+                );
+                assert!(!clicked);
+
+                match icon {
+                    OutputBarToggleIcon::HideSourceText { hidden: false } => {
+                        open_eye_shapes = out_initial.shapes.len();
+                    }
+                    OutputBarToggleIcon::HideSourceText { hidden: true } => {
+                        slashed_eye_shapes = out_initial.shapes.len();
+                    }
+                    _ => {}
+                }
+
+                // Pass 2: pointer hover + primary press sets PointingHand cursor
+                let pos = btn_rect.center();
+                let out_press = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen_rect),
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            clicked =
+                                output_bar_toggle_icon_button(ui, icon, active, tip, dark)
+                                    .clicked();
+                        });
+                    },
+                );
+                assert_eq!(
+                    out_press.platform_output.cursor_icon,
+                    CursorIcon::PointingHand,
+                    "Expected PointingHand cursor on hover for {icon:?} (active={active}, dark={dark})"
+                );
+                assert!(!clicked);
+
+                // Pass 3: primary release fires clicked()
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen_rect),
+                        events: vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            clicked =
+                                output_bar_toggle_icon_button(ui, icon, active, tip, dark)
+                                    .clicked();
+                        });
+                    },
+                );
+                assert!(
+                    clicked,
+                    "Expected primary click to fire on {icon:?} (active={active}, dark={dark})"
+                );
+            }
+
+            assert!(
+                slashed_eye_shapes > open_eye_shapes,
+                "HideSourceText {{ hidden: true }} must add knock-out + foreground slash shapes (dark={dark}): {slashed_eye_shapes} vs {open_eye_shapes}"
             );
         }
     }

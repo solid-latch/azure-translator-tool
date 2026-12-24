@@ -7,31 +7,63 @@ use eframe::egui::Id;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, Align, Color32, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
-    TextFormat, TextStyle, Ui,
+    TextFormat, TextStyle, Ui, UiBuilder,
 };
 
 use crate::alignment::{SentenceCard, extract_word_at_char};
 use crate::azure::DictionaryExample;
+use crate::config::SplitOrientation;
 use crate::history::{
     DictionarySummaryGroup, HistoryEntry, HistoryEntryId, HistoryEntryKind,
     format_entry_primary_text,
 };
 use crate::icons::{
-    clear_output_icon_button, copy_all_badge_button, copy_bulk_badge_button, copy_icon_button,
-    example_toggle_badge_button, history_banner_dismiss_button, history_undo_action_button,
-    retranslate_sentence_badge_button, toggle_pill_button,
+    OutputBarToggleIcon, clear_output_icon_button, copy_all_badge_button, copy_bulk_badge_button,
+    copy_icon_button, example_toggle_badge_button, history_banner_dismiss_button,
+    history_undo_action_button, output_bar_toggle_icon_button, retranslate_sentence_badge_button,
 };
-use crate::languages::{build_target_dropdown_groups, language_display_name};
 use crate::routing::{QueryMode, normalize_input_lines};
 
 use super::history_ui::{
     DraggedHistoryRow, render_card_context_menu, render_dictionary_summary_card,
     render_editable_history_entry_row, render_floating_drag_ghost_card,
 };
+use super::toolbar::{PIVOT_SLOT_WIDTH, PREFERRED_LANG_COMBO_WIDTH, SWAP_SIDE_GAP};
 use super::{
     COPY_FEEDBACK_DURATION, CopyTargetId, DeferredUiAction, DictionaryViewState, ResultView,
     TranslatorApp, paint_subtle_card_divider, reading_palette, render_sentence_label,
 };
+
+const MIDDLE_CLUSTER_BUFFER_GAP: f32 = 6.0;
+const OUTPUT_BAR_HEIGHT: f32 = 26.0;
+
+pub(super) fn format_history_retain_tooltip(active: bool, entry_count: usize) -> String {
+    if active {
+        format!(
+            "履歴保持: オン（現在 {} 件）\n翻訳・辞書引き・OCR抽出の結果を消さずに時系列で積み重ねます。",
+            entry_count
+        )
+    } else {
+        "履歴保持: オフ\nオンにすると翻訳・辞書引き・OCR抽出の結果を時系列リストとして保持します。"
+            .to_string()
+    }
+}
+
+pub(super) fn hide_source_text_tooltip(hidden: bool) -> &'static str {
+    if hidden {
+        "原文非表示: オン（訳文のみ表示中）\nクリックすると対訳カードの原文を再表示します。"
+    } else {
+        "原文非表示: オフ（原文＋訳文を表示中）\nクリックすると対訳カードの原文を隠して訳文のみを表示します。"
+    }
+}
+
+pub(super) fn history_list_edit_tooltip(active: bool) -> &'static str {
+    if active {
+        "履歴リスト編集: オン\nドラッグで並び替え、やり直し（差し替え）、個別削除ができます。"
+    } else {
+        "履歴リスト編集: オフ\nオンにすると履歴カードの並び替え・差し替え・個別削除ができます。"
+    }
+}
 
 pub(super) fn dictionary_view_to_summary_kind(dict_state: &DictionaryViewState) -> HistoryEntryKind {
     let headword = if !dict_state.lookup.display_source.trim().is_empty() {
@@ -86,7 +118,11 @@ pub(super) struct TestEditableRowRects {
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub(super) struct TestResultPaneMetrics {
-    pub(super) target_combo_rect: Rect,
+    pub(super) has_middle_language_bar: bool,
+    pub(super) middle_source_combo_rect: Rect,
+    pub(super) middle_swap_btn_rect: Rect,
+    pub(super) middle_target_combo_rect: Rect,
+    pub(super) middle_target_first_priority_item_rect: Rect,
     pub(super) retain_pill_rect: Rect,
     pub(super) hide_source_pill_rect: Rect,
     pub(super) edit_pill_rect: Option<Rect>,
@@ -103,7 +139,11 @@ pub(super) struct TestResultPaneMetrics {
 impl Default for TestResultPaneMetrics {
     fn default() -> Self {
         Self {
-            target_combo_rect: Rect::NOTHING,
+            has_middle_language_bar: false,
+            middle_source_combo_rect: Rect::NOTHING,
+            middle_swap_btn_rect: Rect::NOTHING,
+            middle_target_combo_rect: Rect::NOTHING,
+            middle_target_first_priority_item_rect: Rect::NOTHING,
             retain_pill_rect: Rect::NOTHING,
             hide_source_pill_rect: Rect::NOTHING,
             edit_pill_rect: None,
@@ -178,7 +218,7 @@ impl TranslatorApp {
                 let style = ui.style_mut();
                 style.spacing.item_spacing = egui::vec2(4.0, 4.0);
                 style.spacing.button_padding = egui::vec2(6.0, 3.0);
-                style.spacing.interact_size.y = 26.0;
+                style.spacing.interact_size.y = OUTPUT_BAR_HEIGHT;
                 style
                     .text_styles
                     .insert(TextStyle::Body, FontId::proportional(12.5));
@@ -186,106 +226,28 @@ impl TranslatorApp {
                     .text_styles
                     .insert(TextStyle::Button, FontId::proportional(12.0));
             }
-            ui.horizontal(|ui| {
+
+            let (bar_rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), OUTPUT_BAR_HEIGHT),
+                Sense::hover(),
+            );
+
+            let left_cluster_right_x = {
+                let mut left_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("output_bar_left_cluster")
+                        .max_rect(bar_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
                 let retain_active = self.config.history_retain_mode;
-                let retain_label = if retain_active && !self.history_log.is_empty() {
-                    format!("履歴保持 ({})", self.history_log.len())
-                } else {
-                    "履歴保持".to_string()
-                };
-
-                let pill_w = |ui: &Ui, label: &str| -> f32 {
-                    let font_id = FontId::proportional(12.0);
-                    let tw = ui.fonts(|f| {
-                        f.layout_no_wrap(label.to_string(), font_id, Color32::WHITE)
-                            .size()
-                            .x
-                    });
-                    (tw + 14.0).ceil().max(48.0)
-                };
-                let retain_w = pill_w(ui, &retain_label);
-                let hide_src_w = pill_w(ui, "原文非表示");
-                let edit_w = if retain_active {
-                    4.0 + pill_w(ui, "編集")
-                } else {
-                    0.0
-                };
-                let right_cluster_w = 58.0 + 4.0 + 30.0;
-                let reserved_siblings =
-                    4.0 + retain_w + 4.0 + hide_src_w + edit_w + 6.0 + right_cluster_w;
-                let target_combo_w = (ui.available_width() - reserved_siblings).clamp(64.0, 136.0);
-
-                let ui_lang = self.config.ui_language.clone();
-                let (top_ui_lang, tgt_priority_group, tgt_remaining_group) =
-                    build_target_dropdown_groups(&ui_lang, &self.config.priority_languages);
-                let mut next_target_lang = self.target_lang.clone();
-
-                let tgt_combo_resp = ui
-                    .allocate_ui_with_layout(
-                        egui::vec2(target_combo_w, 26.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.set_max_width(target_combo_w);
-                            egui::ComboBox::from_id_salt("output_bar_target_lang")
-                                .width(target_combo_w)
-                                .truncate()
-                                .height(340.0)
-                                .selected_text(language_display_name(&next_target_lang, &ui_lang))
-                                .show_ui(ui, |ui| {
-                                    ui.set_min_width(220.0);
-                                    ui.selectable_value(
-                                        &mut next_target_lang,
-                                        top_ui_lang.code.to_string(),
-                                        language_display_name(top_ui_lang.code, &ui_lang),
-                                    );
-                                    if !tgt_priority_group.is_empty() {
-                                        ui.separator();
-                                        for info in &tgt_priority_group {
-                                            ui.selectable_value(
-                                                &mut next_target_lang,
-                                                info.code.to_string(),
-                                                language_display_name(info.code, &ui_lang),
-                                            );
-                                        }
-                                    }
-                                    if !tgt_remaining_group.is_empty() {
-                                        ui.separator();
-                                        for info in &tgt_remaining_group {
-                                            ui.selectable_value(
-                                                &mut next_target_lang,
-                                                info.code.to_string(),
-                                                language_display_name(info.code, &ui_lang),
-                                            );
-                                        }
-                                    }
-                                })
-                                .response
-                        },
-                    )
-                    .inner;
-                #[cfg(test)]
-                {
-                    test_metrics.target_combo_rect = tgt_combo_resp.rect;
-                }
-                if next_target_lang != self.target_lang {
-                    self.target_lang = next_target_lang;
-                    if self.config.pair_locked {
-                        self.save_config();
-                    }
-                }
-                tgt_combo_resp.on_hover_text(format!(
-                    "翻訳先言語: {}",
-                    language_display_name(&self.target_lang, &ui_lang)
-                ));
-
-                let retain_resp = toggle_pill_button(
-                    ui,
-                    &retain_label,
-                    26.0,
-                    dark,
+                let retain_tooltip =
+                    format_history_retain_tooltip(retain_active, self.history_log.len());
+                let retain_resp = output_bar_toggle_icon_button(
+                    &mut left_ui,
+                    OutputBarToggleIcon::HistoryRetain,
                     retain_active,
-                    true,
-                    "出力を上書きせず、古い順（上から下）に履歴として積み重ねます",
+                    &retain_tooltip,
+                    dark,
                 );
                 #[cfg(test)]
                 {
@@ -295,14 +257,14 @@ impl TranslatorApp {
                     toggle_retain_target = Some(!retain_active);
                 }
 
-                let hide_src_resp = toggle_pill_button(
-                    ui,
-                    "原文非表示",
-                    26.0,
-                    dark,
+                let hide_src_resp = output_bar_toggle_icon_button(
+                    &mut left_ui,
+                    OutputBarToggleIcon::HideSourceText {
+                        hidden: self.hide_source_text,
+                    },
                     self.hide_source_text,
-                    true,
-                    "翻訳結果の原文を隠して訳文のみを読みやすく表示します",
+                    hide_source_text_tooltip(self.hide_source_text),
+                    dark,
                 );
                 #[cfg(test)]
                 {
@@ -313,14 +275,12 @@ impl TranslatorApp {
                 }
 
                 if retain_active {
-                    let edit_resp = toggle_pill_button(
-                        ui,
-                        "編集",
-                        26.0,
-                        dark,
+                    let edit_resp = output_bar_toggle_icon_button(
+                        &mut left_ui,
+                        OutputBarToggleIcon::HistoryListEdit,
                         self.list_edit_mode,
-                        true,
-                        "履歴ロウの並び替え・やり直し・削除を行う編集モードを切り替えます",
+                        history_list_edit_tooltip(self.list_edit_mode),
+                        dark,
                     );
                     #[cfg(test)]
                     {
@@ -329,131 +289,203 @@ impl TranslatorApp {
                     if edit_resp.clicked() {
                         toggle_list_edit_target = Some(!self.list_edit_mode);
                     }
+                    edit_resp.rect.right()
+                } else {
+                    hide_src_resp.rect.right()
+                }
+            };
+
+            let right_cluster_left_x = {
+                let mut right_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("output_bar_right_cluster")
+                        .max_rect(bar_rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                let can_clear =
+                    !self.history_log.is_empty() || !matches!(self.result_view, ResultView::Empty);
+                let clear_resp = clear_output_icon_button(
+                    &mut right_ui,
+                    dark,
+                    can_clear,
+                    "出力と履歴を一括クリア",
+                );
+                #[cfg(test)]
+                {
+                    test_metrics.clear_all_rect = clear_resp.rect;
+                }
+                if clear_resp.clicked() {
+                    clear_all_clicked = true;
                 }
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let can_clear = !self.history_log.is_empty()
-                        || !matches!(self.result_view, ResultView::Empty);
-                    let clear_resp =
-                        clear_output_icon_button(ui, dark, can_clear, "出力と履歴を一括クリア");
+                if self.config.history_retain_mode {
+                    let can_copy_all = !self.history_log.is_empty();
+                    let copy_resp = copy_bulk_badge_button(
+                        &mut right_ui,
+                        dark,
+                        all_copied,
+                        can_copy_all,
+                        "履歴内の全出力テキストを時系列でまとめてコピー",
+                    );
                     #[cfg(test)]
                     {
-                        test_metrics.clear_all_rect = clear_resp.rect;
+                        test_metrics.copy_all_rect = copy_resp.rect;
                     }
-                    if clear_resp.clicked() {
-                        clear_all_clicked = true;
+                    let left_edge = copy_resp.rect.left();
+                    if copy_resp.clicked() {
+                        let joined = self.history_log.format_all_for_copy(false);
+                        ctx.copy_text(joined);
+                        new_copy_feedback = Some(CopyTargetId::AllTranslations);
+                        copy_status = Some(format!(
+                            "履歴 {} 件をクリップボードにコピーしました。",
+                            self.history_log.len()
+                        ));
                     }
+                    left_edge
+                } else {
+                    match &self.result_view {
+                        ResultView::Translation { cards, .. } => {
+                            let copy_resp = copy_all_badge_button(
+                                &mut right_ui,
+                                dark,
+                                all_copied,
+                                !cards.is_empty(),
+                            );
+                            #[cfg(test)]
+                            {
+                                test_metrics.copy_all_rect = copy_resp.rect;
+                            }
+                            let left_edge = copy_resp.rect.left();
+                            if copy_resp.clicked() {
+                                let joined = cards
+                                    .iter()
+                                    .map(|c| c.translated_text.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                ctx.copy_text(joined);
+                                new_copy_feedback = Some(CopyTargetId::AllTranslations);
+                                copy_status = Some(format!(
+                                    "全訳文（{}文）をクリップボードにコピーしました。",
+                                    cards.len()
+                                ));
+                            }
+                            left_edge
+                        }
+                        ResultView::OcrOnly { extracted_text, .. } => {
+                            let can_copy = !extracted_text.trim().is_empty();
+                            let copy_resp = copy_bulk_badge_button(
+                                &mut right_ui,
+                                dark,
+                                all_copied,
+                                can_copy,
+                                "OCR抽出テキストをまとめてコピー",
+                            );
+                            #[cfg(test)]
+                            {
+                                test_metrics.copy_all_rect = copy_resp.rect;
+                            }
+                            let left_edge = copy_resp.rect.left();
+                            if copy_resp.clicked() {
+                                ctx.copy_text(extracted_text.clone());
+                                new_copy_feedback = Some(CopyTargetId::AllTranslations);
+                                copy_status = Some(
+                                    "OCR抽出テキストをクリップボードにコピーしました。".to_string(),
+                                );
+                            }
+                            left_edge
+                        }
+                        ResultView::Dictionary(dict_state) => {
+                            let copy_resp = copy_bulk_badge_button(
+                                &mut right_ui,
+                                dark,
+                                all_copied,
+                                true,
+                                "辞書引き結果の要約をコピー",
+                            );
+                            #[cfg(test)]
+                            {
+                                test_metrics.copy_all_rect = copy_resp.rect;
+                            }
+                            let left_edge = copy_resp.rect.left();
+                            if copy_resp.clicked() {
+                                let summary_entry = HistoryEntry {
+                                    id: 0,
+                                    kind: dictionary_view_to_summary_kind(dict_state),
+                                };
+                                ctx.copy_text(format_entry_primary_text(&summary_entry));
+                                new_copy_feedback = Some(CopyTargetId::AllTranslations);
+                                copy_status = Some(format!(
+                                    "「{}」の辞書要約をクリップボードにコピーしました。",
+                                    dict_state.lookup.display_source
+                                ));
+                            }
+                            left_edge
+                        }
+                        ResultView::Empty => {
+                            let copy_resp = copy_bulk_badge_button(
+                                &mut right_ui,
+                                dark,
+                                false,
+                                false,
+                                "コピー可能な出力がありません",
+                            );
+                            #[cfg(test)]
+                            {
+                                test_metrics.copy_all_rect = copy_resp.rect;
+                            }
+                            copy_resp.rect.left()
+                        }
+                    }
+                }
+            };
 
-                    if self.config.history_retain_mode {
-                        let can_copy_all = !self.history_log.is_empty();
-                        let copy_resp = copy_bulk_badge_button(
-                            ui,
-                            dark,
-                            all_copied,
-                            can_copy_all,
-                            "履歴内の全出力テキストを時系列でまとめてコピー",
-                        );
-                        #[cfg(test)]
-                        {
-                            test_metrics.copy_all_rect = copy_resp.rect;
-                        }
-                        if copy_resp.clicked() {
-                            let joined = self.history_log.format_all_for_copy(false);
-                            ctx.copy_text(joined);
-                            new_copy_feedback = Some(CopyTargetId::AllTranslations);
-                            copy_status = Some(format!(
-                                "履歴 {} 件をクリップボードにコピーしました。",
-                                self.history_log.len()
-                            ));
-                        }
-                    } else {
-                        match &self.result_view {
-                            ResultView::Translation { cards, .. } => {
-                                let copy_resp =
-                                    copy_all_badge_button(ui, dark, all_copied, !cards.is_empty());
-                                #[cfg(test)]
-                                {
-                                    test_metrics.copy_all_rect = copy_resp.rect;
-                                }
-                                if copy_resp.clicked() {
-                                    let joined = cards
-                                        .iter()
-                                        .map(|c| c.translated_text.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join("\n");
-                                    ctx.copy_text(joined);
-                                    new_copy_feedback = Some(CopyTargetId::AllTranslations);
-                                    copy_status = Some(format!(
-                                        "全訳文（{}文）をクリップボードにコピーしました。",
-                                        cards.len()
-                                    ));
-                                }
-                            }
-                            ResultView::OcrOnly { extracted_text, .. } => {
-                                let can_copy = !extracted_text.trim().is_empty();
-                                let copy_resp = copy_bulk_badge_button(
-                                    ui,
-                                    dark,
-                                    all_copied,
-                                    can_copy,
-                                    "OCR抽出テキストをまとめてコピー",
-                                );
-                                #[cfg(test)]
-                                {
-                                    test_metrics.copy_all_rect = copy_resp.rect;
-                                }
-                                if copy_resp.clicked() {
-                                    ctx.copy_text(extracted_text.clone());
-                                    new_copy_feedback = Some(CopyTargetId::AllTranslations);
-                                    copy_status = Some(
-                                        "OCR抽出テキストをクリップボードにコピーしました。"
-                                            .to_string(),
-                                    );
-                                }
-                            }
-                            ResultView::Dictionary(dict_state) => {
-                                let copy_resp = copy_bulk_badge_button(
-                                    ui,
-                                    dark,
-                                    all_copied,
-                                    true,
-                                    "辞書引き結果の要約をコピー",
-                                );
-                                #[cfg(test)]
-                                {
-                                    test_metrics.copy_all_rect = copy_resp.rect;
-                                }
-                                if copy_resp.clicked() {
-                                    let summary_entry = HistoryEntry {
-                                        id: 0,
-                                        kind: dictionary_view_to_summary_kind(dict_state),
-                                    };
-                                    ctx.copy_text(format_entry_primary_text(&summary_entry));
-                                    new_copy_feedback = Some(CopyTargetId::AllTranslations);
-                                    copy_status = Some(format!(
-                                        "「{}」の辞書要約をクリップボードにコピーしました。",
-                                        dict_state.lookup.display_source
-                                    ));
-                                }
-                            }
-                            ResultView::Empty => {
-                                let copy_resp = copy_bulk_badge_button(
-                                    ui,
-                                    dark,
-                                    false,
-                                    false,
-                                    "コピー可能な出力がありません",
-                                );
-                                #[cfg(test)]
-                                {
-                                    test_metrics.copy_all_rect = copy_resp.rect;
-                                }
-                                let _ = copy_resp;
-                            }
-                        }
-                    }
-                });
-            });
+            if self.config.split_orientation == SplitOrientation::TopBottom {
+                let track_min_x = left_cluster_right_x + MIDDLE_CLUSTER_BUFFER_GAP;
+                let track_max_x = (right_cluster_left_x - MIDDLE_CLUSTER_BUFFER_GAP).max(track_min_x);
+                let track_w = (track_max_x - track_min_x).max(0.0);
+                let combo_w = ((track_w - PIVOT_SLOT_WIDTH) * 0.5)
+                    .floor()
+                    .clamp(40.0, PREFERRED_LANG_COMBO_WIDTH);
+                let group_w = combo_w * 2.0 + PIVOT_SLOT_WIDTH;
+
+                let ideal_group_left_x = bar_rect.center().x - group_w * 0.5;
+                let max_group_left_x = (track_max_x - group_w).max(track_min_x);
+                let group_left_x = ideal_group_left_x
+                    .clamp(track_min_x, max_group_left_x)
+                    .round();
+
+                let source_rect = Rect::from_min_size(
+                    Pos2::new(group_left_x, bar_rect.top()),
+                    egui::vec2(combo_w, OUTPUT_BAR_HEIGHT),
+                );
+                let swap_rect = Rect::from_min_size(
+                    Pos2::new(source_rect.right() + SWAP_SIDE_GAP, bar_rect.top()),
+                    egui::vec2(28.0, OUTPUT_BAR_HEIGHT),
+                );
+                let target_rect = Rect::from_min_size(
+                    Pos2::new(swap_rect.right() + SWAP_SIDE_GAP, bar_rect.top()),
+                    egui::vec2(combo_w, OUTPUT_BAR_HEIGHT),
+                );
+
+                let rendered = self.render_language_pair_controls(
+                    ui,
+                    "middle_bar",
+                    source_rect,
+                    swap_rect,
+                    target_rect,
+                );
+                #[cfg(test)]
+                {
+                    test_metrics.has_middle_language_bar = true;
+                    test_metrics.middle_source_combo_rect = rendered.source_combo_rect;
+                    test_metrics.middle_swap_btn_rect = rendered.swap_btn_rect;
+                    test_metrics.middle_target_combo_rect = rendered.target_combo_rect;
+                    test_metrics.middle_target_first_priority_item_rect =
+                        rendered.target_first_priority_item_rect;
+                }
+                #[cfg(not(test))]
+                let _ = rendered;
+            }
         });
 
         ui.separator();

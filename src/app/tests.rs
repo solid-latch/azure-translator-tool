@@ -541,6 +541,7 @@ fn settings_modal_five_section_cards_align_columns_cleanly() {
                 settings_lang_search_query: String::new(),
                 settings_selected_priority_lang: Some("ja".to_string()),
                 settings_selected_available_lang: Some("sv".to_string()),
+                last_toolbar_metrics: TestToolbarMetrics::default(),
                 api_key_draft: String::new(),
                 show_api_key: false,
                 has_saved_api_key: true,
@@ -911,6 +912,7 @@ fn ocr_result_replaces_input_text_and_respects_ocr_auto_translate_flag() {
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
         settings_selected_available_lang: None,
+        last_toolbar_metrics: TestToolbarMetrics::default(),
         api_key_draft: String::new(),
         show_api_key: false,
         has_saved_api_key: true,
@@ -1131,6 +1133,7 @@ fn ocr_auto_copy_and_ocr_only_mode_populate_clipboard_and_history_without_azure_
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
         settings_selected_available_lang: None,
+        last_toolbar_metrics: TestToolbarMetrics::default(),
         api_key_draft: String::new(),
         show_api_key: false,
         has_saved_api_key: true,
@@ -1519,7 +1522,7 @@ fn list_edit_mode_toggle_visibility_and_auto_reset_lifecycle() {
     );
 
     // 2. Enable `history_retain_mode = true` and populate entries: `"編集"` pill appears and
-    // fits cleanly on a single row within the 480.0 px minimum viewport width without overlap.
+    // fits cleanly on a single row within the 520.0 px minimum viewport width without overlap.
     app.set_history_retain_mode(true);
     let id1 = app.history_log.push(HistoryEntryKind::OcrOnly {
         extracted_text: "Sample row 1".to_string(),
@@ -1531,19 +1534,18 @@ fn list_edit_mode_toggle_visibility_and_auto_reset_lifecycle() {
         .edit_pill_rect
         .expect("Edit pill must appear when history_retain_mode == true");
 
-    assert!(m_retain.target_combo_rect.min.x >= 0.0);
-    assert!(m_retain.target_combo_rect.max.x <= m_retain.retain_pill_rect.min.x + 0.5);
+    assert!(m_retain.retain_pill_rect.min.x >= 0.0);
     assert!(m_retain.retain_pill_rect.max.x <= m_retain.hide_source_pill_rect.min.x + 0.5);
     assert!(m_retain.hide_source_pill_rect.max.x <= edit_rect.min.x + 0.5);
     assert!(
         edit_rect.max.x < m_retain.copy_all_rect.min.x,
-        "Edit pill ({edit_rect:?}) overlapped Copy-All ({:?}) at 480px width",
+        "Edit pill ({edit_rect:?}) overlapped Copy-All ({:?}) at 520px width",
         m_retain.copy_all_rect
     );
     assert!(m_retain.copy_all_rect.max.x <= m_retain.clear_all_rect.min.x + 0.5);
     assert!(
         m_retain.clear_all_rect.max.x <= MIN_WINDOW_WIDTH,
-        "Clear-All overflowed 480px viewport: {:?}",
+        "Clear-All overflowed 520px viewport: {:?}",
         m_retain.clear_all_rect
     );
     assert!((edit_rect.center().y - m_retain.retain_pill_rect.center().y).abs() < 0.5);
@@ -1683,6 +1685,7 @@ fn list_edit_mode_delete_and_in_place_redo_via_ocr_only_and_re_ocr() {
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
         settings_selected_available_lang: None,
+        last_toolbar_metrics: TestToolbarMetrics::default(),
         api_key_draft: String::new(),
         show_api_key: false,
         has_saved_api_key: true,
@@ -1926,6 +1929,7 @@ fn list_edit_mode_in_place_redo_via_azure_translation_and_error_recovery() {
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
         settings_selected_available_lang: None,
+        last_toolbar_metrics: TestToolbarMetrics::default(),
         api_key_draft: String::new(),
         show_api_key: false,
         has_saved_api_key: true,
@@ -3031,7 +3035,7 @@ fn pair_lock_lifecycle_resets_unlocked_on_tray_and_exit_without_config_leak_and_
 }
 
 #[test]
-fn toolbar_and_output_bar_combos_stay_bounded_at_480px_and_22px_font_and_mode_popup_switches() {
+fn toolbar_and_output_bar_combos_stay_bounded_at_520px_and_22px_font_and_mode_popup_switches() {
     let ctx = egui::Context::default();
     ctx.options_mut(|o| o.warn_on_id_clash = true);
 
@@ -3072,10 +3076,7 @@ fn toolbar_and_output_bar_combos_stay_bounded_at_480px_and_22px_font_and_mode_po
                 eframe::App::update(app, ctx, &mut frame);
             },
         );
-        let tb = ctx.data(|d| {
-            d.get_temp::<TestToolbarMetrics>(Id::new("test_toolbar_metrics"))
-                .unwrap_or_default()
-        });
+        let tb = app.last_toolbar_metrics;
         let rp = read_test_result_pane_metrics(&ctx);
         (tb, rp)
     };
@@ -3083,60 +3084,115 @@ fn toolbar_and_output_bar_combos_stay_bounded_at_480px_and_22px_font_and_mode_po
     let _ = run_pass(&mut app, Vec::new());
     let (tb, rp) = run_pass(&mut app, Vec::new());
 
-    // 1. Top toolbar non-collision & bounds at 480.0 px width
-    let tb_ordered = [
-        ("source_combo", tb.source_combo_rect),
-        ("pair_lock", tb.pair_lock_rect),
-        ("query_mode", tb.query_mode_rect),
-        ("theme_toggle", tb.theme_btn_rect),
-        ("pin_toggle", tb.pin_btn_rect),
-        ("settings_gear", tb.settings_btn_rect),
-    ];
-    for (name, r) in tb_ordered {
-        assert!(
-            r.min.x >= 0.0 && r.max.x <= MIN_WINDOW_WIDTH && r.height() <= 30.0,
-            "Toolbar widget {name} out of bounds at 480px: {r:?}"
-        );
-    }
-    for pair in tb_ordered.windows(2) {
-        assert!(
-            pair[0].1.max.x <= pair[1].1.min.x + 0.5,
-            "Toolbar widgets {} ({:?}) and {} ({:?}) collided at 480px",
-            pair[0].0,
-            pair[0].1,
-            pair[1].0,
-            pair[1].1
-        );
-    }
-
-    // 2. Output control bar Target Language ComboBox height bounded (`<= 28.0` px) at `font_size = 22.0`
-    // and zero overlap with `"履歴保持"`, `"原文非表示"`, `"編集"`, `"全文"`, and Clear!
+    // 1. In `SplitOrientation::TopBottom` at 520.0 px minimum width and 22.0 px body font:
+    //    `QueryModeIcon` and `PairLock` stay fixed in the top toolbar while the language pair
+    //    renders inline inside the SINGLE 26.0 px middle output control bar row!
+    assert!((tb.row_rect.height() - 28.0).abs() < 0.5);
     assert!(
-        rp.target_combo_rect.height() <= 28.0 && rp.target_combo_rect.height() >= 24.0,
-        "Target Language ComboBox height distorted by 22px body font_size: {:?}",
-        rp.target_combo_rect
+        !tb.has_language_pair,
+        "Top toolbar must NOT render language pair controls in SplitOrientation::TopBottom"
     );
-    let edit_rect = rp.edit_pill_rect.expect("Edit pill visible in retain mode");
-    let rp_ordered = [
-        ("target_combo", rp.target_combo_rect),
-        ("retain_pill", rp.retain_pill_rect),
-        ("hide_source_pill", rp.hide_source_pill_rect),
-        ("edit_pill", edit_rect),
+    for (name, r) in [
+        ("query_mode", tb.query_mode_rect),
+        ("pair_lock", tb.pair_lock_rect),
+    ] {
+        assert!(
+            r.min.x >= 0.0 && r.max.x <= MIN_WINDOW_WIDTH && (r.height() - 28.0).abs() < 1.0,
+            "Toolbar widget {name} out of bounds at 520px: {r:?}"
+        );
+    }
+    assert!(tb.query_mode_rect.max.x <= tb.pair_lock_rect.min.x + 0.5);
+    assert!(
+        (tb.pair_lock_rect.right() - tb.left_cluster_right_x).abs() < 0.5,
+        "left_cluster_right_x must match PairLock right edge"
+    );
+    assert!(
+        tb.left_cluster_right_x <= tb.right_cluster_left_x - 6.0,
+        "Top toolbar fixed clusters collided at 520px: left_right={} vs right_left={}",
+        tb.left_cluster_right_x,
+        tb.right_cluster_left_x
+    );
+
+    assert!(
+        rp.has_middle_language_bar,
+        "Result pane MUST render inline centered middle language pair in SplitOrientation::TopBottom"
+    );
+    let edit_rect = rp.edit_pill_rect.expect("Edit icon visible in retain mode");
+    for (name, r) in [
+        ("retain_icon", rp.retain_pill_rect),
+        ("hide_source_icon", rp.hide_source_pill_rect),
+        ("edit_icon", edit_rect),
+    ] {
+        assert!(
+            (r.width() - 30.0).abs() < 1e-3 && (r.height() - 26.0).abs() < 1e-3,
+            "Expected fixed 30.0x26.0 output bar toggle icon for {name}, got {r:?}"
+        );
+    }
+    assert!(
+        rp.middle_source_combo_rect.width() >= 130.0
+            && rp.middle_target_combo_rect.width() >= 130.0
+            && (rp.middle_source_combo_rect.width() - rp.middle_target_combo_rect.width()).abs()
+                < 0.5,
+        "Inline middle language dropdowns must stay >= 130.0px (133.0px) at 520px & 22px font with 3 left icons: {:?} / {:?}",
+        rp.middle_source_combo_rect,
+        rp.middle_target_combo_rect
+    );
+    assert!(
+        (rp.middle_swap_btn_rect.width() - 28.0).abs() < 0.5
+            && (rp.middle_swap_btn_rect.height() - 26.0).abs() < 0.5,
+        "Middle swap button must be 28x26: {:?}",
+        rp.middle_swap_btn_rect
+    );
+
+    // 2. Single-row co-location & >= 5.5 px clearance across all 8 widgets on the 26.0 px middle bar!
+    let ref_top = rp.retain_pill_rect.top();
+    let ref_bot = rp.retain_pill_rect.bottom();
+    let single_row_ordered = [
+        ("retain_icon", rp.retain_pill_rect),
+        ("hide_source_icon", rp.hide_source_pill_rect),
+        ("edit_icon", edit_rect),
+        ("middle_source_combo", rp.middle_source_combo_rect),
+        ("middle_swap_btn", rp.middle_swap_btn_rect),
+        ("middle_target_combo", rp.middle_target_combo_rect),
         ("copy_all", rp.copy_all_rect),
         ("clear_all", rp.clear_all_rect),
     ];
-    for pair in rp_ordered.windows(2) {
+    for (name, r) in single_row_ordered {
+        assert!(
+            r.min.x >= 0.0 && r.max.x <= MIN_WINDOW_WIDTH,
+            "Middle output bar widget {name} out of horizontal bounds at 520px: {r:?}"
+        );
+        assert!(
+            (r.top() - ref_top).abs() <= 1.0
+                && (r.bottom() - ref_bot).abs() <= 1.0
+                && (r.height() - 26.0).abs() <= 1.0,
+            "Single-row co-location violated for {name} ({r:?}) vs retain_icon ({:?})",
+            rp.retain_pill_rect
+        );
+    }
+    for pair in single_row_ordered.windows(2) {
         assert!(
             pair[0].1.max.x <= pair[1].1.min.x + 0.5,
-            "Output bar widgets {} ({:?}) and {} ({:?}) collided at 480px",
+            "Single-row output bar widgets {} ({:?}) and {} ({:?}) collided at 520px",
             pair[0].0,
             pair[0].1,
             pair[1].0,
             pair[1].1
         );
     }
+    assert!(
+        rp.middle_source_combo_rect.left() >= edit_rect.right() + 5.5,
+        "Expected >= 5.5px bumper clearance between edit_icon ({edit_rect:?}) and middle_source_combo ({:?})",
+        rp.middle_source_combo_rect
+    );
+    assert!(
+        rp.middle_target_combo_rect.right() <= rp.copy_all_rect.left() - 5.5,
+        "Expected >= 5.5px bumper clearance between middle_target_combo ({:?}) and copy_all ({:?})",
+        rp.middle_target_combo_rect,
+        rp.copy_all_rect
+    );
 
-    // 3. Click QueryMode icon button to open popup menu, then click 2nd row (`SentenceOnly`) to switch mode!
+    // 3. Click QueryMode icon button (fixed in top toolbar) to open popup menu, then click 2nd row (`SentenceOnly`)!
     assert_eq!(app.query_mode, QueryMode::Auto);
     let mode_center = tb.query_mode_rect.center();
     let _ = run_pass(
@@ -3196,13 +3252,532 @@ fn toolbar_and_output_bar_combos_stay_bounded_at_480px_and_22px_font_and_mode_po
     );
     assert_eq!(app.query_mode, QueryMode::SentenceOnly);
 
-    // 4. Also verify `LeftRight` split at 480.0 px width renders cleanly without overlap
+    // 4. Verify `LeftRight` split at 520.0 px minimum width renders language pair ONLY in top toolbar without overlap!
     app.config.split_orientation = SplitOrientation::LeftRight;
     app.set_history_retain_mode(false);
     let _ = run_pass(&mut app, Vec::new());
-    let (_, rp_lr) = run_pass(&mut app, Vec::new());
-    assert!(rp_lr.target_combo_rect.height() <= 28.0);
+    let (tb_lr, rp_lr) = run_pass(&mut app, Vec::new());
+    assert!(tb_lr.has_language_pair);
+    assert!(!rp_lr.has_middle_language_bar);
+    assert!(tb_lr.source_combo_rect.left() >= tb_lr.left_cluster_right_x + 5.5);
+    assert!(tb_lr.source_combo_rect.max.x <= tb_lr.swap_btn_rect.min.x - 3.5);
+    assert!(tb_lr.swap_btn_rect.max.x <= tb_lr.target_combo_rect.min.x - 3.5);
+    assert!(tb_lr.target_combo_rect.right() <= tb_lr.right_cluster_left_x - 5.5);
     assert!(rp_lr.clear_all_rect.max.x <= MIN_WINDOW_WIDTH);
+}
+
+#[test]
+fn orientation_adaptive_language_bar_tracks_lr_splitter_clamps_bumpers_and_moves_to_tb_middle_row()
+{
+    use std::sync::atomic::AtomicU64;
+
+    static TOOLBAR_SPLIT_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = TOOLBAR_SPLIT_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_toolbar_splitter_follow_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir).unwrap();
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            split_orientation: SplitOrientation::LeftRight,
+            lr_split_ratio: 0.50,
+            font_size: 22.0,
+            ..AppConfig::default()
+        },
+        Some(store.clone()),
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut measure_at = |app: &mut TranslatorApp, width: f32, height: f32| {
+        let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(width, height));
+        for _ in 0..2 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, &mut frame);
+                },
+            );
+        }
+        (app.last_toolbar_metrics, read_test_result_pane_metrics(&ctx))
+    };
+
+    // Exact CentralPanel vertical splitter center X at window width W (`Margin::same(8)` -> 16.0 px total horizontal margin)
+    let expected_central_splitter_x = |window_w: f32, ratio: f32| -> f32 {
+        let central_inner_w = (window_w - 16.0 - SPLITTER_THICKNESS).max(20.0);
+        let left_w = (central_inner_w * ratio).round();
+        8.0 + left_w + SPLITTER_THICKNESS * 0.5
+    };
+
+    // 1. LeftRight at 1060.0 px (lr_split_ratio = 0.50): language pair renders ONLY in top toolbar,
+    //    swap button center matches 530.0 px within <= 1.0 px, both combos 140.0 px!
+    app.config.split_orientation = SplitOrientation::LeftRight;
+    app.config.lr_split_ratio = 0.50;
+    let (tb_50, rp_50) = measure_at(&mut app, 1060.0, 660.0);
+    assert!(tb_50.has_language_pair);
+    assert!(!rp_50.has_middle_language_bar);
+    assert!((expected_central_splitter_x(1060.0, 0.50) - 530.0).abs() < 1e-3);
+    assert!(
+        (tb_50.swap_btn_rect.width() - 28.0).abs() < 0.5
+            && (tb_50.swap_btn_rect.height() - 28.0).abs() < 0.5,
+        "Expected 28x28 swap button in LeftRight top toolbar, got {:?}",
+        tb_50.swap_btn_rect
+    );
+    assert!(
+        (tb_50.swap_btn_rect.center().x - 530.0).abs() <= 1.0,
+        "Expected swap button center X ~ 530.0 at 50:50, got {}",
+        tb_50.swap_btn_rect.center().x
+    );
+    assert!(
+        (tb_50.source_combo_rect.width() - 140.0).abs() < 0.5
+            && (tb_50.target_combo_rect.width() - 140.0).abs() < 0.5,
+        "Expected symmetric 140.0px dropdowns at 1060px, got {:?} and {:?}",
+        tb_50.source_combo_rect,
+        tb_50.target_combo_rect
+    );
+
+    // 2. LeftRight smooth tracking at 1060.0 px across lr_split_ratio = 0.45 and 0.60
+    for ratio in [0.45_f32, 0.60_f32] {
+        app.config.lr_split_ratio = ratio;
+        let (tb, rp) = measure_at(&mut app, 1060.0, 660.0);
+        let expected_x = expected_central_splitter_x(1060.0, ratio);
+        assert!(tb.has_language_pair && !rp.has_middle_language_bar);
+        assert!(
+            (tb.swap_btn_rect.center().x - expected_x).abs() <= 1.0,
+            "Swap button center X ({}) failed to track splitter center X ({expected_x}) at ratio={ratio}",
+            tb.swap_btn_rect.center().x
+        );
+        assert!((tb.source_combo_rect.width() - 140.0).abs() < 0.5);
+        assert!((tb.target_combo_rect.width() - 140.0).abs() < 0.5);
+        assert!(tb.source_combo_rect.left() >= tb.left_cluster_right_x + 5.5);
+        assert!(tb.target_combo_rect.right() <= tb.right_cluster_left_x - 5.5);
+    }
+
+    // 3. LeftRight bumper-stop clamping at 1060.0 px (lr_split_ratio = 0.20 and 0.80):
+    //    stops cleanly at 6.0 px cluster buffer WITHOUT squishing either 140.0 px dropdown!
+    app.config.lr_split_ratio = 0.20;
+    let (tb_20, _) = measure_at(&mut app, 1060.0, 660.0);
+    assert!(
+        tb_20.source_combo_rect.left() >= tb_20.left_cluster_right_x + 5.5,
+        "Left bumper stop violated at ratio=0.20: source_left={} vs cluster_right={}",
+        tb_20.source_combo_rect.left(),
+        tb_20.left_cluster_right_x
+    );
+    assert!(
+        (tb_20.source_combo_rect.left() - (tb_20.left_cluster_right_x + 6.0)).abs() <= 1.0,
+        "Expected flush left bumper stop at left_cluster_right_x + 6.0"
+    );
+    assert!(
+        (tb_20.source_combo_rect.width() - 140.0).abs() < 0.5
+            && (tb_20.target_combo_rect.width() - 140.0).abs() < 0.5,
+        "Bumper stop at ratio=0.20 must never shrink dropdown widths: {:?} / {:?}",
+        tb_20.source_combo_rect,
+        tb_20.target_combo_rect
+    );
+
+    app.config.lr_split_ratio = 0.80;
+    let (tb_80, _) = measure_at(&mut app, 1060.0, 660.0);
+    assert!(
+        tb_80.target_combo_rect.right() <= tb_80.right_cluster_left_x - 5.5,
+        "Right bumper stop violated at ratio=0.80: target_right={} vs cluster_left={}",
+        tb_80.target_combo_rect.right(),
+        tb_80.right_cluster_left_x
+    );
+    assert!(
+        (tb_80.target_combo_rect.right() - (tb_80.right_cluster_left_x - 6.0)).abs() <= 1.0,
+        "Expected flush right bumper stop at right_cluster_left_x - 6.0"
+    );
+    assert!(
+        (tb_80.source_combo_rect.width() - 140.0).abs() < 0.5
+            && (tb_80.target_combo_rect.width() - 140.0).abs() < 0.5,
+        "Bumper stop at ratio=0.80 must never shrink dropdown widths: {:?} / {:?}",
+        tb_80.source_combo_rect,
+        tb_80.target_combo_rect
+    );
+
+    // 4. TopBottom single-row co-located middle bar at 540.0 px default TB width (both 2-icon and 3-icon left cluster)
+    //    and 520.0 px MIN_WINDOW_WIDTH (font_size = 22.0 px, 3 left icons):
+    app.config.split_orientation = SplitOrientation::TopBottom;
+    app.set_history_retain_mode(false);
+    let (tb_540_2icons, rp_540_2icons) = measure_at(&mut app, 540.0, 660.0);
+    assert!(!tb_540_2icons.has_language_pair);
+    assert!(rp_540_2icons.has_middle_language_bar);
+    assert!(rp_540_2icons.edit_pill_rect.is_none());
+    assert!(
+        (rp_540_2icons.middle_source_combo_rect.width() - 140.0).abs() < 0.5
+            && (rp_540_2icons.middle_target_combo_rect.width() - 140.0).abs() < 0.5,
+        "At 540px (2 left icons), both dropdowns must equal 140.0px: {:?} / {:?}",
+        rp_540_2icons.middle_source_combo_rect,
+        rp_540_2icons.middle_target_combo_rect
+    );
+    assert!(
+        (rp_540_2icons.middle_swap_btn_rect.center().x - 270.0).abs() <= 1.0,
+        "At 540px (2 left icons), swap button center X ({}) must be centered at 270.0",
+        rp_540_2icons.middle_swap_btn_rect.center().x
+    );
+
+    // Enable `history_retain_mode = true` (showing 3rd `編集` icon + 12 history entries) at 540.0 px:
+    // dropdowns MUST stay 140.0 px AND swap button center X MUST NOT shift horizontally!
+    app.set_history_retain_mode(true);
+    for idx in 0..12 {
+        app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: format!("Entry #{idx}"),
+            source_label: "ホットキー".to_string(),
+        });
+    }
+    let (tb_540_3icons, rp_540_3icons) = measure_at(&mut app, 540.0, 660.0);
+    assert!(!tb_540_3icons.has_language_pair);
+    assert!(rp_540_3icons.has_middle_language_bar);
+    let edit_540 = rp_540_3icons
+        .edit_pill_rect
+        .expect("3rd edit icon visible when history_retain_mode == true");
+    assert!((rp_540_3icons.retain_pill_rect.width() - 30.0).abs() < 1e-3);
+    assert!(
+        (rp_540_3icons.middle_source_combo_rect.width() - 140.0).abs() < 0.5
+            && (rp_540_3icons.middle_target_combo_rect.width() - 140.0).abs() < 0.5,
+        "At 540px (3 left icons + 12 entries), both dropdowns must still equal 140.0px: {:?} / {:?}",
+        rp_540_3icons.middle_source_combo_rect,
+        rp_540_3icons.middle_target_combo_rect
+    );
+    assert!(
+        (rp_540_3icons.middle_swap_btn_rect.center().x - 270.0).abs() <= 1.0
+            && (rp_540_3icons.middle_swap_btn_rect.center().x
+                - rp_540_2icons.middle_swap_btn_rect.center().x)
+                .abs()
+                <= 0.5,
+        "Toggling 編集 icon at 540px must NOT shift inline language selectors horizontally: 2icons={} vs 3icons={}",
+        rp_540_2icons.middle_swap_btn_rect.center().x,
+        rp_540_3icons.middle_swap_btn_rect.center().x
+    );
+    assert!(rp_540_3icons.middle_source_combo_rect.left() >= edit_540.right() + 5.5);
+    assert!(
+        rp_540_3icons.middle_target_combo_rect.right() <= rp_540_3icons.copy_all_rect.left() - 5.5
+    );
+
+    // Verify single-row 26.0 px Y co-location across all left icons, inline language controls, and right buttons
+    for rp in [&rp_540_2icons, &rp_540_3icons] {
+        let top_y = rp.retain_pill_rect.top();
+        let bot_y = rp.retain_pill_rect.bottom();
+        assert!((rp.retain_pill_rect.height() - 26.0).abs() <= 1.0);
+        for (name, r) in [
+            ("middle_source_combo", rp.middle_source_combo_rect),
+            ("middle_swap_btn", rp.middle_swap_btn_rect),
+            ("middle_target_combo", rp.middle_target_combo_rect),
+            ("retain_toggle", rp.retain_pill_rect),
+            ("hide_source_toggle", rp.hide_source_pill_rect),
+            ("clear_btn", rp.clear_all_rect),
+        ] {
+            assert!(
+                (r.top() - top_y).abs() <= 1.0
+                    && (r.bottom() - bot_y).abs() <= 1.0
+                    && (r.height() - 26.0).abs() <= 1.0,
+                "Expected single-row 26px co-location for {name} ({r:?}), top_y={top_y}, bot_y={bot_y}"
+            );
+        }
+    }
+
+    // Verify MIN_WINDOW_WIDTH = 520.0 px with 3 left icons and font_size = 22.0 px
+    let (tb_520, rp_520) = measure_at(&mut app, MIN_WINDOW_WIDTH, 660.0);
+    assert!(!tb_520.has_language_pair && rp_520.has_middle_language_bar);
+    let edit_520 = rp_520.edit_pill_rect.expect("3rd edit icon visible at 520px");
+    assert!(rp_520.middle_source_combo_rect.left() >= edit_520.right() + 5.5);
+    assert!(rp_520.middle_target_combo_rect.right() <= rp_520.copy_all_rect.left() - 5.5);
+    assert!(
+        rp_520.middle_source_combo_rect.width() >= 130.0
+            && rp_520.middle_target_combo_rect.width() >= 130.0,
+        "At 520px with 3 left icons, dropdown widths must remain >= 130.0px: {:?} / {:?}",
+        rp_520.middle_source_combo_rect,
+        rp_520.middle_target_combo_rect
+    );
+    assert!((rp_520.middle_swap_btn_rect.top() - rp_520.retain_pill_rect.top()).abs() <= 1.0);
+    assert!(
+        (rp_520.middle_swap_btn_rect.bottom() - rp_520.retain_pill_rect.bottom()).abs() <= 1.0
+    );
+
+    app.clear_all_outputs();
+    app.set_history_retain_mode(false);
+
+    // 5. Enable PairLock via top toolbar in TopBottom mode, then open `"middle_bar_target_lang"` popup
+    //    via click and select item #2 (`"en"`, 1st priority target language when ui_language=="ja")!
+    let (tb_click, rp_click) = measure_at(&mut app, 540.0, 660.0);
+    let viewport_540 = Rect::from_min_size(Pos2::ZERO, egui::vec2(540.0, 660.0));
+    let click_in_app = |app: &mut TranslatorApp, pos: Pos2, frame: &mut eframe::Frame| {
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport_540),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, frame);
+                },
+            );
+        }
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(viewport_540),
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(app, ctx, frame);
+            },
+        );
+    };
+
+    assert!(!app.config.pair_locked);
+    click_in_app(&mut app, tb_click.pair_lock_rect.center(), &mut frame);
+    assert!(app.config.pair_locked);
+
+    click_in_app(&mut app, rp_click.middle_target_combo_rect.center(), &mut frame);
+    let en_item_rect = read_test_result_pane_metrics(&ctx).middle_target_first_priority_item_rect;
+    assert!(
+        en_item_rect.width() > 40.0 && en_item_rect.height() > 16.0,
+        "Expected middle_bar_target_lang popup first priority item rect, got {en_item_rect:?}"
+    );
+    click_in_app(&mut app, en_item_rect.center(), &mut frame);
+    assert_eq!(app.target_lang, "en");
+    assert_eq!(store.load().unwrap().target_lang, "en");
+}
+
+#[test]
+fn smart_language_swap_button_operates_across_states_orientations_lock_modes_and_settings_partner()
+{
+    use std::sync::atomic::AtomicU64;
+
+    static SMART_SWAP_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = SMART_SWAP_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_smart_swap_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir).unwrap();
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            ui_language: "ja".to_string(),
+            fallback_target_lang: "en".to_string(),
+            pair_locked: false,
+            split_orientation: SplitOrientation::LeftRight,
+            ..AppConfig::default()
+        },
+        Some(store.clone()),
+        None,
+        Arc::clone(&cred_store),
+        None,
+        None,
+    );
+    app.input_text = "手紙".to_string();
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let click_at = |app: &mut TranslatorApp,
+                    viewport: Rect,
+                    pos: Pos2,
+                    frame: &mut eframe::Frame| {
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(viewport),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, frame);
+                },
+            );
+        }
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(app, ctx, frame);
+            },
+        );
+    };
+
+    let lr_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(1060.0, 660.0));
+    for _ in 0..2 {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(lr_viewport),
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(&mut app, ctx, &mut frame);
+            },
+        );
+    }
+
+    // 1. `[auto, ja]` (default `fallback_target_lang = "en"`) -> click `[⇄]` in LeftRight top toolbar -> `[ja, en]` -> click `[⇄]` -> `[en, ja]`
+    assert_eq!(
+        app.swap_button_tooltip(),
+        "翻訳方向を入れ替え（日本語 → 英語 に切替）"
+    );
+    let lr_swap_pos = app.last_toolbar_metrics.swap_btn_rect.center();
+    click_at(&mut app, lr_viewport, lr_swap_pos, &mut frame);
+    assert_eq!((app.source_lang.as_str(), app.target_lang.as_str()), ("ja", "en"));
+    assert_eq!(
+        app.swap_button_tooltip(),
+        "翻訳方向を入れ替え（英語 → 日本語 に切替）"
+    );
+    // Input text is untouched and NO automatic API call is dispatched!
+    assert_eq!(app.input_text, "手紙");
+    assert_eq!(app.active_query_id, None);
+    assert_eq!(app.current_quota_usage().used_chars, 0);
+    // Unlocked swap NEVER leaks to config.json!
+    let disk_unlocked = store.load().unwrap();
+    assert_eq!(
+        (disk_unlocked.source_lang.as_str(), disk_unlocked.target_lang.as_str()),
+        ("auto", "ja")
+    );
+
+    click_at(&mut app, lr_viewport, lr_swap_pos, &mut frame);
+    assert_eq!((app.source_lang.as_str(), app.target_lang.as_str()), ("en", "ja"));
+    assert_eq!(
+        app.swap_button_tooltip(),
+        "翻訳方向を入れ替え（日本語 → 英語 に切替）"
+    );
+
+    // 2. `hide_window_to_tray` resets unlocked swapped pair cleanly back to `["auto", "ja"]`.
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(lr_viewport),
+            ..Default::default()
+        },
+        |ctx| {
+            app.hide_window_to_tray(ctx);
+        },
+    );
+    assert_eq!((app.source_lang.as_str(), app.target_lang.as_str()), ("auto", "ja"));
+    app.window_hidden.store(false, Ordering::SeqCst);
+
+    // 3. `[auto, fr]` (`target_lang != ui_language`) -> click `[⇄]` -> `[fr, ja]`.
+    app.source_lang = "auto".to_string();
+    app.target_lang = "fr".to_string();
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(lr_viewport),
+            ..Default::default()
+        },
+        |ctx| {
+            eframe::App::update(&mut app, ctx, &mut frame);
+        },
+    );
+    assert_eq!(
+        app.swap_button_tooltip(),
+        "翻訳方向を入れ替え（フランス語 → 日本語 に切替）"
+    );
+    let lr_swap_pos = app.last_toolbar_metrics.swap_btn_rect.center();
+    click_at(&mut app, lr_viewport, lr_swap_pos, &mut frame);
+    assert_eq!((app.source_lang.as_str(), app.target_lang.as_str()), ("fr", "ja"));
+    assert_eq!(app.input_text, "手紙");
+    assert_eq!(app.active_query_id, None);
+
+    // 4. Switch to `SplitOrientation::TopBottom` (`520.0` px minimum width):
+    //    - Verify `[de, en] -> [en, de]` via real click on middle row `[⇄]`.
+    //    - Verify Settings `"自動時の入れ替え先言語"` (`fallback_target_lang = "es"`) + `PairLock = true`
+    //      swaps `[auto, ja] -> [ja, es]` and persists immediately to `config.json`!
+    app.config.split_orientation = SplitOrientation::TopBottom;
+    app.source_lang = "de".to_string();
+    app.target_lang = "en".to_string();
+    let tb_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WINDOW_WIDTH, 660.0));
+    for _ in 0..2 {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(tb_viewport),
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(&mut app, ctx, &mut frame);
+            },
+        );
+    }
+    assert_eq!(
+        app.swap_button_tooltip(),
+        "翻訳方向を入れ替え（英語 → ドイツ語 に切替）"
+    );
+    let tb_swap_pos = read_test_result_pane_metrics(&ctx).middle_swap_btn_rect.center();
+    click_at(&mut app, tb_viewport, tb_swap_pos, &mut frame);
+    assert_eq!((app.source_lang.as_str(), app.target_lang.as_str()), ("en", "de"));
+
+    app.config.fallback_target_lang = "es".to_string();
+    app.config.pair_locked = true;
+    app.source_lang = "auto".to_string();
+    app.target_lang = "ja".to_string();
+    app.save_config();
+    assert_eq!(
+        app.swap_button_tooltip(),
+        "翻訳方向を入れ替え（日本語 → スペイン語 に切替）"
+    );
+    click_at(&mut app, tb_viewport, tb_swap_pos, &mut frame);
+    assert_eq!((app.source_lang.as_str(), app.target_lang.as_str()), ("ja", "es"));
+
+    let disk_locked = store.load().unwrap();
+    assert!(disk_locked.pair_locked);
+    assert_eq!(
+        (disk_locked.source_lang.as_str(), disk_locked.target_lang.as_str()),
+        ("ja", "es")
+    );
+    assert_eq!(app.input_text, "手紙");
+    assert_eq!(app.active_query_id, None);
 }
 
 #[test]
@@ -3256,8 +3831,6 @@ fn dictionary_with_fallback_recovers_from_http_400_unsupported_pair_with_zero_do
     let auto_routing = crate::routing::RoutingParams {
         source_lang: "iu-Latn".to_string(),
         target_lang: "en".to_string(),
-        ui_language: "ja".to_string(),
-        fallback_target_lang: "en".to_string(),
         mode: QueryMode::Auto,
     };
     let evt_auto = execute_query_on_worker(
@@ -3337,7 +3910,7 @@ fn dictionary_with_fallback_recovers_from_http_400_unsupported_pair_with_zero_do
 
 #[test]
 fn settings_language_management_persists_fallback_and_priority_lists_without_transient_leak() {
-    use crate::languages::{NONE_LANG_CODE, build_target_dropdown_groups};
+    use crate::languages::build_target_dropdown_groups;
     use crate::routing::{ExecutionPlan, InitialRoute, RoutingParams, plan_request};
     use std::sync::atomic::AtomicU64;
 
@@ -3383,49 +3956,39 @@ fn settings_language_management_persists_fallback_and_priority_lists_without_tra
     app.source_lang = "fr".to_string();
     app.target_lang = "de".to_string();
 
-    // 1. Update `fallback_target_lang` to `"es"` and `"none"` -> persists to config.json,
-    // updates `RoutingParams` fold-back routing, and leaves unlocked `[fr, de]` untouched.
+    // 1. Update `fallback_target_lang` ("自動時の入れ替え先言語") to `"es"`:
+    //    persists `"es"` to config.json, updates `resolve_auto_swap_partner_lang()`, leaves unlocked `[fr, de]`
+    //    untouched, and NEVER implicitly folds back `[Auto -> ja]` queries!
     app.config.fallback_target_lang = "es".to_string();
     app.save_config();
     assert_eq!(app.source_lang, "fr");
     assert_eq!(app.target_lang, "de");
+    assert_eq!(app.resolve_auto_swap_partner_lang(), "es");
     let disk_es = store.load().unwrap();
     assert_eq!(disk_es.fallback_target_lang, "es");
     assert_eq!(disk_es.source_lang, "auto");
     assert_eq!(disk_es.target_lang, "ja");
 
-    let params_es = RoutingParams {
+    let params_auto_ja = RoutingParams {
         source_lang: "auto".to_string(),
         target_lang: "ja".to_string(),
-        ui_language: app.config.ui_language.clone(),
-        fallback_target_lang: app.config.fallback_target_lang.clone(),
         mode: QueryMode::Auto,
     };
     assert_eq!(
-        plan_request("おつかれ", &params_es),
-        InitialRoute::Ready(ExecutionPlan::Translate {
-            from: Some("ja".to_string()),
-            to: "es".to_string(),
-        })
-    );
-
-    app.config.fallback_target_lang = NONE_LANG_CODE.to_string();
-    app.save_config();
-    assert_eq!(app.source_lang, "fr");
-    assert_eq!(app.target_lang, "de");
-    assert_eq!(store.load().unwrap().fallback_target_lang, "none");
-
-    let params_none = RoutingParams {
-        fallback_target_lang: app.config.fallback_target_lang.clone(),
-        ..params_es
-    };
-    assert_eq!(
-        plan_request("おつかれ", &params_none),
+        plan_request("おつかれ", &params_auto_ja),
         InitialRoute::Ready(ExecutionPlan::Translate {
             from: Some("ja".to_string()),
             to: "ja".to_string(),
         })
     );
+
+    // Legacy `"none"` or equal-to-`ui_language` normalizes deterministically to `"en"` on save!
+    app.config.fallback_target_lang = "none".to_string();
+    app.save_config();
+    assert_eq!(app.source_lang, "fr");
+    assert_eq!(app.target_lang, "de");
+    assert_eq!(app.config.fallback_target_lang, "en");
+    assert_eq!(store.load().unwrap().fallback_target_lang, "en");
 
     // 2. Add `"sv"`, reorder Up / Down, and verify live reflection in Source & Target dropdown groups.
     assert!(!app.settings_restore_default_priority_languages());
@@ -3681,4 +4244,136 @@ fn settings_modal_window_and_priority_action_buttons_operate_through_egui_frames
     );
     assert_eq!(app.settings_selected_priority_lang.as_deref(), Some("ja"));
     assert_eq!(app.settings_selected_available_lang.as_deref(), Some("fr"));
+}
+
+#[test]
+fn output_bar_toggle_icons_preserve_fixed_30x26_width_across_entry_counts_and_format_tooltips() {
+    // 1. Verify exact tooltip formatting for `履歴保持`, `原文非表示`, and `編集`
+    let tip_retain_off = result_pane::format_history_retain_tooltip(false, 12);
+    assert!(tip_retain_off.starts_with("履歴保持: オフ\n"));
+    assert!(!tip_retain_off.contains("12 件"));
+
+    let tip_retain_on_0 = result_pane::format_history_retain_tooltip(true, 0);
+    assert!(tip_retain_on_0.starts_with("履歴保持: オン（現在 0 件）\n"));
+
+    let tip_retain_on_12 = result_pane::format_history_retain_tooltip(true, 12);
+    assert!(
+        tip_retain_on_12.contains("履歴保持: オン（現在 12 件）"),
+        "Expected exact entry count in active retain tooltip, got: {tip_retain_on_12}"
+    );
+
+    assert!(result_pane::hide_source_text_tooltip(false).starts_with("原文非表示: オフ"));
+    assert!(result_pane::hide_source_text_tooltip(true).starts_with("原文非表示: オン"));
+    assert!(result_pane::history_list_edit_tooltip(false).starts_with("履歴リスト編集: オフ"));
+    assert!(result_pane::history_list_edit_tooltip(true).starts_with("履歴リスト編集: オン"));
+
+    // 2. Verify fixed 30.0 x 26.0 left icon widths across 0 vs 12 history entries and zero collision
+    //    even in a narrow LeftRight split pane (`MIN_WINDOW_WIDTH = 520.0`, `lr_split_ratio = 0.60`, 3 left icons)!
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            split_orientation: SplitOrientation::LeftRight,
+            lr_split_ratio: 0.60,
+            history_retain_mode: true,
+            font_size: 22.0,
+            ..AppConfig::default()
+        },
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let narrow_lr_viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WINDOW_WIDTH, 420.0));
+    let mut measure_rp = |app: &mut TranslatorApp| {
+        for _ in 0..2 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(narrow_lr_viewport),
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(app, ctx, &mut frame);
+                },
+            );
+        }
+        read_test_result_pane_metrics(&ctx)
+    };
+
+    // 0 entries
+    assert_eq!(app.history_log.len(), 0);
+    let rp_0 = measure_rp(&mut app);
+    assert!(!rp_0.has_middle_language_bar);
+    assert!(
+        (rp_0.retain_pill_rect.width() - 30.0).abs() < 1e-3
+            && (rp_0.retain_pill_rect.height() - 26.0).abs() < 1e-3
+    );
+
+    // 12 entries -> `retain_pill_rect.width()` MUST remain strictly 30.0 px with zero collision in narrow LR pane!
+    for i in 0..12 {
+        app.history_log.push(HistoryEntryKind::OcrOnly {
+            extracted_text: format!("History item #{i}"),
+            source_label: "ホットキー".to_string(),
+        });
+    }
+    assert_eq!(app.history_log.len(), 12);
+    let rp_12 = measure_rp(&mut app);
+    assert!(!rp_12.has_middle_language_bar);
+    let edit_lr = rp_12
+        .edit_pill_rect
+        .expect("Edit icon visible in LeftRight retain mode");
+    for (name, r) in [
+        ("retain_icon", rp_12.retain_pill_rect),
+        ("hide_source_icon", rp_12.hide_source_pill_rect),
+        ("edit_icon", edit_lr),
+        ("clear_icon", rp_12.clear_all_rect),
+    ] {
+        assert!(
+            (r.width() - 30.0).abs() < 1e-3 && (r.height() - 26.0).abs() < 1e-3,
+            "Expected exact 30.0x26.0 icon rect for {name} in LeftRight mode, got {r:?}"
+        );
+    }
+    assert!(
+        (rp_12.copy_all_rect.width() - 58.0).abs() < 1e-3
+            && (rp_12.copy_all_rect.height() - 26.0).abs() < 1e-3
+    );
+    assert!(rp_12.retain_pill_rect.right() <= rp_12.hide_source_pill_rect.left() + 0.5);
+    assert!(rp_12.hide_source_pill_rect.right() <= edit_lr.left() + 0.5);
+    assert!(
+        edit_lr.right() <= rp_12.copy_all_rect.left() - 3.5,
+        "Left icon cluster ({edit_lr:?}) collided with right action cluster ({:?}) in narrow LeftRight pane",
+        rp_12.copy_all_rect
+    );
+    assert!(rp_12.copy_all_rect.right() <= rp_12.clear_all_rect.left() + 0.5);
+
+    // Click `原文非表示` icon button via pointer events -> toggles `app.hide_source_text` cleanly!
+    assert!(!app.hide_source_text);
+    let hide_pos = rp_12.hide_source_pill_rect.center();
+    for pressed in [true, false] {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(narrow_lr_viewport),
+                events: vec![
+                    egui::Event::PointerMoved(hide_pos),
+                    egui::Event::PointerButton {
+                        pos: hide_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                eframe::App::update(&mut app, ctx, &mut frame);
+            },
+        );
+    }
+    assert!(app.hide_source_text);
 }

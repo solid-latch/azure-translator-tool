@@ -7,7 +7,8 @@ use eframe::egui::{
 
 use crate::config::{
     FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, HotkeyBinding, OCR_DELAY_SECS_MAX,
-    OCR_DELAY_SECS_MIN, font_family_display_name,
+    OCR_DELAY_SECS_MIN, SETTINGS_MIN_WINDOW_HEIGHT, SETTINGS_MIN_WINDOW_WIDTH,
+    font_family_display_name,
 };
 use crate::i18n::{self, UiLocale};
 use crate::icons::spinner_arc_points;
@@ -21,7 +22,7 @@ use crate::tray::HotkeyRegStatus;
 use super::{
     ActiveOcrDownloadState, HotkeySlot, SETTINGS_API_TOGGLE_BTN_WIDTH, SETTINGS_GRID_COL_GAP,
     SETTINGS_GRID_ROW_GAP, SETTINGS_LABEL_COL_WIDTH, SettingsTab, TranslatorApp,
-    paint_subtle_card_divider, reading_palette,
+    paint_subtle_card_divider, reading_palette, settings_viewport_id,
 };
 
 const SETTINGS_TAB_HEIGHT: f32 = 30.0;
@@ -71,6 +72,32 @@ impl TranslatorApp {
             return;
         }
 
+        let level = if self.config.always_on_top {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        };
+        let builder = egui::ViewportBuilder::default()
+            .with_title(i18n::settings_window_title(self.config.app_language))
+            .with_inner_size(self.settings_viewport_open_initial_size)
+            .with_min_inner_size([SETTINGS_MIN_WINDOW_WIDTH, SETTINGS_MIN_WINDOW_HEIGHT])
+            .with_resizable(true)
+            .with_window_level(level);
+
+        ctx.show_viewport_immediate(settings_viewport_id(), builder, |vp_ctx, class| match class {
+            egui::ViewportClass::Embedded => {
+                self.pending_focus_settings_viewport = false;
+                self.render_settings_embedded_window_fallback(vp_ctx);
+            }
+            egui::ViewportClass::Immediate
+            | egui::ViewportClass::Root
+            | egui::ViewportClass::Deferred => {
+                self.render_settings_viewport_root(vp_ctx);
+            }
+        });
+    }
+
+    fn render_settings_embedded_window_fallback(&mut self, ctx: &egui::Context) {
         let dark = self.config.dark_mode;
         let modal_backdrop = settings_modal_backdrop(dark);
         let window_frame = egui::Frame::window(&ctx.style())
@@ -128,6 +155,102 @@ impl TranslatorApp {
         if !open {
             self.close_settings_modal();
         }
+    }
+
+    pub(crate) fn render_settings_viewport_root(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.pending_focus_settings_viewport) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+
+        if self.recording_hotkey.is_some() {
+            ctx.input_mut(|i| {
+                self.handle_hotkey_recording_input(&mut i.events);
+            });
+        }
+
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.close_settings_modal();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+            return;
+        }
+
+        let (minimized, inner_rect) =
+            ctx.input(|i| (i.viewport().minimized.unwrap_or(false), i.viewport().inner_rect));
+        if !minimized
+            && let Some(rect) = inner_rect
+            && rect.width() >= SETTINGS_MIN_WINDOW_WIDTH
+            && rect.height() >= SETTINGS_MIN_WINDOW_HEIGHT
+        {
+            self.config.saved_settings_size = [rect.width(), rect.height()];
+        }
+
+        let dark = self.config.dark_mode;
+        let modal_backdrop = settings_modal_backdrop(dark);
+        let status_bar_fill = if dark {
+            Color32::from_rgb(14, 17, 23)
+        } else {
+            Color32::from_rgb(235, 240, 246)
+        };
+        let status_border_color = if dark {
+            Color32::from_rgb(44, 52, 68)
+        } else {
+            Color32::from_rgb(203, 213, 225)
+        };
+
+        egui::TopBottomPanel::bottom("settings_bottom_status_bar")
+            .exact_height(26.0)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(status_bar_fill)
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
+            )
+            .show(ctx, |ui| {
+                let screen_x = ctx.screen_rect().x_range();
+                let top_y = ui.max_rect().min.y + 0.5;
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(screen_x.min, top_y),
+                        Pos2::new(screen_x.max, top_y),
+                    ],
+                    Stroke::new(1.0_f32, status_border_color),
+                );
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let status_color = if self.status_is_error {
+                        Color32::from_rgb(239, 68, 68)
+                    } else {
+                        ui.visuals().weak_text_color()
+                    };
+                    let resp = ui.add(
+                        egui::Label::new(
+                            RichText::new(&self.status_message)
+                                .size(12.0)
+                                .color(status_color),
+                        )
+                        .truncate(),
+                    );
+                    if !self.status_message.is_empty() {
+                        resp.on_hover_text(&self.status_message);
+                    }
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::central_panel(&ctx.style())
+                    .fill(modal_backdrop)
+                    .inner_margin(egui::Margin::symmetric(14, 12)),
+            )
+            .show(ctx, |ui| {
+                let m = self.render_settings_modal_contents_with_mode(ctx, ui, true);
+                #[cfg(test)]
+                ctx.data_mut(|d| {
+                    d.insert_temp(Id::new("test_settings_viewport_metrics"), m);
+                });
+                #[cfg(not(test))]
+                let _ = m;
+            });
     }
 
     fn render_hotkey_setting_row(
@@ -419,6 +542,15 @@ impl TranslatorApp {
         ctx: &egui::Context,
         ui: &mut Ui,
     ) -> SettingsModalLayoutMetrics {
+        self.render_settings_modal_contents_with_mode(ctx, ui, false)
+    }
+
+    pub(super) fn render_settings_modal_contents_with_mode(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut Ui,
+        standalone_viewport: bool,
+    ) -> SettingsModalLayoutMetrics {
         let dark = self.config.dark_mode;
         let (_, primary_reading_fg, secondary_reading_fg) = reading_palette(dark);
         let mut metrics = SettingsModalLayoutMetrics::default();
@@ -457,8 +589,12 @@ impl TranslatorApp {
             paint_subtle_card_divider(ui, dark);
             ui.add_space(8.0);
 
-            let screen_h = ctx.screen_rect().height();
-            let target_body_h = (screen_h - 125.0).clamp(210.0, 480.0);
+            let target_body_h = if standalone_viewport {
+                ui.available_height().max(120.0)
+            } else {
+                let screen_h = ctx.screen_rect().height();
+                (screen_h - 125.0).clamp(210.0, 480.0)
+            };
             let body_top_y = ui.cursor().top();
             let scroll_avail_w = ui.available_width();
 
@@ -467,6 +603,7 @@ impl TranslatorApp {
                 .max_height(target_body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    let scroll_content_start_y = ui.cursor().top();
                     ui.set_max_width(scroll_avail_w);
                     ui.scope(|ui| {
                         ui.style_mut().spacing.item_spacing = egui::vec2(8.0, 0.0);
@@ -644,21 +781,29 @@ impl TranslatorApp {
                                             {
                                                 self.save_config();
                                             }
-                                            if ui
-                                                .checkbox(
-                                                    &mut self.config.always_on_top,
-                                                    i18n::settings_always_on_top_checkbox(locale),
-                                                )
-                                                .changed()
+                                            let aot_resp = ui.checkbox(
+                                                &mut self.config.always_on_top,
+                                                i18n::settings_always_on_top_checkbox(locale),
+                                            );
+                                            #[cfg(test)]
                                             {
+                                                metrics.always_on_top_checkbox_rect = aot_resp.rect;
+                                            }
+                                            if aot_resp.changed() {
                                                 let level = if self.config.always_on_top {
                                                     egui::WindowLevel::AlwaysOnTop
                                                 } else {
                                                     egui::WindowLevel::Normal
                                                 };
-                                                ctx.send_viewport_cmd(
+                                                ctx.send_viewport_cmd_to(
+                                                    egui::ViewportId::ROOT,
                                                     egui::ViewportCommand::WindowLevel(level),
                                                 );
+                                                if ctx.viewport_id() != egui::ViewportId::ROOT {
+                                                    ctx.send_viewport_cmd(
+                                                        egui::ViewportCommand::WindowLevel(level),
+                                                    );
+                                                }
                                                 self.save_config();
                                             }
                                         });
@@ -964,9 +1109,21 @@ impl TranslatorApp {
                                 );
                                 let top_strip_h = 28.0_f32;
                                 let strip_gap_y = 6.0_f32;
-                                let list_h = 188.0_f32;
                                 let list_margin_xy = 6_i8;
                                 let list_frame_pad = (f32::from(list_margin_xy) + 1.0) * 2.0;
+                                let list_h = if standalone_viewport {
+                                    let used_above_dual_list =
+                                        (ui.cursor().top() - scroll_content_start_y).max(0.0);
+                                    let avail_for_list = target_body_h
+                                        - used_above_dual_list
+                                        - top_strip_h
+                                        - strip_gap_y
+                                        - list_frame_pad
+                                        - 22.0;
+                                    floor_to_pixel(avail_for_list, ppp).clamp(188.0, 900.0)
+                                } else {
+                                    188.0_f32
+                                };
                                 let inner_scroll_w = (pane_w - list_frame_pad).max(80.0);
                                 let list_outer_h = list_h + list_frame_pad;
                                 let col_total_h = top_strip_h + strip_gap_y + list_outer_h;
@@ -2575,6 +2732,8 @@ pub(super) struct SettingsModalLayoutMetrics {
     pub(super) api_toggle_btn_rect: Rect,
     pub(super) font_slider_rect: Rect,
     #[cfg(test)]
+    pub(super) always_on_top_checkbox_rect: Rect,
+    #[cfg(test)]
     pub(super) app_language_combo_rect: Rect,
     #[cfg(test)]
     pub(super) ocr_catalog_url_rect: Rect,
@@ -2619,6 +2778,8 @@ impl Default for SettingsModalLayoutMetrics {
             region_rect: Rect::NOTHING,
             api_toggle_btn_rect: Rect::NOTHING,
             font_slider_rect: Rect::NOTHING,
+            #[cfg(test)]
+            always_on_top_checkbox_rect: Rect::NOTHING,
             #[cfg(test)]
             app_language_combo_rect: Rect::NOTHING,
             #[cfg(test)]

@@ -538,6 +538,8 @@ fn settings_modal_five_section_cards_align_columns_cleanly() {
                 active_query_id: None,
                 active_conn_test_id: None,
                 show_settings_modal: true,
+                settings_viewport_open_initial_size: DEFAULT_SETTINGS_WINDOW_SIZE,
+                pending_focus_settings_viewport: false,
                 active_settings_tab: SettingsTab::AppearanceTray,
                 settings_lang_search_query: String::new(),
                 settings_selected_priority_lang: Some("ja".to_string()),
@@ -987,6 +989,8 @@ fn ocr_result_replaces_input_text_and_respects_ocr_auto_translate_flag() {
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        settings_viewport_open_initial_size: DEFAULT_SETTINGS_WINDOW_SIZE,
+        pending_focus_settings_viewport: false,
         active_settings_tab: SettingsTab::AppearanceTray,
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
@@ -1209,6 +1213,8 @@ fn ocr_auto_copy_and_ocr_only_mode_populate_clipboard_and_history_without_azure_
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        settings_viewport_open_initial_size: DEFAULT_SETTINGS_WINDOW_SIZE,
+        pending_focus_settings_viewport: false,
         active_settings_tab: SettingsTab::AppearanceTray,
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
@@ -1765,6 +1771,8 @@ fn list_edit_mode_delete_and_in_place_redo_via_ocr_only_and_re_ocr() {
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        settings_viewport_open_initial_size: DEFAULT_SETTINGS_WINDOW_SIZE,
+        pending_focus_settings_viewport: false,
         active_settings_tab: SettingsTab::AppearanceTray,
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
@@ -2010,6 +2018,8 @@ fn list_edit_mode_in_place_redo_via_azure_translation_and_error_recovery() {
         active_query_id: None,
         active_conn_test_id: None,
         show_settings_modal: false,
+        settings_viewport_open_initial_size: DEFAULT_SETTINGS_WINDOW_SIZE,
+        pending_focus_settings_viewport: false,
         active_settings_tab: SettingsTab::AppearanceTray,
         settings_lang_search_query: String::new(),
         settings_selected_priority_lang: None,
@@ -6120,5 +6130,609 @@ fn step2_worker_storage_credentials_capture_and_ocr_errors_localize_to_english()
     assert_eq!(
         del_err,
         "Refused deletion due to invalid model ID: ../escape"
+    );
+}
+
+fn read_test_settings_viewport_metrics(ctx: &egui::Context) -> SettingsModalLayoutMetrics {
+    ctx.data(|d| {
+        d.get_temp::<SettingsModalLayoutMetrics>(Id::new("test_settings_viewport_metrics"))
+            .unwrap_or_default()
+    })
+}
+
+fn find_painted_text_color(
+    shapes: &[egui::epaint::ClippedShape],
+    needle: &str,
+) -> Option<Color32> {
+    fn walk(shape: &egui::epaint::Shape, needle: &str) -> Option<Color32> {
+        match shape {
+            egui::epaint::Shape::Text(ts) => {
+                if ts.galley.job.text == needle {
+                    ts.override_text_color
+                        .or_else(|| ts.galley.job.sections.first().map(|s| s.format.color))
+                } else {
+                    None
+                }
+            }
+            egui::epaint::Shape::Vec(nested) => nested.iter().find_map(|s| walk(s, needle)),
+            _ => None,
+        }
+    }
+
+    shapes.iter().find_map(|c| walk(&c.shape, needle))
+}
+
+#[test]
+fn standalone_settings_viewport_vertical_resize_dynamic_dual_list_status_bar_and_dpi_stability() {
+    let boot_ctx = egui::Context::default();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &boot_ctx,
+        AppConfig::default(),
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    app.open_settings_modal(Some(SettingsTab::TranslationLanguage));
+    app.pending_focus_settings_viewport = false;
+
+    // 1. Verify bottom 1-line status bar ("settings_bottom_status_bar") paints normal and error states.
+    let status_ctx = egui::Context::default();
+    status_ctx.options_mut(|o| o.warn_on_id_clash = true);
+    app.sync_fonts_and_visuals(&status_ctx);
+    let vp_rect_580 = Rect::from_min_size(Pos2::ZERO, egui::vec2(580.0, 580.0));
+
+    app.set_status("接続テスト成功 (detect応答: en)", false);
+    let mut normal_shapes = Vec::new();
+    for pass in 0..2 {
+        let out = status_ctx.run(
+            egui::RawInput {
+                screen_rect: Some(vp_rect_580),
+                ..Default::default()
+            },
+            |ctx| {
+                app.render_settings_viewport_root(ctx);
+            },
+        );
+        if pass == 1 {
+            normal_shapes = out.shapes;
+        }
+    }
+    let normal_color = find_painted_text_color(&normal_shapes, "接続テスト成功 (detect応答: en)")
+        .expect("Expected normal status_message painted in settings_bottom_status_bar");
+    assert_ne!(normal_color, Color32::from_rgb(239, 68, 68));
+
+    app.set_status("HTTP 401 Unauthorized: API key rejected", true);
+    let mut err_shapes = Vec::new();
+    for pass in 0..2 {
+        let out = status_ctx.run(
+            egui::RawInput {
+                screen_rect: Some(vp_rect_580),
+                ..Default::default()
+            },
+            |ctx| {
+                app.render_settings_viewport_root(ctx);
+            },
+        );
+        if pass == 1 {
+            err_shapes = out.shapes;
+        }
+    }
+    let err_color =
+        find_painted_text_color(&err_shapes, "HTTP 401 Unauthorized: API key rejected")
+            .expect("Expected error status_message painted in settings_bottom_status_bar");
+    assert_eq!(err_color, Color32::from_rgb(239, 68, 68));
+
+    // 2. Render across [520.0, 380.0], [580.0, 580.0], and [760.0, 960.0] and verify Tab 2 dynamic dual-list expansion.
+    let mut measure_tab2_at = |w: f32, h: f32| -> SettingsModalLayoutMetrics {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|o| o.warn_on_id_clash = true);
+        app.applied_font_key = None;
+        app.applied_theme_key = None;
+        app.sync_fonts_and_visuals(&ctx);
+        app.active_settings_tab = SettingsTab::TranslationLanguage;
+        app.pending_focus_settings_viewport = false;
+
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(w, h));
+        for _ in 0..3 {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().inner_rect = Some(rect);
+            let _ = ctx.run(raw, |ctx| {
+                app.render_settings_viewport_root(ctx);
+            });
+        }
+        read_test_settings_viewport_metrics(&ctx)
+    };
+
+    let m_380 = measure_tab2_at(SETTINGS_MIN_WINDOW_WIDTH, SETTINGS_MIN_WINDOW_HEIGHT);
+    let m_580 = measure_tab2_at(580.0, 580.0);
+    let m_960 = measure_tab2_at(760.0, 960.0);
+
+    for (label, m) in [("520x380", &m_380), ("580x580", &m_580), ("760x960", &m_960)] {
+        assert!(
+            m.priority_list_frame_rect.height() >= 188.0
+                && m.available_list_frame_rect.height() >= 188.0,
+            "Dual-list height dropped below 188.0 at {label}: left={:?}, right={:?}",
+            m.priority_list_frame_rect,
+            m.available_list_frame_rect
+        );
+        assert!(
+            (m.priority_list_frame_rect.top() - m.available_list_frame_rect.top()).abs() < 1.0
+                && (m.priority_list_frame_rect.bottom() - m.available_list_frame_rect.bottom())
+                    .abs()
+                    < 1.0,
+            "Dual-list top/bottom misaligned at {label}: left={:?}, right={:?}",
+            m.priority_list_frame_rect,
+            m.available_list_frame_rect
+        );
+    }
+    assert!(
+        m_580.priority_list_frame_rect.height() > m_380.priority_list_frame_rect.height() + 30.0,
+        "Expected Tab 2 dual-list to expand vertically from 380px ({}) to 580px ({})",
+        m_380.priority_list_frame_rect.height(),
+        m_580.priority_list_frame_rect.height()
+    );
+    assert!(
+        m_960.priority_list_frame_rect.height() > m_580.priority_list_frame_rect.height() + 100.0
+            && m_960.priority_list_frame_rect.height() > 450.0,
+        "Expected Tab 2 dual-list > 450px at 960px height, got {} (vs 580px={})",
+        m_960.priority_list_frame_rect.height(),
+        m_580.priority_list_frame_rect.height()
+    );
+
+    // 3. Verify 0.0 px layout drift and zero autonomous repaint requests across 10 consecutive frames
+    //    at pixels_per_point in [1.0, 1.25, 1.5, 2.0] for both UiLocale::Ja and UiLocale::En.
+    app.ocr_manifest_fetch_in_flight = false;
+    app.active_ocr_download = None;
+    app.active_conn_test_id = None;
+
+    for locale in [UiLocale::Ja, UiLocale::En] {
+        app.config.app_language = locale;
+        app.config.ui_language = locale.code().to_string();
+
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            for tab in SettingsTab::ALL {
+                let ctx = egui::Context::default();
+                ctx.options_mut(|o| o.warn_on_id_clash = true);
+                app.applied_font_key = None;
+                app.applied_theme_key = None;
+                app.sync_fonts_and_visuals(&ctx);
+                ctx.all_styles_mut(|s| s.animation_time = 0.0);
+
+                app.show_settings_modal = true;
+                app.pending_focus_settings_viewport = false;
+                app.active_settings_tab = tab;
+
+                let mut baseline_metrics: Option<SettingsModalLayoutMetrics> = None;
+                for frame_idx in 0..10 {
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(vp_rect_580),
+                        ..Default::default()
+                    };
+                    let vp_info = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+                    vp_info.native_pixels_per_point = Some(ppp);
+                    vp_info.inner_rect = Some(vp_rect_580);
+
+                    let _ = ctx.run(raw, |ctx| {
+                        app.render_settings_viewport_root(ctx);
+                    });
+                    let cur = read_test_settings_viewport_metrics(&ctx);
+
+                    if frame_idx == 2 {
+                        baseline_metrics = Some(cur);
+                    } else if frame_idx >= 3 {
+                        let base = baseline_metrics.as_ref().unwrap();
+                        assert_eq!(cur.card_rects.len(), base.card_rects.len());
+                        for (c_rect, b_rect) in cur.card_rects.iter().zip(base.card_rects.iter()) {
+                            assert_eq!(
+                                (c_rect.min.x - b_rect.min.x).abs()
+                                    + (c_rect.min.y - b_rect.min.y).abs()
+                                    + (c_rect.width() - b_rect.width()).abs()
+                                    + (c_rect.height() - b_rect.height()).abs(),
+                                0.0,
+                                "Card rect drifted on frame {frame_idx} (locale={locale:?}, ppp={ppp}, tab={tab:?}): {b_rect:?} -> {c_rect:?}"
+                            );
+                        }
+                        if tab == SettingsTab::TranslationLanguage {
+                            assert_eq!(
+                                (cur.priority_list_frame_rect.height()
+                                    - base.priority_list_frame_rect.height())
+                                .abs(),
+                                0.0,
+                                "Dual-list height drifted on frame {frame_idx} (locale={locale:?}, ppp={ppp})"
+                            );
+                        }
+                        assert!(
+                            !ctx.has_requested_repaint(),
+                            "Unexpected repaint requested on settled frame {frame_idx} (locale={locale:?}, ppp={ppp}, tab={tab:?})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_viewport_size_latching_persistence_on_close_and_tray_hide_teardown() {
+    use std::sync::atomic::AtomicU64;
+
+    static VP_SIZE_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = VP_SIZE_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_settings_vp_size_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir).unwrap();
+    let ctx = egui::Context::default();
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig::default(),
+        Some(store.clone()),
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    assert_eq!(app.config.saved_settings_size, DEFAULT_SETTINGS_WINDOW_SIZE);
+    assert_eq!(
+        app.settings_viewport_open_initial_size,
+        DEFAULT_SETTINGS_WINDOW_SIZE
+    );
+
+    // 1. Opening Settings latches `[580.0, 580.0]` and arms `pending_focus_settings_viewport`.
+    app.open_settings_modal(Some(SettingsTab::TranslationLanguage));
+    assert!(app.show_settings_modal);
+    assert!(app.pending_focus_settings_viewport);
+    assert_eq!(app.settings_viewport_open_initial_size, [580.0, 580.0]);
+
+    // 2. Simulate OS window resize to `710.0 x 730.0`:
+    //    `pending_focus_settings_viewport` dispatches Minimized(false) + Focus once,
+    //    `settings_viewport_open_initial_size` stays latched at `[580.0, 580.0]` while open,
+    //    and `app.config.saved_settings_size` tracks `[710.0, 730.0]` in memory.
+    let resized_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(710.0, 730.0));
+    let mut raw_resize = egui::RawInput {
+        screen_rect: Some(resized_rect),
+        ..Default::default()
+    };
+    {
+        let vp_info = raw_resize
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default();
+        vp_info.inner_rect = Some(resized_rect);
+        vp_info.minimized = Some(false);
+    }
+    let resize_out = ctx.run(raw_resize, |ctx| {
+        app.render_settings_viewport_root(ctx);
+    });
+    let vp_cmds = &resize_out.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(vp_cmds.contains(&egui::ViewportCommand::Minimized(false)));
+    assert!(vp_cmds.contains(&egui::ViewportCommand::Focus));
+    assert!(!app.pending_focus_settings_viewport);
+    assert_eq!(
+        app.settings_viewport_open_initial_size,
+        [580.0, 580.0],
+        "Latched ViewportBuilder inner_size must NOT mutate mid-session while Settings is open"
+    );
+    assert_eq!(app.config.saved_settings_size, [710.0, 730.0]);
+
+    // Minimized OS geometry must be ignored and never clobber `saved_settings_size`.
+    let min_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(160.0, 28.0));
+    let mut raw_minimized = egui::RawInput {
+        screen_rect: Some(min_rect),
+        ..Default::default()
+    };
+    {
+        let vp_info = raw_minimized
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default();
+        vp_info.inner_rect = Some(min_rect);
+        vp_info.minimized = Some(true);
+    }
+    let _ = ctx.run(raw_minimized, |ctx| {
+        app.render_settings_viewport_root(ctx);
+    });
+    assert_eq!(app.config.saved_settings_size, [710.0, 730.0]);
+
+    // 3. Closing Settings persists the pure resize `[710.0, 730.0]` atomically to `config.json`,
+    //    and the next `open_settings_modal` latches `[710.0, 730.0]`.
+    app.close_settings_modal();
+    assert!(!app.show_settings_modal);
+    assert!(!app.pending_focus_settings_viewport);
+    assert_eq!(store.load().unwrap().saved_settings_size, [710.0, 730.0]);
+
+    app.open_settings_modal(Some(SettingsTab::Ocr));
+    assert!(app.show_settings_modal);
+    assert_eq!(app.active_settings_tab, SettingsTab::Ocr);
+    assert_eq!(app.settings_viewport_open_initial_size, [710.0, 730.0]);
+
+    // 4. Hiding main window to tray while Settings is open tears down Settings (`show_settings_modal == false`)
+    //    while preserving `active_settings_tab` and persisting any new resize.
+    let tray_resize_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(650.0, 610.0));
+    let mut raw_tray_resize = egui::RawInput {
+        screen_rect: Some(tray_resize_rect),
+        ..Default::default()
+    };
+    raw_tray_resize
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .inner_rect = Some(tray_resize_rect);
+    let _ = ctx.run(raw_tray_resize, |ctx| {
+        app.render_settings_viewport_root(ctx);
+    });
+    assert_eq!(app.config.saved_settings_size, [650.0, 610.0]);
+
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.hide_window_to_tray(ctx);
+    });
+    assert!(
+        !app.show_settings_modal,
+        "hide_window_to_tray must close immediate child Settings viewport in the same pass"
+    );
+    assert!(!app.pending_focus_settings_viewport);
+    assert_eq!(app.active_settings_tab, SettingsTab::Ocr);
+    assert_eq!(store.load().unwrap().saved_settings_size, [650.0, 610.0]);
+}
+
+#[test]
+fn standalone_settings_viewport_hotkey_recording_close_interception_always_on_top_and_root_shortcuts()
+{
+    use std::sync::atomic::AtomicU64;
+
+    static VP_INPUT_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = VP_INPUT_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_settings_vp_input_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir).unwrap();
+    let settings_ctx = egui::Context::default();
+    settings_ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &settings_ctx,
+        AppConfig::default(),
+        Some(store.clone()),
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    let vp_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(580.0, 580.0));
+
+    // 1. Hotkey recording inside focused Settings OS viewport records Alt + Shift + K,
+    //    clears `recording_hotkey`, and persists to `config.json`.
+    app.open_settings_modal(Some(SettingsTab::AppearanceTray));
+    app.pending_focus_settings_viewport = false;
+    app.recording_hotkey = Some(HotkeySlot::ToggleWindow);
+
+    let alt_shift_k = egui::Event::Key {
+        key: Key::K,
+        physical_key: Some(Key::K),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers {
+            alt: true,
+            shift: true,
+            ..Modifiers::NONE
+        },
+    };
+    let _ = settings_ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp_rect),
+            events: vec![alt_shift_k],
+            ..Default::default()
+        },
+        |ctx| {
+            app.render_settings_viewport_root(ctx);
+        },
+    );
+    assert_eq!(app.recording_hotkey, None);
+    let expected_binding = HotkeyBinding {
+        enabled: true,
+        ctrl: false,
+        alt: true,
+        shift: true,
+        win: false,
+        vk: Some(0x4B),
+    };
+    assert_eq!(app.config.toggle_window_hotkey, expected_binding);
+    assert_eq!(
+        app.config.toggle_window_hotkey.format_display(),
+        "Alt + Shift + K"
+    );
+    assert_eq!(
+        store.load().unwrap().toggle_window_hotkey,
+        expected_binding
+    );
+
+    // 2. Clicking the AlwaysOnTop checkbox inside Settings propagates `WindowLevel::AlwaysOnTop` to `ViewportId::ROOT`.
+    assert!(!app.config.always_on_top);
+    let _ = settings_ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp_rect),
+            ..Default::default()
+        },
+        |ctx| {
+            app.render_settings_viewport_root(ctx);
+        },
+    );
+    let aot_center = read_test_settings_viewport_metrics(&settings_ctx)
+        .always_on_top_checkbox_rect
+        .center();
+    let _ = settings_ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp_rect),
+            events: vec![
+                egui::Event::PointerMoved(aot_center),
+                egui::Event::PointerButton {
+                    pos: aot_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ctx| {
+            app.render_settings_viewport_root(ctx);
+        },
+    );
+    let aot_out = settings_ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp_rect),
+            events: vec![
+                egui::Event::PointerMoved(aot_center),
+                egui::Event::PointerButton {
+                    pos: aot_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ctx| {
+            app.render_settings_viewport_root(ctx);
+        },
+    );
+    assert!(app.config.always_on_top);
+    assert!(store.load().unwrap().always_on_top);
+    assert!(
+        aot_out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::WindowLevel(
+                egui::WindowLevel::AlwaysOnTop
+            )),
+        "Expected AlwaysOnTop toggle inside Settings to forward WindowLevel::AlwaysOnTop to ViewportId::ROOT"
+    );
+
+    // 3. `render_settings_viewport_root` intercepts `ViewportEvent::Close` (`close_requested()`)
+    //    by flushing text drafts and setting `app.show_settings_modal = false`.
+    app.region_draft = "  westus2  ".to_string();
+    let mut raw_close = egui::RawInput {
+        screen_rect: Some(vp_rect),
+        ..Default::default()
+    };
+    raw_close
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let _ = settings_ctx.run(raw_close, |ctx| {
+        app.render_settings_viewport_root(ctx);
+    });
+    assert!(!app.show_settings_modal);
+    assert_eq!(app.config.azure_region, "westus2");
+    assert_eq!(store.load().unwrap().azure_region, "westus2");
+
+    // 4. Main-window `Esc` (cancel row replace) and `Ctrl+Z` (undo row delete) remain active
+    //    when `!ctx.embed_viewports()`, `show_settings_modal == true`, and `recording_hotkey.is_none()`.
+    let desktop_ctx = egui::Context::default();
+    desktop_ctx.set_embed_viewports(false);
+    assert!(!desktop_ctx.embed_viewports());
+    app.applied_font_key = None;
+    app.applied_theme_key = None;
+    app.set_history_retain_mode(true);
+    app.set_list_edit_mode(true);
+    let row_id = app.history_log.push(HistoryEntryKind::OcrOnly {
+        extracted_text: "Desktop multi-viewport row".to_string(),
+        source: OcrSourceKind::GlobalHotkey,
+    });
+    app.open_settings_modal(Some(SettingsTab::AppearanceTray));
+    app.toggle_redo_history_entry(&desktop_ctx, row_id);
+    assert_eq!(app.pending_replace_entry_id, Some(row_id));
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let main_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 480.0));
+    let _ = desktop_ctx.run(
+        egui::RawInput {
+            screen_rect: Some(main_rect),
+            events: vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ctx| {
+            eframe::App::update(&mut app, ctx, &mut frame);
+        },
+    );
+    assert_eq!(
+        app.pending_replace_entry_id, None,
+        "Main-window Esc must cancel armed row replacement when !ctx.embed_viewports()"
+    );
+
+    app.delete_history_entry(row_id);
+    assert!(app.last_deleted_entry.is_some());
+    desktop_ctx.memory_mut(|m| m.surrender_focus(Id::new(INPUT_TEXT_EDIT_ID)));
+    let _ = desktop_ctx.run(
+        egui::RawInput {
+            screen_rect: Some(main_rect),
+            ..Default::default()
+        },
+        |ctx| {
+            eframe::App::update(&mut app, ctx, &mut frame);
+        },
+    );
+    let _ = desktop_ctx.run(
+        egui::RawInput {
+            screen_rect: Some(main_rect),
+            events: vec![egui::Event::Key {
+                key: Key::Z,
+                physical_key: Some(Key::Z),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            }],
+            ..Default::default()
+        },
+        |ctx| {
+            eframe::App::update(&mut app, ctx, &mut frame);
+        },
+    );
+    assert!(
+        app.last_deleted_entry.is_none() && app.history_log.len() == 1,
+        "Main-window Ctrl+Z must restore deleted row when !ctx.embed_viewports()"
     );
 }

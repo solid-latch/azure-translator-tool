@@ -28,14 +28,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, HWND_TOPMOST, IDC_CROSS, IsIconic, IsWindowVisible,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumThreadWindows,
+    GWL_STYLE, GWLP_USERDATA, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowLongW,
+    GetWindowThreadProcessId, HWND_TOPMOST, IDC_CROSS, IsIconic, IsWindow, IsWindowVisible,
     LoadCursorW, MSG, PostQuitMessage, RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_SHOWWINDOW,
-    SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TranslateMessage, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_CAPTION,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::i18n::{self, UiLocale};
@@ -225,12 +226,20 @@ impl CaptureController {
         let was_main_visible = !main_hwnd.is_null()
             && unsafe { IsWindowVisible(main_hwnd) } != 0
             && unsafe { IsIconic(main_hwnd) } == 0;
+        let evacuated_siblings =
+            unsafe { collect_visible_ui_thread_sibling_windows(self.main_hwnd_raw) };
 
-        // Option 1-A: Evacuate main window when visible so underlying target apps are uncovered.
-        if was_main_visible {
+        // Option 1-A: Evacuate main window and any visible titled sibling winit windows (e.g. Settings)
+        // on the UI thread so underlying target apps are uncovered.
+        if was_main_visible || !evacuated_siblings.is_empty() {
             self.window_hidden.store(true, Ordering::SeqCst);
             unsafe {
-                ShowWindow(main_hwnd, SW_HIDE);
+                if was_main_visible {
+                    ShowWindow(main_hwnd, SW_HIDE);
+                }
+                for &sib_hwnd in &evacuated_siblings {
+                    ShowWindow(hwnd_from_raw(sib_hwnd), SW_HIDE);
+                }
             }
             if delay_secs == 0 {
                 thread::sleep(Duration::from_millis(75));
@@ -253,7 +262,12 @@ impl CaptureController {
                     || esc_down
                 {
                     self.update_tray_countdown_sync(0);
-                    self.finish_canceled(main_hwnd, was_main_visible, source);
+                    self.finish_canceled(
+                        main_hwnd,
+                        was_main_visible,
+                        &evacuated_siblings,
+                        source,
+                    );
                     return;
                 }
 
@@ -272,6 +286,11 @@ impl CaptureController {
         }
 
         if self.exit_requested.load(Ordering::SeqCst) {
+            if !evacuated_siblings.is_empty() {
+                unsafe {
+                    restore_evacuated_sibling_windows(&evacuated_siblings);
+                }
+            }
             return;
         }
 
@@ -283,6 +302,7 @@ impl CaptureController {
             } => {
                 unsafe {
                     safe_wake_main_hwnd(main_hwnd);
+                    restore_evacuated_sibling_windows(&evacuated_siblings);
                 }
                 self.window_hidden.store(false, Ordering::SeqCst);
                 let _ = self.evt_tx.send(CaptureOutcomeEvent::Captured {
@@ -296,11 +316,12 @@ impl CaptureController {
                 }
             }
             OverlayOutcome::Canceled => {
-                self.finish_canceled(main_hwnd, was_main_visible, source);
+                self.finish_canceled(main_hwnd, was_main_visible, &evacuated_siblings, source);
             }
             OverlayOutcome::Failed(error) => {
                 unsafe {
                     safe_wake_main_hwnd(main_hwnd);
+                    restore_evacuated_sibling_windows(&evacuated_siblings);
                 }
                 self.window_hidden.store(false, Ordering::SeqCst);
                 let _ = self
@@ -313,10 +334,17 @@ impl CaptureController {
         }
     }
 
-    fn finish_canceled(&self, main_hwnd: HWND, was_main_visible: bool, source: OcrTriggerSource) {
+    fn finish_canceled(
+        &self,
+        main_hwnd: HWND,
+        was_main_visible: bool,
+        evacuated_siblings: &[isize],
+        source: OcrTriggerSource,
+    ) {
         if was_main_visible {
             unsafe {
                 safe_wake_main_hwnd(main_hwnd);
+                restore_evacuated_sibling_windows(evacuated_siblings);
             }
             self.window_hidden.store(false, Ordering::SeqCst);
             let _ = self.evt_tx.send(CaptureOutcomeEvent::Canceled {
@@ -326,9 +354,70 @@ impl CaptureController {
             unsafe {
                 request_repaint_if_visible(main_hwnd, &self.egui_ctx);
             }
+        } else if !evacuated_siblings.is_empty() {
+            unsafe {
+                restore_evacuated_sibling_windows(evacuated_siblings);
+            }
+            self.window_hidden.store(false, Ordering::SeqCst);
+            unsafe {
+                request_repaint_if_visible(main_hwnd, &self.egui_ctx);
+            }
         }
-        // CRITICAL: When `was_main_visible == false` (triggered from hidden tray/hotkey), keep `main_hwnd`
-        // hidden in the tray and NEVER call `egui_ctx.request_repaint()` so idle CPU stays at 0%.
+        // CRITICAL: When `was_main_visible == false` and no sibling windows were evacuated (triggered
+        // from hidden tray/hotkey), keep `main_hwnd` hidden in the tray and NEVER call
+        // `egui_ctx.request_repaint()` so idle CPU stays at 0%.
+    }
+}
+
+struct SiblingEnumContext {
+    main_hwnd: isize,
+    siblings: Vec<isize>,
+}
+
+unsafe extern "system" fn enum_ui_thread_sibling_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = unsafe { &mut *(lparam as *mut SiblingEnumContext) };
+    let raw = hwnd as isize;
+    if raw != 0
+        && raw != ctx.main_hwnd
+        && unsafe { IsWindowVisible(hwnd) } != 0
+        && (unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_CAPTION) != 0
+    {
+        ctx.siblings.push(raw);
+    }
+    1
+}
+
+unsafe fn collect_visible_ui_thread_sibling_windows(main_hwnd: isize) -> Vec<isize> {
+    let main_ptr = hwnd_from_raw(main_hwnd);
+    if main_ptr.is_null() {
+        return Vec::new();
+    }
+    let ui_thread_id = unsafe { GetWindowThreadProcessId(main_ptr, null_mut()) };
+    if ui_thread_id == 0 {
+        return Vec::new();
+    }
+    let mut ctx = SiblingEnumContext {
+        main_hwnd,
+        siblings: Vec::new(),
+    };
+    unsafe {
+        EnumThreadWindows(
+            ui_thread_id,
+            Some(enum_ui_thread_sibling_proc),
+            (&mut ctx as *mut SiblingEnumContext) as LPARAM,
+        );
+    }
+    ctx.siblings
+}
+
+unsafe fn restore_evacuated_sibling_windows(siblings: &[isize]) {
+    for &sib_hwnd in siblings {
+        let ptr = hwnd_from_raw(sib_hwnd);
+        if !ptr.is_null() && unsafe { IsWindow(ptr) } != 0 {
+            unsafe {
+                ShowWindow(ptr, SW_SHOWNOACTIVATE);
+            }
+        }
     }
 }
 

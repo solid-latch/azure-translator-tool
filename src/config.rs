@@ -16,6 +16,9 @@ pub const DEFAULT_AZURE_ENDPOINT: &str = "https://api.cognitive.microsofttransla
 pub const DEFAULT_FONT_FAMILY: &str = "メイリオ";
 pub const MIN_WINDOW_WIDTH: f32 = 520.0;
 pub const MIN_WINDOW_HEIGHT: f32 = 360.0;
+pub const SETTINGS_MIN_WINDOW_WIDTH: f32 = 520.0;
+pub const SETTINGS_MIN_WINDOW_HEIGHT: f32 = 380.0;
+pub const DEFAULT_SETTINGS_WINDOW_SIZE: [f32; 2] = [580.0, 580.0];
 pub const SPLIT_RATIO_MIN: f32 = 0.20;
 pub const SPLIT_RATIO_MAX: f32 = 0.80;
 pub const FONT_SIZE_MIN: f32 = 12.0;
@@ -172,6 +175,10 @@ fn default_target_lang() -> String {
     DEFAULT_UI_LANGUAGE.to_string()
 }
 
+fn default_saved_settings_size() -> [f32; 2] {
+    DEFAULT_SETTINGS_WINDOW_SIZE
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -197,6 +204,8 @@ pub struct AppConfig {
     pub auto_resize_window: bool,
     pub saved_lr_size: [f32; 2],
     pub saved_tb_size: [f32; 2],
+    #[serde(default = "default_saved_settings_size")]
+    pub saved_settings_size: [f32; 2],
     pub font_family: String,
     pub unify_latin_font: bool,
     pub font_size: f32,
@@ -234,6 +243,7 @@ impl Default for AppConfig {
             auto_resize_window: true,
             saved_lr_size: [1060.0, 660.0],
             saved_tb_size: [540.0, 660.0],
+            saved_settings_size: DEFAULT_SETTINGS_WINDOW_SIZE,
             font_family: DEFAULT_FONT_FAMILY.to_string(),
             unify_latin_font: true,
             font_size: 15.0,
@@ -319,6 +329,18 @@ impl AppConfig {
             clamp_or_default(self.saved_tb_size[0], MIN_WINDOW_WIDTH, 7680.0, 540.0);
         self.saved_tb_size[1] =
             clamp_or_default(self.saved_tb_size[1], MIN_WINDOW_HEIGHT, 4320.0, 660.0);
+        self.saved_settings_size[0] = clamp_or_default(
+            self.saved_settings_size[0],
+            SETTINGS_MIN_WINDOW_WIDTH,
+            7680.0,
+            DEFAULT_SETTINGS_WINDOW_SIZE[0],
+        );
+        self.saved_settings_size[1] = clamp_or_default(
+            self.saved_settings_size[1],
+            SETTINGS_MIN_WINDOW_HEIGHT,
+            4320.0,
+            DEFAULT_SETTINGS_WINDOW_SIZE[1],
+        );
 
         let trimmed_font = self.font_family.trim();
         if trimmed_font.is_empty() {
@@ -1019,5 +1041,62 @@ mod tests {
         assert!(!raw_json.to_ascii_lowercase().contains("api_key"));
         assert!(!raw_json.to_ascii_lowercase().contains("subscription"));
         assert_eq!(store.load().unwrap().app_language, UiLocale::En);
+    }
+
+    #[test]
+    fn saved_settings_size_defaults_round_trips_and_clamps_bounds() {
+        assert_eq!(DEFAULT_SETTINGS_WINDOW_SIZE, [580.0, 580.0]);
+        assert!((SETTINGS_MIN_WINDOW_WIDTH - 520.0).abs() < f32::EPSILON);
+        assert!((SETTINGS_MIN_WINDOW_HEIGHT - 380.0).abs() < f32::EPSILON);
+        assert_eq!(AppConfig::default().saved_settings_size, [580.0, 580.0]);
+
+        let tmp = TempTestDir::new("saved_settings_size");
+        let store = ConfigStore::with_dir(tmp.0.clone()).unwrap();
+
+        // 1. Legacy JSON omitting `saved_settings_size` defaults to `[580.0, 580.0]`.
+        fs::write(
+            store.config_path(),
+            r#"{"dark_mode": true, "azure_region": "japaneast"}"#,
+        )
+        .unwrap();
+        let legacy = store.load().unwrap();
+        assert_eq!(legacy.saved_settings_size, [580.0, 580.0]);
+
+        // 2. Custom valid size round-trips cleanly with zero secret or transient UI leakage.
+        let custom = AppConfig {
+            saved_settings_size: [720.0, 740.0],
+            ..AppConfig::default()
+        };
+        store.save(&custom).unwrap();
+        let raw_json = fs::read_to_string(store.config_path()).unwrap();
+        assert!(!raw_json.to_ascii_lowercase().contains("api_key"));
+        assert!(!raw_json.contains("active_settings_tab"));
+        assert!(!raw_json.contains("SettingsTab"));
+        assert_eq!(store.load().unwrap().saved_settings_size, [720.0, 740.0]);
+
+        // 3. Sub-minimum, huge, and non-finite dimensions clamp cleanly via `sanitize()`.
+        let sub_min = AppConfig {
+            saved_settings_size: [320.0, 240.0],
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(
+            sub_min.saved_settings_size,
+            [SETTINGS_MIN_WINDOW_WIDTH, SETTINGS_MIN_WINDOW_HEIGHT]
+        );
+
+        let huge = AppConfig {
+            saved_settings_size: [19999.0, 19999.0],
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(huge.saved_settings_size, [7680.0, 4320.0]);
+
+        let non_finite = AppConfig {
+            saved_settings_size: [f32::NAN, f32::INFINITY],
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(non_finite.saved_settings_size, DEFAULT_SETTINGS_WINDOW_SIZE);
     }
 }

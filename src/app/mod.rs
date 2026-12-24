@@ -54,7 +54,10 @@ use std::sync::atomic::Ordering;
 #[cfg(test)]
 use crate::alignment::build_sentence_cards;
 #[cfg(test)]
-use crate::config::HotkeyBinding;
+use crate::config::{
+    DEFAULT_SETTINGS_WINDOW_SIZE, HotkeyBinding, SETTINGS_MIN_WINDOW_HEIGHT,
+    SETTINGS_MIN_WINDOW_WIDTH,
+};
 #[cfg(test)]
 use crate::history::{
     DictionarySummaryGroup, HistoryEntryKind, extract_entry_redo_input_text,
@@ -91,6 +94,12 @@ const SETTINGS_GRID_COL_GAP: f32 = 12.0;
 const SETTINGS_GRID_ROW_GAP: f32 = 10.0;
 const SETTINGS_API_TOGGLE_BTN_WIDTH: f32 = 54.0;
 const INPUT_HEADER_OCR_COMBO_WIDTH: f32 = 88.0;
+
+pub(crate) const SETTINGS_VIEWPORT_ID_STR: &str = "settings_viewport";
+
+pub(crate) fn settings_viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(SETTINGS_VIEWPORT_ID_STR)
+}
 
 const CJK_FALLBACK_FONT_GROUPS: &[(&str, &[&str])] = &[
     ("fallback_zh_cn", &["msyh.ttc", "simsun.ttc"]),
@@ -264,6 +273,8 @@ pub struct TranslatorApp {
     active_conn_test_id: Option<u64>,
 
     show_settings_modal: bool,
+    pub(crate) settings_viewport_open_initial_size: [f32; 2],
+    pub(crate) pending_focus_settings_viewport: bool,
     pub(crate) active_settings_tab: SettingsTab,
     pub(super) settings_lang_search_query: String,
     pub(super) settings_selected_priority_lang: Option<String>,
@@ -382,6 +393,7 @@ impl TranslatorApp {
         let endpoint_draft = sanitized_config.azure_endpoint.clone();
         let region_draft = sanitized_config.azure_region.clone();
         let ocr_manifest_url_draft = sanitized_config.ocr_manifest_url.clone();
+        let settings_viewport_open_initial_size = sanitized_config.saved_settings_size;
         let initial_used = quota_store
             .as_ref()
             .map(|q| q.usage().used_chars)
@@ -437,6 +449,8 @@ impl TranslatorApp {
             active_query_id: None,
             active_conn_test_id: None,
             show_settings_modal: false,
+            settings_viewport_open_initial_size,
+            pending_focus_settings_viewport: false,
             active_settings_tab: SettingsTab::default(),
             settings_lang_search_query: String::new(),
             settings_selected_priority_lang: None,
@@ -775,22 +789,38 @@ impl TranslatorApp {
     }
 
     pub(crate) fn open_settings_modal(&mut self, target_tab: Option<SettingsTab>) {
+        let was_open = self.show_settings_modal;
+        if !was_open {
+            self.settings_viewport_open_initial_size = self.config.saved_settings_size;
+        }
         let dest_tab = target_tab.unwrap_or(self.active_settings_tab);
-        if self.show_settings_modal && dest_tab != self.active_settings_tab {
+        if was_open && dest_tab != self.active_settings_tab {
             self.flush_settings_text_drafts();
             self.cleanup_settings_transient_substates();
         }
         self.active_settings_tab = dest_tab;
-        if !self.show_settings_modal || dest_tab == SettingsTab::Ocr {
+        if !was_open || dest_tab == SettingsTab::Ocr {
             self.refresh_ocr_model_status();
         }
         self.show_settings_modal = true;
+        self.pending_focus_settings_viewport = true;
     }
 
     pub(crate) fn close_settings_modal(&mut self) {
-        self.flush_settings_text_drafts();
+        let flushed = self.flush_settings_text_drafts();
         self.cleanup_settings_transient_substates();
+        let size_changed = (self.config.saved_settings_size[0]
+            - self.settings_viewport_open_initial_size[0])
+            .abs()
+            > 0.5
+            || (self.config.saved_settings_size[1] - self.settings_viewport_open_initial_size[1])
+                .abs()
+                > 0.5;
+        if !flushed && size_changed {
+            self.save_config();
+        }
         self.show_settings_modal = false;
+        self.pending_focus_settings_viewport = false;
     }
 
     fn save_config(&mut self) {
@@ -987,11 +1017,12 @@ impl eframe::App for TranslatorApp {
             self.drag_ghost_anchor = None;
         }
 
+        let embedded_modal_blocks_root = self.show_settings_modal && ctx.embed_viewports();
         if self.recording_hotkey.is_some() {
             ctx.input_mut(|i| {
                 self.handle_hotkey_recording_input(&mut i.events);
             });
-        } else if !self.show_settings_modal && !egui::DragAndDrop::has_any_payload(ctx) {
+        } else if !embedded_modal_blocks_root && !egui::DragAndDrop::has_any_payload(ctx) {
             if self.pending_replace_entry_id.is_some()
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
             {

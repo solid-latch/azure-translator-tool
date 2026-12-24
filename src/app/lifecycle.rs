@@ -232,8 +232,12 @@ impl TranslatorApp {
     }
 
     pub(super) fn hide_window_to_tray(&mut self, ctx: &egui::Context) {
-        self.flush_settings_text_drafts();
-        self.cleanup_settings_transient_substates();
+        if self.show_settings_modal {
+            self.close_settings_modal();
+        } else {
+            self.flush_settings_text_drafts();
+            self.cleanup_settings_transient_substates();
+        }
         self.reset_unlocked_pair_to_defaults();
         self.copy_feedback = None;
         self.window_hidden.store(true, Ordering::SeqCst);
@@ -969,8 +973,8 @@ impl TranslatorApp {
         let win32_rising_edge = win32_v_down && !self.ctrl_v_down_latched;
         self.ctrl_v_down_latched = win32_v_down;
 
-        if self.show_settings_modal
-            || self.recording_hotkey.is_some()
+        if self.recording_hotkey.is_some()
+            || (self.show_settings_modal && ctx.embed_viewports())
             || self.ocr_in_flight
             || saw_text_paste
         {

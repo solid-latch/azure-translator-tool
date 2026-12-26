@@ -977,6 +977,9 @@ mod tests {
             UiLocale::Ko,
             UiLocale::Ru,
             UiLocale::De,
+            UiLocale::Es,
+            UiLocale::PtBr,
+            UiLocale::Fr,
         ] {
             let client_loc = AzureClient::new_with_locale(locale).unwrap();
             assert_eq!(client_loc.locale, locale);

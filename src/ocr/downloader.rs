@@ -1224,12 +1224,15 @@ mod tests {
 
         srv.shutdown();
 
-        // 3. ZhHans, Ko, Ru, and De incompatible `min_app_version` interpolate localized built-in display names and v9.9.0.
+        // 3. ZhHans, Ko, Ru, De, Es, PtBr, and Fr incompatible `min_app_version` interpolate localized built-in display names and v9.9.0.
         for (locale, expected_name) in [
             (UiLocale::ZhHans, "英语 OCR (高抗噪·复杂背景)"),
             (UiLocale::Ko, "영어 OCR (고내성·복잡한 배경)"),
             (UiLocale::Ru, "Английский OCR (шумы / UI)"),
             (UiLocale::De, "Englisch-OCR (Störfest / UI)"),
+            (UiLocale::Es, "OCR Inglés (Robusto / UI)"),
+            (UiLocale::PtBr, "OCR Inglês (Robusto / UI)"),
+            (UiLocale::Fr, "OCR Anglais (Robuste / UI)"),
         ] {
             let mut future_loc = crate::ocr::manifest::builtin_en_ocrs_entry();
             future_loc.min_app_version = "9.9.0".to_string();

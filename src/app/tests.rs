@@ -8037,3 +8037,532 @@ fn ru_and_de_long_text_layout_stress_at_520px_and_language_switch_sync() {
         app.close_settings_modal();
     }
 }
+
+#[test]
+fn es_pt_br_and_fr_layout_at_520px_startup_self_heal_parity_and_language_switch_sync() {
+    use super::settings_modal::SETTINGS_MODAL_WINDOW_ID;
+    use crate::ocr::manifest::builtin_ppocr_v6_small_entry;
+    use crate::ocr::storage::{InstalledFileRecord, InstalledModelConfig, InstalledOcrModel};
+    use crate::tray::{HotkeyFailReason, TrayEvent, TraySharedSnapshot};
+    use std::sync::atomic::AtomicU64;
+
+    static ES_PT_FR_LAYOUT_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = ES_PT_FR_LAYOUT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_es_pt_fr_layout_520_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir.clone()).unwrap();
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    // 0. Canonical `"pt"` code alignment & startup self-heal parity check:
+    //    Reloading `TranslatorApp::new` with saved `app_language = UiLocale::PtBr` (`"pt"`, or `"pt-BR"`)
+    //    and `ui_language = "pt"` MUST satisfy `needs_base_lang_heal == false` and boot cleanly
+    //    with zero false-positive desync self-heal rewrite of `config.json` on disk.
+    for raw_pt_app_lang in ["pt", "pt-BR"] {
+        let sentinel_pt_json = format!(
+            "{{\n  \"app_language\": \"{raw_pt_app_lang}\",\n  \"ui_language\": \"pt\",\n  \"target_lang\": \"pt\"\n}}"
+        );
+        fs::write(store.config_path(), &sentinel_pt_json).unwrap();
+        let loaded_pt = store.load().unwrap();
+        assert_eq!(loaded_pt.app_language, UiLocale::PtBr);
+        assert_eq!(loaded_pt.app_language.code(), "pt");
+        assert_eq!(loaded_pt.ui_language, "pt");
+
+        let booted_pt = TranslatorApp::new(
+            &ctx,
+            loaded_pt,
+            Some(store.clone()),
+            None,
+            Arc::clone(&cred_store),
+            None,
+            None,
+        );
+        assert_eq!(booted_pt.config.app_language, UiLocale::PtBr);
+        assert_eq!(booted_pt.config.ui_language, "pt");
+        assert_eq!(booted_pt.target_lang, "pt");
+        assert_eq!(
+            fs::read_to_string(store.config_path()).unwrap(),
+            sentinel_pt_json,
+            "TranslatorApp::new must not trigger a desync self-heal disk rewrite when app_language={raw_pt_app_lang:?} and ui_language=\"pt\""
+        );
+    }
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            app_language: UiLocale::Ja,
+            split_orientation: SplitOrientation::TopBottom,
+            history_retain_mode: true,
+            ocr_only_mode: true,
+            font_size: 22.0,
+            toggle_window_hotkey: HotkeyBinding {
+                enabled: true,
+                ctrl: true,
+                alt: true,
+                shift: false,
+                win: false,
+                vk: Some(0x54),
+            },
+            ocr_capture_hotkey: HotkeyBinding {
+                enabled: true,
+                ctrl: true,
+                alt: true,
+                shift: true,
+                win: false,
+                vk: Some(0x22), // Ctrl + Alt + Shift + PageDown -> dynamically expands > 148.0 up to <= 190.0 px
+            },
+            active_ocr_model_id: "ppocr-v6-small".to_string(),
+            ..AppConfig::default()
+        },
+        Some(store.clone()),
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    app.installed_ocr_models.push(InstalledOcrModel {
+        model_dir: temp_dir.join("models").join("ppocr-v6-small"),
+        config: InstalledModelConfig::from_catalog_entry(
+            &builtin_ppocr_v6_small_entry(),
+            Vec::<InstalledFileRecord>::new(),
+        ),
+        total_bytes: 31_251_000,
+    });
+
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.apply_ocr_inference_result(
+            ctx,
+            OcrSourceKind::TrayMenu,
+            Ok("Romance languages 520px minimum-width OCR layout verification sample.".to_string()),
+        );
+    });
+    app.handle_tray_event(
+        &ctx,
+        TrayEvent::HotkeyStatusUpdated {
+            toggle_status: HotkeyRegStatus::Failed(HotkeyFailReason::AlreadyInUse),
+            ocr_status: HotkeyRegStatus::Failed(HotkeyFailReason::Win32Error(1409)),
+        },
+    );
+    app.input_text =
+        "Verificación de diseño a 520 px en español, português (Brasil) et français.".to_string();
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let min_main_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WINDOW_WIDTH, 360.0));
+    let min_settings_rect = Rect::from_min_size(
+        Pos2::ZERO,
+        egui::vec2(SETTINGS_MIN_WINDOW_WIDTH, 760.0),
+    );
+
+    for (locale, expected_code, expected_ocr_src_badge, expected_recording_btn) in [
+        (
+            UiLocale::Es,
+            "es",
+            "[Menú de bandeja]",
+            "Presione... (Esc)",
+        ),
+        (
+            UiLocale::PtBr,
+            "pt",
+            "[Menu da bandeja]",
+            "Pressione... (Esc)",
+        ),
+        (
+            UiLocale::Fr,
+            "fr",
+            "[Menu de notification]",
+            "Appuyez... (Esc)",
+        ),
+    ] {
+        assert_eq!(locale.primary_font_script(), LocaleFontScript::LatinCyrillic);
+        assert_eq!(
+            i18n::hotkey_recording_prompt(locale),
+            expected_recording_btn
+        );
+
+        // 1. Verify `apply_app_language_change` synchronizes `ui_language`, heals colliding
+        //    `fallback_target_lang` to `"en"`, refreshes `applied_font_key`, and relocalizes
+        //    `OcrSourceKind`, `HotkeyFailReason`, and `TraySharedSnapshot` live.
+        app.config.fallback_target_lang = expected_code.to_string();
+        app.apply_app_language_change(locale);
+
+        assert_eq!(app.config.app_language, locale);
+        assert_eq!(app.config.ui_language, expected_code);
+        assert_eq!(app.config.fallback_target_lang, "en");
+        assert_eq!(app.source_lang, "auto");
+        assert_eq!(app.target_lang, expected_code);
+        assert_eq!(
+            app.status_message,
+            i18n::status_app_language_switched(locale)
+        );
+
+        let persisted = store.load().unwrap();
+        assert_eq!(persisted.app_language, locale);
+        assert_eq!(persisted.ui_language, expected_code);
+        assert_eq!(persisted.fallback_target_lang, "en");
+
+        let snap = TraySharedSnapshot::from_config(&app.config);
+        assert_eq!(snap.app_language, locale);
+        let expected_tray_hide = i18n::tray_toggle_visibility_label(true, locale);
+        assert!(!expected_tray_hide.is_empty());
+        assert_eq!(
+            i18n::tray_toggle_visibility_label(true, snap.app_language),
+            expected_tray_hide
+        );
+        let expected_hotkey_in_use =
+            format!("▲ {}", HotkeyFailReason::AlreadyInUse.message(locale));
+        let expected_hotkey_win32 =
+            format!("▲ {}", HotkeyFailReason::Win32Error(1409).message(locale));
+        assert!(expected_hotkey_win32.contains("1409"));
+
+        // 2a. Main window at 520.0 px (`TopBottom` split orientation, `ocr_only_mode = true`,
+        //     non-empty input/result cards, 22px font): single-row non-overlapping Input header,
+        //     58.0x26.0 copy-all badge, middle dropdowns >= 130.0 px, zero horizontal overflow.
+        app.config.split_orientation = SplitOrientation::TopBottom;
+        let mut main_tb_texts = Vec::new();
+        for pass in 0..4 {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(min_main_rect),
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(&mut app, ctx, &mut frame);
+                },
+            );
+            if pass == 3 {
+                collect_painted_texts(&out.shapes, &mut main_tb_texts);
+            }
+        }
+        assert_eq!(
+            app.applied_font_key,
+            Some((AUTO_FONT_FAMILY.to_string(), true, locale))
+        );
+        assert!(
+            main_tb_texts.iter().any(|t| t == expected_ocr_src_badge),
+            "Expected {expected_ocr_src_badge} in rendered main window for {locale:?}, got {main_tb_texts:?}"
+        );
+
+        let tb_toolbar = app.last_toolbar_metrics;
+        assert!(
+            tb_toolbar.row_rect.min.x >= 0.0
+                && tb_toolbar.row_rect.max.x <= MIN_WINDOW_WIDTH + 0.5
+                && tb_toolbar.settings_gear_rect.max.x <= MIN_WINDOW_WIDTH + 0.5,
+            "{locale:?} TopBottom toolbar overflowed 520px: {tb_toolbar:?}"
+        );
+
+        let im_tb: TestInputPaneMetrics = ctx
+            .data(|d| d.get_temp(Id::new("test_input_pane_metrics")))
+            .unwrap();
+        let input_ordered = [
+            ("input_label", im_tb.input_label_rect),
+            ("char_count", im_tb.char_count_rect),
+            ("ocr_only_pill", im_tb.ocr_only_pill_rect),
+            ("play_btn", im_tb.play_btn_rect),
+            ("enter_toggle", im_tb.enter_toggle_rect),
+            ("ocr_model_combo", im_tb.ocr_model_combo_rect),
+            ("ocr_viewfinder", im_tb.ocr_viewfinder_rect),
+            ("trash_clear", im_tb.trash_clear_rect),
+        ];
+        let ref_cy = im_tb.ocr_viewfinder_rect.center().y;
+        for (name, r) in input_ordered {
+            assert!(
+                r.min.x >= 0.0 && r.max.x <= MIN_WINDOW_WIDTH + 0.5,
+                "{locale:?} TopBottom Input header widget {name} ({r:?}) overflowed 520px viewport"
+            );
+            assert!(
+                (r.center().y - ref_cy).abs() < 1.5,
+                "{locale:?} TopBottom Input header widget {name} ({r:?}) wrapped off single row"
+            );
+        }
+        for pair in input_ordered.windows(2) {
+            assert!(
+                pair[0].1.max.x <= pair[1].1.min.x + 0.5,
+                "{locale:?} TopBottom Input header widgets {} ({:?}) and {} ({:?}) overlapped at 520px",
+                pair[0].0,
+                pair[0].1,
+                pair[1].0,
+                pair[1].1
+            );
+        }
+
+        let rp_tb = read_test_result_pane_metrics(&ctx);
+        assert!(rp_tb.has_middle_language_bar);
+        assert!(
+            (rp_tb.copy_all_rect.width() - 58.0).abs() < 1e-3
+                && (rp_tb.copy_all_rect.height() - 26.0).abs() < 1e-3
+                && rp_tb.copy_all_rect.max.x <= MIN_WINDOW_WIDTH + 0.5,
+            "{locale:?} TopBottom output copy badge must preserve 58.0x26.0 within 520px: {:?}",
+            rp_tb.copy_all_rect
+        );
+        assert!(
+            rp_tb.middle_source_combo_rect.width() >= 130.0
+                && rp_tb.middle_target_combo_rect.width() >= 130.0
+                && rp_tb.middle_target_combo_rect.max.x <= rp_tb.copy_all_rect.min.x + 0.5,
+            "{locale:?} TopBottom middle dropdowns must stay >= 130.0px without overlapping copy badge at 520px: {:?} / {:?}",
+            rp_tb.middle_source_combo_rect,
+            rp_tb.middle_target_combo_rect
+        );
+
+        // 2b. Main window at 520.0 px (`LeftRight` split orientation, `ocr_only_mode = true`,
+        //     non-empty input/result cards): verify top toolbar language dropdowns and both panes
+        //     stay strictly within 520.0 px without horizontal overflow.
+        app.config.split_orientation = SplitOrientation::LeftRight;
+        for _ in 0..4 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(min_main_rect),
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(&mut app, ctx, &mut frame);
+                },
+            );
+        }
+        let lr_toolbar = app.last_toolbar_metrics;
+        assert!(lr_toolbar.has_language_pair);
+        assert!(
+            lr_toolbar.source_combo_rect.min.x >= lr_toolbar.left_cluster_right_x - 0.5
+                && lr_toolbar.source_combo_rect.max.x <= lr_toolbar.swap_btn_rect.min.x + 0.5
+                && lr_toolbar.swap_btn_rect.max.x <= lr_toolbar.target_combo_rect.min.x + 0.5
+                && lr_toolbar.target_combo_rect.max.x <= lr_toolbar.right_cluster_left_x + 0.5
+                && lr_toolbar.settings_gear_rect.max.x <= MIN_WINDOW_WIDTH + 0.5,
+            "{locale:?} LeftRight toolbar controls overlapped or overflowed 520px: {lr_toolbar:?}"
+        );
+        let im_lr: TestInputPaneMetrics = ctx
+            .data(|d| d.get_temp(Id::new("test_input_pane_metrics")))
+            .unwrap();
+        assert!(
+            im_lr.input_label_rect.min.x >= 0.0
+                && im_lr.trash_clear_rect.max.x <= MIN_WINDOW_WIDTH + 0.5,
+            "{locale:?} LeftRight Input pane overflowed 520px: {im_lr:?}"
+        );
+        let rp_lr = read_test_result_pane_metrics(&ctx);
+        assert!(!rp_lr.has_middle_language_bar);
+        assert!(
+            rp_lr.copy_all_rect.min.x >= 0.0
+                && rp_lr.copy_all_rect.max.x <= MIN_WINDOW_WIDTH + 0.5,
+            "{locale:?} LeftRight Result pane copy badge overflowed 520px: {:?}",
+            rp_lr.copy_all_rect
+        );
+        app.config.split_orientation = SplitOrientation::TopBottom;
+
+        // 3. Render all 4 tabs of the 520.0 px Settings window across 10 consecutive frames
+        //    and multiple DPI scales (1.0, 1.25, 1.5, 2.0), including active hotkey recording mode,
+        //    verifying zero horizontal window width creep (<= 520.0 + 0.5 px) and dynamic hotkey
+        //    button width clamped to 148.0..=190.0 px.
+        app.ocr_manifest_fetch_in_flight = false;
+        app.active_ocr_download = None;
+        app.active_conn_test_id = None;
+
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let mut all_col2_x = Vec::new();
+            for tab in SettingsTab::ALL {
+                let vp_ctx = egui::Context::default();
+                vp_ctx.options_mut(|o| o.warn_on_id_clash = true);
+                app.open_settings_modal(Some(tab));
+                app.pending_focus_settings_viewport = false;
+                app.recording_hotkey = if tab == SettingsTab::AppearanceTray {
+                    Some(HotkeySlot::ToggleWindow)
+                } else {
+                    None
+                };
+                app.applied_font_key = None;
+                app.applied_theme_key = None;
+                app.sync_fonts_and_visuals(&vp_ctx);
+                vp_ctx.all_styles_mut(|s| s.animation_time = 0.0);
+
+                let mut baseline_card_rects: Option<Vec<Rect>> = None;
+                let mut tab_texts = Vec::new();
+
+                for frame_idx in 0..10 {
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(min_settings_rect),
+                        ..Default::default()
+                    };
+                    let vp_info = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+                    vp_info.native_pixels_per_point = Some(ppp);
+                    vp_info.inner_rect = Some(min_settings_rect);
+                    vp_info.minimized = Some(false);
+
+                    let out = vp_ctx.run(raw, |ctx| {
+                        app.render_settings_viewport_root(ctx);
+                    });
+                    if frame_idx == 9 {
+                        collect_painted_texts(&out.shapes, &mut tab_texts);
+                    }
+
+                    let m = read_test_settings_viewport_metrics(&vp_ctx);
+                    assert!(
+                        app.config.saved_settings_size[0] <= 520.0 + 0.5
+                            && (app.config.saved_settings_size[0] - 520.0).abs() < 1e-3,
+                        "Settings saved width crept at 520px (locale={locale:?}, ppp={ppp}, tab={tab:?}): {:?}",
+                        app.config.saved_settings_size
+                    );
+                    assert_eq!(m.tab_rects.len(), 4);
+                    assert!(
+                        m.tab_rects[3].right() <= 520.0 + 0.5,
+                        "Rightmost Settings tab overflowed 520px (locale={locale:?}, ppp={ppp}): {:?}",
+                        m.tab_rects
+                    );
+                    for i in 0..3 {
+                        assert!(
+                            m.tab_rects[i].right() + 5.0 <= m.tab_rects[i + 1].left(),
+                            "Settings tabs overlapped at 520px (locale={locale:?}, ppp={ppp}): {:?}",
+                            m.tab_rects
+                        );
+                    }
+                    for cr in &m.card_rects {
+                        assert!(
+                            cr.max.x <= 520.0 - 13.5,
+                            "Card overflowed 520px Settings window (locale={locale:?}, ppp={ppp}, tab={tab:?}): {cr:?}"
+                        );
+                    }
+
+                    if tab == SettingsTab::AppearanceTray {
+                        assert_eq!(m.hotkey_btn_rects.len(), 2);
+                        for (slot_idx, btn_rect) in m.hotkey_btn_rects.iter().enumerate() {
+                            assert!(
+                                btn_rect.width() >= 148.0 - 0.5
+                                    && btn_rect.width() <= 190.0 + 0.5
+                                    && btn_rect.height() >= 25.5
+                                    && btn_rect.height() <= 28.0
+                                    && btn_rect.max.x <= m.card_rects[1].max.x - 15.0,
+                                "Hotkey capture button {slot_idx} out of 148..=190px or overflowed card (locale={locale:?}, ppp={ppp}): {btn_rect:?}"
+                            );
+                        }
+                        assert!(
+                            m.hotkey_btn_rects[1].width() > 148.0,
+                            "Expected long hotkey label on slot 1 to expand dynamically above 148.0px (clamped <= 190.0px), got {:?}",
+                            m.hotkey_btn_rects[1]
+                        );
+                    }
+
+                    if tab == SettingsTab::TranslationLanguage && frame_idx >= 3 {
+                        assert!(
+                            m.priority_list_frame_rect.min.x >= m.card_rects[0].min.x
+                                && m.available_list_frame_rect.max.x <= m.card_rects[0].max.x
+                                && m.add_lang_btn_rect.width() <= m.center_actions_col_rect.width() + 0.5
+                                && m.remove_lang_btn_rect.width() <= m.center_actions_col_rect.width() + 0.5,
+                            "Tab 2 dual-list overflowed 520px card (locale={locale:?}, ppp={ppp}): prio={:?}, center={:?}, avail={:?}",
+                            m.priority_list_frame_rect,
+                            m.center_actions_col_rect,
+                            m.available_list_frame_rect
+                        );
+                    }
+
+                    if tab == SettingsTab::Ocr && frame_idx >= 3 {
+                        assert!(
+                            m.ocr_catalog_check_btn_rect.max.x <= m.card_rects[0].max.x - 15.0,
+                            "Tab 3 catalog check button overflowed 520px card (locale={locale:?}, ppp={ppp}): {:?}",
+                            m.ocr_catalog_check_btn_rect
+                        );
+                    }
+
+                    if tab == SettingsTab::ApiQuota && frame_idx >= 3 {
+                        assert!(
+                            m.api_toggle_btn_rect.max.x <= m.card_rects[0].max.x - 15.0
+                                && (m.api_toggle_btn_rect.max.x - m.endpoint_rect.max.x).abs()
+                                    <= 1.5,
+                            "Tab 4 API toggle button misaligned or overflowed 520px card (locale={locale:?}, ppp={ppp}): toggle={:?}, endpoint={:?}",
+                            m.api_toggle_btn_rect,
+                            m.endpoint_rect
+                        );
+                    }
+
+                    if frame_idx == 2 {
+                        baseline_card_rects = Some(m.card_rects.clone());
+                    } else if frame_idx >= 3 {
+                        let base = baseline_card_rects.as_ref().unwrap();
+                        assert_eq!(m.card_rects.len(), base.len());
+                        for (c_rect, b_rect) in m.card_rects.iter().zip(base.iter()) {
+                            assert_eq!(
+                                (c_rect.min.x - b_rect.min.x).abs()
+                                    + (c_rect.width() - b_rect.width()).abs(),
+                                0.0,
+                                "Settings card horizontal width crept on frame {frame_idx} (locale={locale:?}, ppp={ppp}, tab={tab:?}): {b_rect:?} -> {c_rect:?}"
+                            );
+                        }
+                    }
+
+                    if frame_idx == 9 {
+                        all_col2_x.extend_from_slice(&m.col2_left_x);
+                    }
+                }
+
+                if tab == SettingsTab::AppearanceTray {
+                    assert!(
+                        tab_texts.iter().any(|t| t == expected_recording_btn),
+                        "Missing active recording prompt {expected_recording_btn:?} in {locale:?} (ppp={ppp}): {tab_texts:?}"
+                    );
+                    assert!(
+                        tab_texts.iter().any(|t| t == &expected_hotkey_in_use),
+                        "Missing localized AlreadyInUse badge in {locale:?} (ppp={ppp}): {tab_texts:?}"
+                    );
+                    assert!(
+                        tab_texts.iter().any(|t| t == &expected_hotkey_win32),
+                        "Missing localized Win32Error(1409) badge in {locale:?} (ppp={ppp}): {tab_texts:?}"
+                    );
+                }
+            }
+
+            assert_eq!(all_col2_x.len(), 7);
+            for &x in &all_col2_x[1..] {
+                assert!(
+                    (all_col2_x[0] - x).abs() < 1.0,
+                    "Settings column 2 misaligned at 520px (locale={locale:?}, ppp={ppp}): {all_col2_x:?}"
+                );
+            }
+        }
+
+        app.recording_hotkey = None;
+
+        // Also verify embedded `egui::Window` Settings mode exhibits 0.0 px width creep across 10 frames.
+        let win_ctx = egui::Context::default();
+        win_ctx.options_mut(|o| o.warn_on_id_clash = true);
+        app.applied_font_key = None;
+        app.applied_theme_key = None;
+        app.sync_fonts_and_visuals(&win_ctx);
+        win_ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let embed_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(960.0, 760.0));
+        let mut win_widths = [0.0_f32; 10];
+        for slot in &mut win_widths {
+            let _ = win_ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(embed_rect),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.render_settings_modal(ctx);
+                },
+            );
+            *slot = win_ctx
+                .memory(|m| m.area_rect(Id::new(SETTINGS_MODAL_WINDOW_ID)))
+                .unwrap()
+                .width();
+        }
+        for &w in &win_widths[3..] {
+            assert_eq!(
+                (w - win_widths[2]).abs(),
+                0.0,
+                "Embedded Settings window width drifted in {locale:?}: {win_widths:?}"
+            );
+        }
+
+        app.close_settings_modal();
+    }
+}

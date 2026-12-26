@@ -596,6 +596,18 @@ mod tests {
             format_entry_ghost_preview_text_locale(entry, UiLocale::De),
             "(Leere Zeile)"
         );
+        assert_eq!(
+            format_entry_ghost_preview_text_locale(entry, UiLocale::Es),
+            "(Fila vacía)"
+        );
+        assert_eq!(
+            format_entry_ghost_preview_text_locale(entry, UiLocale::PtBr),
+            "(Linha vazia)"
+        );
+        assert_eq!(
+            format_entry_ghost_preview_text_locale(entry, UiLocale::Fr),
+            "(Ligne vide)"
+        );
         match &entry.kind {
             HistoryEntryKind::OcrOnly { source, .. } => {
                 assert_eq!(source.label(UiLocale::Ja), "トレイメニュー");
@@ -604,6 +616,9 @@ mod tests {
                 assert_eq!(source.label(UiLocale::Ko), "트레이 메뉴");
                 assert_eq!(source.label(UiLocale::Ru), "Меню трея");
                 assert_eq!(source.label(UiLocale::De), "Tray-Menü");
+                assert_eq!(source.label(UiLocale::Es), "Menú de bandeja");
+                assert_eq!(source.label(UiLocale::PtBr), "Menu da bandeja");
+                assert_eq!(source.label(UiLocale::Fr), "Menu de notification");
             }
             _ => panic!("Expected OcrOnly entry"),
         }

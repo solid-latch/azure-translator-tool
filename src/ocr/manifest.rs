@@ -1030,6 +1030,105 @@ pub fn localized_builtin_ocr_meta(
             }),
             _ => None,
         },
+        UiLocale::Es => match model_id {
+            "en-ocrs" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "OCR Inglés (Robusto / UI)",
+                short_label: "EN robusto",
+                description: "Modelo estándar para inglés y alfabeto latino, resistente a fondos complejos e interfaces de juegos",
+            }),
+            "ppocr-v6-tiny" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Rápido Multi-49 (PP-OCRv6 Tiny)",
+                short_label: "Rápido 49",
+                description: "Modelo ultraligero y rápido para 49 idiomas como inglés, europeos y chino (~6,3 MB, sin japonés)",
+            }),
+            "ppocr-v6-small" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Estándar Multi-50 (PP-OCRv6 Small, JA)",
+                short_label: "Multi 50",
+                description: "Modelo estándar para 50 idiomas, incluidos japonés, inglés, europeos y chino (~31,3 MB)",
+            }),
+            "ppocr-v5-korean" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Coreano + Inglés (PP-OCRv5 Korean)",
+                short_label: "Cor.+Ingl",
+                description: "Modelo especializado de alta precisión para coreano (Hangul) y texto alfanumérico (~18,3 MB)",
+            }),
+            "ppocr-v5-eslav" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Ruso + Inglés (PP-OCRv5 East Slavic)",
+                short_label: "Rus.+Ingl",
+                description: "Modelo especializado para ruso, ucraniano y bielorruso (cirílico) y texto alfanumérico (~12,7 MB)",
+            }),
+            "manga-ocr-2025" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Japonés Vertical / Manga (manga-ocr 2025)",
+                short_label: "JP Manga",
+                description: "Modelo japonés especializado en texto vertical, omisión de furigana, bocadillos de manga y fuentes estilizadas (~140,4 MB)",
+            }),
+            _ => None,
+        },
+        UiLocale::PtBr => match model_id {
+            "en-ocrs" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "OCR Inglês (Robusto / UI)",
+                short_label: "EN robusto",
+                description: "Modelo padrão para inglês e alfabeto latino, resistente a fundos complexos e interfaces de jogos",
+            }),
+            "ppocr-v6-tiny" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Rápido Multi-49 (PP-OCRv6 Tiny)",
+                short_label: "Rápido 49",
+                description: "Modelo ultraleve e rápido para 49 idiomas como inglês, europeus e chinês (~6,3 MB, sem japonês)",
+            }),
+            "ppocr-v6-small" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Padrão Multi-50 (PP-OCRv6 Small, JA)",
+                short_label: "Multi 50",
+                description: "Modelo padrão para 50 idiomas, incluindo japonês, inglês, europeus e chinês (~31,3 MB)",
+            }),
+            "ppocr-v5-korean" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Coreano + Inglês (PP-OCRv5 Korean)",
+                short_label: "Cor.+Ingl",
+                description: "Modelo especializado de alta precisão para coreano (Hangul) e texto alfanumérico (~18,3 MB)",
+            }),
+            "ppocr-v5-eslav" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Russo + Inglês (PP-OCRv5 East Slavic)",
+                short_label: "Rus.+Ingl",
+                description: "Modelo especializado para russo, ucraniano e bielorrusso (cirílico) e texto alfanumérico (~12,7 MB)",
+            }),
+            "manga-ocr-2025" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Japonês Vertical / Mangá (manga-ocr 2025)",
+                short_label: "JP Mangá",
+                description: "Modelo japonês especializado em texto vertical, omissão de furigana, balões de mangá e fontes estilizadas (~140,4 MB)",
+            }),
+            _ => None,
+        },
+        UiLocale::Fr => match model_id {
+            "en-ocrs" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "OCR Anglais (Robuste / UI)",
+                short_label: "EN robuste",
+                description: "Modèle standard pour l'anglais et l'alphabet latin, résistant aux arrière-plans complexes et interfaces de jeux",
+            }),
+            "ppocr-v6-tiny" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Rapide Multi-49 (PP-OCRv6 Tiny)",
+                short_label: "Rapide 49",
+                description: "Modèle ultraléger et rapide pour 49 langues dont l'anglais, les langues européennes et le chinois (~6,3 Mo, sans japonais)",
+            }),
+            "ppocr-v6-small" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Standard Multi-50 (PP-OCRv6 Small, JA)",
+                short_label: "Multi 50",
+                description: "Modèle standard pour 50 langues incluant le japonais, l'anglais, les langues européennes et le chinois (~31,3 Mo)",
+            }),
+            "ppocr-v5-korean" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Coréen + Anglais (PP-OCRv5 Korean)",
+                short_label: "Cor.+Angl",
+                description: "Modèle spécialisé haute précision pour le coréen (Hangul) et les caractères alphanumériques (~18,3 Mo)",
+            }),
+            "ppocr-v5-eslav" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Russe + Anglais (PP-OCRv5 East Slavic)",
+                short_label: "Rus.+Angl",
+                description: "Modèle spécialisé pour le russe, l'ukrainien et le biélorusse (cyrillique) ainsi que l'alphanumérique (~12,7 Mo)",
+            }),
+            "manga-ocr-2025" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Japonais Vertical / Manga (manga-ocr 2025)",
+                short_label: "JP Manga",
+                description: "Modèle japonais spécialisé pour le texte vertical, le filtrage des furigana, les bulles de manga et polices stylisées (~140,4 Mo)",
+            }),
+            _ => None,
+        },
     }
 }
 

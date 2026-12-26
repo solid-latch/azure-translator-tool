@@ -1035,6 +1035,19 @@ mod tests {
             def.toggle_window_hotkey.format_display_locale(UiLocale::De),
             "Nicht belegt"
         );
+        assert_eq!(
+            def.toggle_window_hotkey.format_display_locale(UiLocale::Es),
+            "Sin asignar"
+        );
+        assert_eq!(
+            def.toggle_window_hotkey
+                .format_display_locale(UiLocale::PtBr),
+            "Não definido"
+        );
+        assert_eq!(
+            def.toggle_window_hotkey.format_display_locale(UiLocale::Fr),
+            "Non défini"
+        );
 
         let assigned = HotkeyBinding {
             enabled: true,
@@ -1048,6 +1061,12 @@ mod tests {
         assert_eq!(assigned.format_display_locale(UiLocale::En), "Alt + Shift + S");
         assert_eq!(assigned.format_display_locale(UiLocale::Ru), "Alt + Shift + S");
         assert_eq!(assigned.format_display_locale(UiLocale::De), "Alt + Shift + S");
+        assert_eq!(assigned.format_display_locale(UiLocale::Es), "Alt + Shift + S");
+        assert_eq!(
+            assigned.format_display_locale(UiLocale::PtBr),
+            "Alt + Shift + S"
+        );
+        assert_eq!(assigned.format_display_locale(UiLocale::Fr), "Alt + Shift + S");
 
         let tmp = TempTestDir::new("app_lang_i18n");
         let store = ConfigStore::with_dir(tmp.0.clone()).unwrap();
@@ -1211,6 +1230,33 @@ mod tests {
         assert_eq!(init_de.source_lang, "auto");
         assert_eq!(init_de.target_lang, "de");
         assert_eq!(init_de.font_family, AUTO_FONT_FAMILY);
+
+        let init_es = store.load_or_init_for_locale(UiLocale::Es).unwrap();
+        assert!(!store.config_path().exists());
+        assert_eq!(init_es.app_language, UiLocale::Es);
+        assert_eq!(init_es.ui_language, "es");
+        assert_eq!(init_es.fallback_target_lang, "en");
+        assert_eq!(init_es.source_lang, "auto");
+        assert_eq!(init_es.target_lang, "es");
+        assert_eq!(init_es.font_family, AUTO_FONT_FAMILY);
+
+        let init_pt = store.load_or_init_for_locale(UiLocale::PtBr).unwrap();
+        assert!(!store.config_path().exists());
+        assert_eq!(init_pt.app_language, UiLocale::PtBr);
+        assert_eq!(init_pt.ui_language, "pt");
+        assert_eq!(init_pt.fallback_target_lang, "en");
+        assert_eq!(init_pt.source_lang, "auto");
+        assert_eq!(init_pt.target_lang, "pt");
+        assert_eq!(init_pt.font_family, AUTO_FONT_FAMILY);
+
+        let init_fr = store.load_or_init_for_locale(UiLocale::Fr).unwrap();
+        assert!(!store.config_path().exists());
+        assert_eq!(init_fr.app_language, UiLocale::Fr);
+        assert_eq!(init_fr.ui_language, "fr");
+        assert_eq!(init_fr.fallback_target_lang, "en");
+        assert_eq!(init_fr.source_lang, "auto");
+        assert_eq!(init_fr.target_lang, "fr");
+        assert_eq!(init_fr.font_family, AUTO_FONT_FAMILY);
 
         // 2. Existing legacy config.json without `"app_language"` preserves `UiLocale::Ja`
         //    even when launched on an English OS (`load_or_init_for_locale(UiLocale::En)`).

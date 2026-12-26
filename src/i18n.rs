@@ -21,6 +21,9 @@ pub enum UiLocale {
     Ko,
     Ru,
     De,
+    Es,
+    PtBr,
+    Fr,
 }
 
 /// Primary script priority mode governing CJK Han-unification and Hangul/Latin
@@ -41,6 +44,9 @@ impl UiLocale {
         UiLocale::Ko,
         UiLocale::Ru,
         UiLocale::De,
+        UiLocale::Es,
+        UiLocale::PtBr,
+        UiLocale::Fr,
     ];
 
     pub const fn code(self) -> &'static str {
@@ -51,6 +57,9 @@ impl UiLocale {
             Self::Ko => "ko",
             Self::Ru => "ru",
             Self::De => "de",
+            Self::Es => "es",
+            Self::PtBr => "pt",
+            Self::Fr => "fr",
         }
     }
 
@@ -62,6 +71,7 @@ impl UiLocale {
             Self::Ko => LocaleFontScript::Korean,
             Self::Ru => LocaleFontScript::LatinCyrillic,
             Self::De => LocaleFontScript::LatinCyrillic,
+            Self::Es | Self::PtBr | Self::Fr => LocaleFontScript::LatinCyrillic,
         }
     }
 
@@ -74,6 +84,9 @@ impl UiLocale {
             Self::Ko => "한국어",
             Self::Ru => "Русский",
             Self::De => "Deutsch",
+            Self::Es => "Español",
+            Self::PtBr => "Português (Brasil)",
+            Self::Fr => "Français",
         }
     }
 
@@ -82,6 +95,9 @@ impl UiLocale {
     /// - `"ko"`, `"ko-*"`, `"ko_*"` -> `UiLocale::Ko`
     /// - `"ru"`, `"ru-*"`, `"ru_*"` -> `UiLocale::Ru`
     /// - `"de"`, `"de-*"`, `"de_*"` -> `UiLocale::De`
+    /// - `"es"`, `"es-*"`, `"es_*"` -> `UiLocale::Es`
+    /// - `"pt"`, `"pt-*"`, `"pt_*"` -> `UiLocale::PtBr`
+    /// - `"fr"`, `"fr-*"`, `"fr_*"` -> `UiLocale::Fr`
     /// - `"zh"` (bare) or `"zh-*"` with `"hans"`/`"cn"`/`"sg"`/`"chs"` (and without Traditional subtags) -> `UiLocale::ZhHans`
     /// - `"ja"`, Traditional Chinese (`"zh-TW"`, `"zh-Hant"`, etc.), or any unrecognized value -> `UiLocale::Ja`.
     pub fn from_code_lossy(raw: &str) -> Self {
@@ -104,6 +120,15 @@ impl UiLocale {
         }
         if primary.eq_ignore_ascii_case("de") {
             return Self::De;
+        }
+        if primary.eq_ignore_ascii_case("es") {
+            return Self::Es;
+        }
+        if primary.eq_ignore_ascii_case("pt") {
+            return Self::PtBr;
+        }
+        if primary.eq_ignore_ascii_case("fr") {
+            return Self::Fr;
         }
         if primary.eq_ignore_ascii_case("zh") {
             let mut saw_rest = false;
@@ -152,7 +177,7 @@ impl<'de> Visitor<'de> for UiLocaleVisitor {
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(
-            "a UI locale code string (e.g. \"ja\", \"en\", \"zh-Hans\", \"ko\", \"ru\", or \"de\")",
+            "a UI locale code string (e.g. \"ja\", \"en\", \"zh-Hans\", \"ko\", \"ru\", \"de\", \"es\", \"pt\", or \"fr\")",
         )
     }
 
@@ -246,6 +271,27 @@ impl OcrSourceKind {
                 Self::ClipboardImage => "Zwischenablagebild",
                 Self::ManualEdit => "Manuell bearbeitet",
             },
+            UiLocale::Es => match self {
+                Self::TrayMenu => "Menú de bandeja",
+                Self::GlobalHotkey => "Atajo global",
+                Self::InputPaneButton => "Botón OCR de entrada",
+                Self::ClipboardImage => "Imagen del portapapeles",
+                Self::ManualEdit => "Edición manual",
+            },
+            UiLocale::PtBr => match self {
+                Self::TrayMenu => "Menu da bandeja",
+                Self::GlobalHotkey => "Atalho global",
+                Self::InputPaneButton => "Botão OCR de entrada",
+                Self::ClipboardImage => "Imagem da área de transf.",
+                Self::ManualEdit => "Edição manual",
+            },
+            UiLocale::Fr => match self {
+                Self::TrayMenu => "Menu de notification",
+                Self::GlobalHotkey => "Raccourci global",
+                Self::InputPaneButton => "Bouton OCR d'entrée",
+                Self::ClipboardImage => "Image du presse-papiers",
+                Self::ManualEdit => "Modification manuelle",
+            },
         }
     }
 }
@@ -272,6 +318,15 @@ pub fn resolve_os_locale_tag(raw: &str) -> UiLocale {
     }
     if primary.eq_ignore_ascii_case("de") {
         return UiLocale::De;
+    }
+    if primary.eq_ignore_ascii_case("es") {
+        return UiLocale::Es;
+    }
+    if primary.eq_ignore_ascii_case("pt") {
+        return UiLocale::PtBr;
+    }
+    if primary.eq_ignore_ascii_case("fr") {
+        return UiLocale::Fr;
     }
     if primary.eq_ignore_ascii_case("zh") {
         let mut saw_rest = false;
@@ -383,6 +438,9 @@ pub fn font_family_display_name(font_key: &str, locale: UiLocale) -> &str {
             UiLocale::Ko => "자동 (표시 언어)",
             UiLocale::Ru => "Авто (язык UI)",
             UiLocale::De => "Auto (UI-Sprache)",
+            UiLocale::Es => "Auto (idioma UI)",
+            UiLocale::PtBr => "Auto (idioma da UI)",
+            UiLocale::Fr => "Auto (langue UI)",
         };
     }
     match locale {
@@ -430,6 +488,36 @@ pub fn font_family_display_name(font_key: &str, locale: UiLocale) -> &str {
             "MS ゴシック" => "MS Gothic",
             other => other,
         },
+        UiLocale::Es => match font_key {
+            "Segoe UI" => "Segoe UI",
+            "Microsoft YaHei" => "Microsoft YaHei",
+            "Malgun Gothic" => "Malgun Gothic",
+            "メイリオ" => "Meiryo",
+            "BIZ UDゴシック" => "BIZ UDGothic",
+            "游ゴシック Medium" => "Yu Gothic Medium",
+            "MS ゴシック" => "MS Gothic",
+            other => other,
+        },
+        UiLocale::PtBr => match font_key {
+            "Segoe UI" => "Segoe UI",
+            "Microsoft YaHei" => "Microsoft YaHei",
+            "Malgun Gothic" => "Malgun Gothic",
+            "メイリオ" => "Meiryo",
+            "BIZ UDゴシック" => "BIZ UDGothic",
+            "游ゴシック Medium" => "Yu Gothic Medium",
+            "MS ゴシック" => "MS Gothic",
+            other => other,
+        },
+        UiLocale::Fr => match font_key {
+            "Segoe UI" => "Segoe UI",
+            "Microsoft YaHei" => "Microsoft YaHei",
+            "Malgun Gothic" => "Malgun Gothic",
+            "メイリオ" => "Meiryo",
+            "BIZ UDゴシック" => "BIZ UDGothic",
+            "游ゴシック Medium" => "Yu Gothic Medium",
+            "MS ゴシック" => "MS Gothic",
+            other => other,
+        },
     }
 }
 
@@ -441,6 +529,9 @@ pub const fn unassigned_hotkey_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "미설정",
         UiLocale::Ru => "Не задано",
         UiLocale::De => "Nicht belegt",
+        UiLocale::Es => "Sin asignar",
+        UiLocale::PtBr => "Não definido",
+        UiLocale::Fr => "Non défini",
     }
 }
 
@@ -456,6 +547,9 @@ pub const fn startup_status_ocr_only(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 전용 모드 (로컬 추출, API 글자 소모 없음)",
         UiLocale::Ru => "Режим «Только OCR» (локальное распознавание, 0 симв. API)",
         UiLocale::De => "Nur-OCR-Modus (lokale Erkennung, 0 API-Zeichen verbraucht)",
+        UiLocale::Es => "Modo Solo OCR (extracción local, 0 car. de API usados)",
+        UiLocale::PtBr => "Modo Só OCR (extração local, 0 car. de API usados)",
+        UiLocale::Fr => "Mode OCR seul (extraction locale, 0 car. API utilisé)",
     }
 }
 
@@ -467,6 +561,9 @@ pub const fn startup_status_ready_with_key(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "준비 완료 (Azure Translator v3.0 / Windows 자격 증명 관리자 연동됨)",
         UiLocale::Ru => "Готово (Azure Translator v3.0 / Диспетчер учётных данных Windows подключён)",
         UiLocale::De => "Bereit (Azure Translator v3.0 / Windows-Anmeldeinformationsverwaltung verknüpft)",
+        UiLocale::Es => "Listo (Azure Translator v3.0 / Administrador de credenciales de Windows vinculado)",
+        UiLocale::PtBr => "Pronto (Azure Translator v3.0 / Gerenciador de Credenciais do Windows vinculado)",
+        UiLocale::Fr => "Prêt (Azure Translator v3.0 / Gestionnaire d'identification Windows lié)",
     }
 }
 
@@ -478,6 +575,9 @@ pub const fn startup_status_no_api_key(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "API 키 미설정 (설정에서 등록하거나 \"OCR 전용\" 모드로 사용 가능)",
         UiLocale::Ru => "Ключ API не задан (укажите в настройках или используйте режим «Только OCR»)",
         UiLocale::De => "Kein API-Schlüssel (in Einstellungen festlegen oder Modus „Nur OCR“ nutzen)",
+        UiLocale::Es => "Clave de API no configurada (defínala en Configuración o use «Solo OCR»)",
+        UiLocale::PtBr => "Chave de API não definida (configure em Configurações ou use «Só OCR»)",
+        UiLocale::Fr => "Clé API non définie (configurez-la dans Paramètres ou utilisez «OCR seul»)",
     }
 }
 
@@ -509,6 +609,15 @@ pub fn format_bottom_quota_indicator(
         UiLocale::De => {
             format!("F0-Limit ({period_utc_ym} UTC): {used_fmt} / 2,000,000 Zeich. ({pct:.2}%)")
         }
+        UiLocale::Es => {
+            format!("Cuota F0 ({period_utc_ym} UTC): {used_fmt} / 2,000,000 car. ({pct:.2}%)")
+        }
+        UiLocale::PtBr => {
+            format!("Cota F0 ({period_utc_ym} UTC): {used_fmt} / 2,000,000 car. ({pct:.2}%)")
+        }
+        UiLocale::Fr => {
+            format!("Quota F0 ({period_utc_ym} UTC): {used_fmt} / 2,000,000 car. ({pct:.2}%)")
+        }
     }
 }
 
@@ -520,6 +629,9 @@ pub fn format_source_lang_tooltip(lang_name: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("원본 언어: {lang_name}"),
         UiLocale::Ru => format!("Исходный язык: {lang_name}"),
         UiLocale::De => format!("Ausgangssprache: {lang_name}"),
+        UiLocale::Es => format!("Idioma de origen: {lang_name}"),
+        UiLocale::PtBr => format!("Idioma de origem: {lang_name}"),
+        UiLocale::Fr => format!("Langue source: {lang_name}"),
     }
 }
 
@@ -531,6 +643,9 @@ pub fn format_target_lang_tooltip(lang_name: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("대상 언어: {lang_name}"),
         UiLocale::Ru => format!("Язык перевода: {lang_name}"),
         UiLocale::De => format!("Zielsprache: {lang_name}"),
+        UiLocale::Es => format!("Idioma de destino: {lang_name}"),
+        UiLocale::PtBr => format!("Idioma de destino: {lang_name}"),
+        UiLocale::Fr => format!("Langue cible: {lang_name}"),
     }
 }
 
@@ -548,6 +663,9 @@ pub fn format_swap_direction_tooltip(
         UiLocale::Ko => format!("번역 방향 전환 ({next_src_name} → {next_tgt_name}(으)로 전환)"),
         UiLocale::Ru => format!("Поменять языки местами ({next_src_name} → {next_tgt_name})"),
         UiLocale::De => format!("Übersetzungsrichtung tauschen ({next_src_name} → {next_tgt_name})"),
+        UiLocale::Es => format!("Invertir idiomas (cambiar a {next_src_name} → {next_tgt_name})"),
+        UiLocale::PtBr => format!("Inverter direção (alternar para {next_src_name} → {next_tgt_name})"),
+        UiLocale::Fr => format!("Inverser les langues (passer à {next_src_name} → {next_tgt_name})"),
     }
 }
 
@@ -559,6 +677,9 @@ pub const fn split_lr_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "좌우 분할 (와이드) — 긴 문장 입력 및 대조 읽기용",
         UiLocale::Ru => "Разделение слева/справа (широкое) — для длинных текстов и параллельного чтения",
         UiLocale::De => "Links/Rechts-Ansicht (Breit) — ideal für lange Texte & paralleles Lesen",
+        UiLocale::Es => "División izquierda/derecha (ancha) — ideal para textos largos y lectura paralela",
+        UiLocale::PtBr => "Divisão esquerda/direita (larga) — ideal para textos longos e leitura lado a lado",
+        UiLocale::Fr => "Vue gauche/droite (large) — idéale pour les longs textes et la lecture côte à côte",
     }
 }
 
@@ -570,6 +691,9 @@ pub const fn split_tb_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "상하 분할 (컴팩트) — 단어 및 짧은 구문 사전 검색용",
         UiLocale::Ru => "Разделение сверху/снизу (компактное) — для поиска слов и коротких фраз",
         UiLocale::De => "Oben/Unten-Ansicht (Kompakt) — ideal für Wörter & kurze Ausdrücke",
+        UiLocale::Es => "División arriba/abajo (compacta) — ideal para consultar palabras y frases breves",
+        UiLocale::PtBr => "Divisão superior/inferior (compacta) — ideal para consultar palavras e expressões curtas",
+        UiLocale::Fr => "Vue haut/bas (compacte) — idéale pour les mots et expressions courtes",
     }
 }
 
@@ -597,6 +721,15 @@ pub fn format_split_ratio_reset_tooltip(
         UiLocale::De => {
             format!("Aktuelles Verhältnis {first_pct}:{second_pct} — klicken für 50:50-Reset")
         }
+        UiLocale::Es => {
+            format!("Proporción actual {first_pct}:{second_pct} — clic para restablecer a 50:50")
+        }
+        UiLocale::PtBr => {
+            format!("Proporção atual {first_pct}:{second_pct} — clique para redefinir para 50:50")
+        }
+        UiLocale::Fr => {
+            format!("Proportion actuelle {first_pct}:{second_pct} — cliquer pour rétablir 50:50")
+        }
     }
 }
 
@@ -609,6 +742,9 @@ pub fn format_auto_resize_tooltip(enabled: bool, locale: UiLocale) -> String {
         UiLocale::Ko => format!("분할 전환 시 창 너비 연동: {state}"),
         UiLocale::Ru => format!("Синхронизировать ширину окна при смене разделения: {state}"),
         UiLocale::De => format!("Fensterbreite beim Ansichts-Wechsel anpassen: {state}"),
+        UiLocale::Es => format!("Sincronizar ancho de ventana al cambiar vista: {state}"),
+        UiLocale::PtBr => format!("Sincronizar largura da janela ao alternar divisão: {state}"),
+        UiLocale::Fr => format!("Synchroniser la largeur de fenêtre au changement de vue: {state}"),
     }
 }
 
@@ -624,6 +760,9 @@ pub fn format_query_mode_button_tooltip(
         UiLocale::Ko => format!("번역 / 사전 모드: {mode_label}\n{mode_tooltip}"),
         UiLocale::Ru => format!("Режим перевода / словаря: {mode_label}\n{mode_tooltip}"),
         UiLocale::De => format!("Übersetzungs- / Wörterbuchmodus: {mode_label}\n{mode_tooltip}"),
+        UiLocale::Es => format!("Modo de traducción / diccionario: {mode_label}\n{mode_tooltip}"),
+        UiLocale::PtBr => format!("Modo de tradução / dicionário: {mode_label}\n{mode_tooltip}"),
+        UiLocale::Fr => format!("Mode traduction / dictionnaire: {mode_label}\n{mode_tooltip}"),
     }
 }
 
@@ -681,6 +820,34 @@ pub fn format_pair_lock_tooltip(
             } else {
                 format!(
                     "Sprachpaar sperren: AUS (setzt beim Schließen auf „Auto-Erkennung → {base_target_name}“ zurück)"
+                )
+            }
+        }
+        UiLocale::Es => {
+            if locked {
+                "Fijar par de idiomas: ON (conserva origen y destino al cerrar)".to_string()
+            } else {
+                format!(
+                    "Fijar par de idiomas: OFF (al cerrar vuelve a «Detectar idioma → {base_target_name}»)"
+                )
+            }
+        }
+        UiLocale::PtBr => {
+            if locked {
+                "Fixar par de idiomas: ON (mantém origem e destino ao fechar)".to_string()
+            } else {
+                format!(
+                    "Fixar par de idiomas: OFF (ao fechar volta para «Detectar idioma → {base_target_name}»)"
+                )
+            }
+        }
+        UiLocale::Fr => {
+            if locked {
+                "Verrouiller la paire de langues: ON (conserve source et cible à la fermeture)"
+                    .to_string()
+            } else {
+                format!(
+                    "Verrouiller la paire de langues: OFF (revient à «Détection auto → {base_target_name}» à la fermeture)"
                 )
             }
         }
@@ -747,6 +914,33 @@ pub const fn settings_gear_tooltip(
                 "Einstellungen (Ansicht, Systemtray, Hotkeys, OCR, Azure-API-Schlüssel & Kontingent) — Kein API-Schlüssel"
             }
         }
+        UiLocale::Es => {
+            if has_saved_api_key {
+                "Configuración (apariencia, bandeja, atajos, OCR, clave de Azure API y cuota)"
+            } else if ocr_only_mode {
+                "Configuración (apariencia, bandeja, atajos, OCR, clave de Azure API y cuota) — Modo Solo OCR"
+            } else {
+                "Configuración (apariencia, bandeja, atajos, OCR, clave de Azure API y cuota) — Clave de API no configurada"
+            }
+        }
+        UiLocale::PtBr => {
+            if has_saved_api_key {
+                "Configurações (aparência, bandeja, atalhos, OCR, chave da API do Azure e cota)"
+            } else if ocr_only_mode {
+                "Configurações (aparência, bandeja, atalhos, OCR, chave da API do Azure e cota) — Modo Só OCR"
+            } else {
+                "Configurações (aparência, bandeja, atalhos, OCR, chave da API do Azure e cota) — Chave de API não definida"
+            }
+        }
+        UiLocale::Fr => {
+            if has_saved_api_key {
+                "Paramètres (apparence, notification, raccourcis, OCR, clé API Azure et quota)"
+            } else if ocr_only_mode {
+                "Paramètres (apparence, notification, raccourcis, OCR, clé API Azure et quota) — Mode OCR seul"
+            } else {
+                "Paramètres (apparence, notification, raccourcis, OCR, clé API Azure et quota) — Clé API non définie"
+            }
+        }
     }
 }
 
@@ -759,6 +953,9 @@ pub fn format_always_on_top_tooltip(always_on_top: bool, locale: UiLocale) -> St
         UiLocale::Ko => format!("항상 위: {state}"),
         UiLocale::Ru => format!("Поверх всех окон: {state}"),
         UiLocale::De => format!("Immer im Vordergrund: {state}"),
+        UiLocale::Es => format!("Siempre visible: {state}"),
+        UiLocale::PtBr => format!("Sempre no topo: {state}"),
+        UiLocale::Fr => format!("Toujours au premier plan: {state}"),
     }
 }
 
@@ -806,6 +1003,27 @@ pub const fn theme_toggle_tooltip(dark_mode: bool, locale: UiLocale) -> &'static
                 "Design wechseln: aktuell Light (klicken für Dark)"
             }
         }
+        UiLocale::Es => {
+            if dark_mode {
+                "Cambiar tema: actual Dark (clic para Light)"
+            } else {
+                "Cambiar tema: actual Light (clic para Dark)"
+            }
+        }
+        UiLocale::PtBr => {
+            if dark_mode {
+                "Alternar tema: atual Dark (clique para Light)"
+            } else {
+                "Alternar tema: atual Light (clique para Dark)"
+            }
+        }
+        UiLocale::Fr => {
+            if dark_mode {
+                "Changer de thème: actuel Dark (cliquer pour Light)"
+            } else {
+                "Changer de thème: actuel Light (cliquer pour Dark)"
+            }
+        }
     }
 }
 
@@ -821,6 +1039,9 @@ pub const fn input_pane_header(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "입력",
         UiLocale::Ru => "Ввод",
         UiLocale::De => "Eingabe",
+        UiLocale::Es => "Entrada",
+        UiLocale::PtBr => "Entrada",
+        UiLocale::Fr => "Entrée",
     }
 }
 
@@ -833,6 +1054,9 @@ pub fn format_input_char_count(char_count: usize, locale: UiLocale) -> String {
         UiLocale::Ko => format!("{fmt_n}자"),
         UiLocale::Ru => format!("{fmt_n} симв."),
         UiLocale::De => format!("{fmt_n} Zeich."),
+        UiLocale::Es => format!("{fmt_n} car."),
+        UiLocale::PtBr => format!("{fmt_n} car."),
+        UiLocale::Fr => format!("{fmt_n} car."),
     }
 }
 
@@ -844,6 +1068,9 @@ pub const fn clear_input_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "입력 지우기",
         UiLocale::Ru => "Очистить ввод",
         UiLocale::De => "Eingabe leeren",
+        UiLocale::Es => "Borrar entrada",
+        UiLocale::PtBr => "Limpar entrada",
+        UiLocale::Fr => "Effacer l'entrée",
     }
 }
 
@@ -925,6 +1152,42 @@ pub fn format_ocr_viewfinder_tooltip(
                     .to_string()
             }
         }
+        UiLocale::Es => {
+            if ocr_in_flight {
+                "Ejecutando OCR...".to_string()
+            } else if let Some(hk) = active_hotkey_display {
+                format!(
+                    "Capturar región OCR ({hk}) — Clic izq.: Capturar / Clic der.: Con retardo / Ctrl+V: Pegar imagen OCR"
+                )
+            } else {
+                "Capturar región OCR — Clic izq.: Capturar / Clic der.: Con retardo / Ctrl+V: Pegar imagen OCR"
+                    .to_string()
+            }
+        }
+        UiLocale::PtBr => {
+            if ocr_in_flight {
+                "Executando OCR...".to_string()
+            } else if let Some(hk) = active_hotkey_display {
+                format!(
+                    "Capturar área OCR ({hk}) — Clique esq.: Capturar / Clique dir.: Com atraso / Ctrl+V: Colar imagem OCR"
+                )
+            } else {
+                "Capturar área OCR — Clique esq.: Capturar / Clique dir.: Com atraso / Ctrl+V: Colar imagem OCR"
+                    .to_string()
+            }
+        }
+        UiLocale::Fr => {
+            if ocr_in_flight {
+                "OCR en cours...".to_string()
+            } else if let Some(hk) = active_hotkey_display {
+                format!(
+                    "Capture zone OCR ({hk}) — Clic gauche: Capturer / Clic droit: Différé / Ctrl+V: Coller image OCR"
+                )
+            } else {
+                "Capture zone OCR — Clic gauche: Capturer / Clic droit: Différé / Ctrl+V: Coller image OCR"
+                    .to_string()
+            }
+        }
     }
 }
 
@@ -936,6 +1199,9 @@ pub const fn ocr_context_capture_now(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "즉시 캡처",
         UiLocale::Ru => "Захватить сейчас",
         UiLocale::De => "Sofort erfassen",
+        UiLocale::Es => "Capturar ahora",
+        UiLocale::PtBr => "Capturar agora",
+        UiLocale::Fr => "Capturer maintenant",
     }
 }
 
@@ -947,6 +1213,9 @@ pub fn format_ocr_capture_delayed(delay_secs: u32, locale: UiLocale) -> String {
         UiLocale::Ko => format!("{delay_secs}초 후 캡처"),
         UiLocale::Ru => format!("Захват через {delay_secs} с"),
         UiLocale::De => format!("Erfassen in {delay_secs} s"),
+        UiLocale::Es => format!("Capturar en {delay_secs} s"),
+        UiLocale::PtBr => format!("Capturar em {delay_secs} s"),
+        UiLocale::Fr => format!("Capturer dans {delay_secs} s"),
     }
 }
 
@@ -958,6 +1227,9 @@ pub const fn ocr_combo_unloaded_short_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "미로드",
         UiLocale::Ru => "Нет OCR",
         UiLocale::De => "Kein OCR",
+        UiLocale::Es => "Sin OCR",
+        UiLocale::PtBr => "Sem OCR",
+        UiLocale::Fr => "Sans OCR",
     }
 }
 
@@ -969,6 +1241,9 @@ pub fn format_active_ocr_model_tooltip(display_name: &str, locale: UiLocale) -> 
         UiLocale::Ko => format!("사용 중인 OCR 모델: {display_name}"),
         UiLocale::Ru => format!("Активная модель OCR: {display_name}"),
         UiLocale::De => format!("Aktives OCR-Modell: {display_name}"),
+        UiLocale::Es => format!("Modelo OCR activo: {display_name}"),
+        UiLocale::PtBr => format!("Modelo OCR ativo: {display_name}"),
+        UiLocale::Fr => format!("Modèle OCR actif: {display_name}"),
     }
 }
 
@@ -980,6 +1255,9 @@ pub const fn unloaded_ocr_model_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 모델 미설치 — 클릭하여 설정에서 모델 다운로드",
         UiLocale::Ru => "Модель OCR не установлена — нажмите, чтобы загрузить в настройках",
         UiLocale::De => "Kein OCR-Modell installiert — klicken, um in den Einstellungen herunterzuladen",
+        UiLocale::Es => "Ningún modelo OCR instalado — clic para descargar en Configuración",
+        UiLocale::PtBr => "Nenhum modelo OCR instalado — clique para baixar nas Configurações",
+        UiLocale::Fr => "Aucun modèle OCR installé — cliquer pour télécharger dans Paramètres",
     }
 }
 
@@ -991,6 +1269,9 @@ pub const fn ocr_combo_get_models_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 모델 받기 (설정 열기)...",
         UiLocale::Ru => "Скачать модели OCR (настройки)...",
         UiLocale::De => "OCR-Modelle laden (Einstellungen)...",
+        UiLocale::Es => "Obtener modelos OCR (Configuración)...",
+        UiLocale::PtBr => "Obter modelos OCR (Configurações)...",
+        UiLocale::Fr => "Obtenir des modèles OCR (Paramètres)...",
     }
 }
 
@@ -1002,6 +1283,9 @@ pub const fn ocr_combo_manage_models_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 모델 추가·관리...",
         UiLocale::Ru => "Управление моделями OCR...",
         UiLocale::De => "OCR-Modelle verwalten...",
+        UiLocale::Es => "Administrar modelos OCR...",
+        UiLocale::PtBr => "Gerenciar modelos OCR...",
+        UiLocale::Fr => "Gérer les modèles OCR...",
     }
 }
 
@@ -1047,6 +1331,27 @@ pub const fn enter_to_submit_tooltip(enter_to_submit: bool, locale: UiLocale) ->
                 "Mit Enter ausführen (Umschalt+Enter für Zeilenumbruch): ON (klicken für OFF)"
             } else {
                 "Mit Enter ausführen: OFF — nur Strg+Enter (klicken für ON)"
+            }
+        }
+        UiLocale::Es => {
+            if enter_to_submit {
+                "Ejecutar con Enter (Shift+Enter para salto de línea): ON (clic para OFF)"
+            } else {
+                "Ejecutar con Enter: OFF — solo Ctrl+Enter (clic para ON)"
+            }
+        }
+        UiLocale::PtBr => {
+            if enter_to_submit {
+                "Executar com Enter (Shift+Enter para nova linha): ON (clique para OFF)"
+            } else {
+                "Executar com Enter: OFF — somente Ctrl+Enter (clique para ON)"
+            }
+        }
+        UiLocale::Fr => {
+            if enter_to_submit {
+                "Exécuter avec Entrée (Maj+Entrée pour nouvelle ligne): ON (cliquer pour OFF)"
+            } else {
+                "Exécuter avec Entrée: OFF — Ctrl+Entrée uniquement (cliquer pour ON)"
             }
         }
     }
@@ -1125,6 +1430,39 @@ pub const fn play_execute_tooltip(
                 "Übersetzen / Wörterbuchsuche (Strg+Enter)"
             }
         }
+        UiLocale::Es => {
+            if ocr_only_replace_armed {
+                "Sobrescribir la fila seleccionada del historial con el texto editado (Ctrl+Enter)"
+            } else if ocr_only_mode {
+                "Modo Solo OCR activo (desactive «Solo OCR» para traducir)"
+            } else if in_flight {
+                "Consultando Azure API..."
+            } else {
+                "Traducir / Buscar en diccionario (Ctrl+Enter)"
+            }
+        }
+        UiLocale::PtBr => {
+            if ocr_only_replace_armed {
+                "Substituir a linha selecionada do histórico pelo texto editado (Ctrl+Enter)"
+            } else if ocr_only_mode {
+                "Modo Só OCR ativo (desative «Só OCR» para traduzir)"
+            } else if in_flight {
+                "Consultando API do Azure..."
+            } else {
+                "Traduzir / Consultar dicionário (Ctrl+Enter)"
+            }
+        }
+        UiLocale::Fr => {
+            if ocr_only_replace_armed {
+                "Remplacer la ligne d'historique sélectionnée par le texte modifié (Ctrl+Entrée)"
+            } else if ocr_only_mode {
+                "Mode OCR seul actif (désactivez «OCR seul» pour traduire)"
+            } else if in_flight {
+                "Requête API Azure en cours..."
+            } else {
+                "Traduire / Chercher dans le dictionnaire (Ctrl+Entrée)"
+            }
+        }
     }
 }
 
@@ -1136,6 +1474,9 @@ pub const fn ocr_only_pill_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 전용",
         UiLocale::Ru => "Только OCR",
         UiLocale::De => "Nur OCR",
+        UiLocale::Es => "Solo OCR",
+        UiLocale::PtBr => "Só OCR",
+        UiLocale::Fr => "OCR seul",
     }
 }
 
@@ -1158,6 +1499,15 @@ pub const fn ocr_only_pill_tooltip(locale: UiLocale) -> &'static str {
         }
         UiLocale::De => {
             "Übersetzung AUS (gibt nur erkannten OCR-Text aus; kein API-Schlüssel oder Kontingent nötig)"
+        }
+        UiLocale::Es => {
+            "Traducción OFF (muestra y registra solo el texto OCR; sin clave de API ni consumo de cuota)"
+        }
+        UiLocale::PtBr => {
+            "Tradução OFF (exibe e registra apenas o texto OCR; sem chave de API nem uso de cota)"
+        }
+        UiLocale::Fr => {
+            "Traduction OFF (affiche et enregistre uniquement le texte OCR; sans clé API ni quota)"
         }
     }
 }
@@ -1206,6 +1556,27 @@ pub const fn status_ocr_only_toggled(enabled: bool, locale: UiLocale) -> &'stati
                 "Nur-OCR-Modus deaktiviert"
             }
         }
+        UiLocale::Es => {
+            if enabled {
+                "Modo Solo OCR activado (traducción desactivada)"
+            } else {
+                "Modo Solo OCR desactivado"
+            }
+        }
+        UiLocale::PtBr => {
+            if enabled {
+                "Modo Só OCR ativado (tradução desativada)"
+            } else {
+                "Modo Só OCR desativado"
+            }
+        }
+        UiLocale::Fr => {
+            if enabled {
+                "Mode OCR seul activé (traduction désactivée)"
+            } else {
+                "Mode OCR seul désactivé"
+            }
+        }
     }
 }
 
@@ -1229,6 +1600,15 @@ pub const fn input_multiline_placeholder(locale: UiLocale) -> &'static str {
         UiLocale::De => {
             "Text zum Übersetzen oder Nachschlagen eingeben...\n• Wort / kurzer Ausdruck (1–3 Wörter): automatische zweisprachige Wörterbuchsuche (Fallback auf Satzübersetzung ohne Treffer)\n• Satz / Absatz: zweisprachige Satzkarten (unterstützt Teilauswahl & Rechtsklick-Wörterbuchsuche)"
         }
+        UiLocale::Es => {
+            "Escriba el texto para traducir o buscar en el diccionario...\n• Palabra / expresión breve (1–3 palabras): búsqueda automática en diccionario bilingüe (pasa a traducción por oraciones si no hay coincidencias)\n• Oración / párrafo: tarjetas bilingües por oración (admite selección parcial y consulta con clic derecho)"
+        }
+        UiLocale::PtBr => {
+            "Digite o texto para traduzir ou consultar no dicionário...\n• Palavra / expressão curta (1–3 palavras): consulta automática ao dicionário bilíngue (retorna para tradução por frases se não encontrar)\n• Frase / parágrafo: cartões bilíngues frase por frase (suporta seleção parcial e consulta com clique direito)"
+        }
+        UiLocale::Fr => {
+            "Saisissez le texte à traduire ou à rechercher...\n• Mot / expression courte (1–3 mots): recherche automatique dans le dictionnaire bilingue (repli vers la traduction de phrases sans résultat)\n• Phrase / paragraphe: cartes bilingues phrase par phrase (sélection partielle et recherche par clic droit)"
+        }
     }
 }
 
@@ -1244,6 +1624,9 @@ pub const fn copied_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "복사됨",
         UiLocale::Ru => "Скопировано",
         UiLocale::De => "Kopiert",
+        UiLocale::Es => "Copiado",
+        UiLocale::PtBr => "Copiado",
+        UiLocale::Fr => "Copié",
     }
 }
 
@@ -1255,6 +1638,9 @@ pub const fn copy_all_translations_badge_label(locale: UiLocale) -> &'static str
         UiLocale::Ko => "전체",
         UiLocale::Ru => "Всё",
         UiLocale::De => "Alle",
+        UiLocale::Es => "Todo",
+        UiLocale::PtBr => "Tudo",
+        UiLocale::Fr => "Tout",
     }
 }
 
@@ -1266,6 +1652,9 @@ pub const fn copy_all_translations_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "모든 번역 문장 한꺼번에 복사",
         UiLocale::Ru => "Копировать все переведённые предложения",
         UiLocale::De => "Alle übersetzten Sätze kopieren",
+        UiLocale::Es => "Copiar todas las oraciones traducidas",
+        UiLocale::PtBr => "Copiar todas as frases traduzidas",
+        UiLocale::Fr => "Copier toutes les phrases traduites",
     }
 }
 
@@ -1277,6 +1666,9 @@ pub const fn copy_bulk_badge_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "전체",
         UiLocale::Ru => "Всё",
         UiLocale::De => "Alle",
+        UiLocale::Es => "Todo",
+        UiLocale::PtBr => "Tudo",
+        UiLocale::Fr => "Tout",
     }
 }
 
@@ -1288,6 +1680,9 @@ pub const fn retranslate_badge_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "문장 번역",
         UiLocale::Ru => "Перевод",
         UiLocale::De => "Übersetzen",
+        UiLocale::Es => "Traducir",
+        UiLocale::PtBr => "Traduzir",
+        UiLocale::Fr => "Traduire",
     }
 }
 
@@ -1301,6 +1696,9 @@ pub const fn retranslate_badge_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "사전 검색 대신 일반 문장 번역 (/translate)으로 다시 실행",
         UiLocale::Ru => "Выполнить обычный перевод предложения (/translate) вместо поиска в словаре",
         UiLocale::De => "Als vollständige Satzübersetzung (/translate) statt Wörterbuchsuche ausführen",
+        UiLocale::Es => "Volver a ejecutar como traducción de oración (/translate) en lugar de diccionario",
+        UiLocale::PtBr => "Executar novamente como tradução de frase (/translate) em vez de dicionário",
+        UiLocale::Fr => "Relancer en traduction de phrase complète (/translate) au lieu du dictionnaire",
     }
 }
 
@@ -1312,6 +1710,9 @@ pub const fn examples_badge_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "예문",
         UiLocale::Ru => "Примеры",
         UiLocale::De => "Beispiele",
+        UiLocale::Es => "Ejemplos",
+        UiLocale::PtBr => "Exemplos",
+        UiLocale::Fr => "Exemples",
     }
 }
 
@@ -1388,6 +1789,39 @@ pub const fn examples_badge_tooltip(
                 "Anwendungsbeispiele anzeigen (/dictionary/examples)"
             }
         }
+        UiLocale::Es => {
+            if !has_examples {
+                "No hay ejemplos disponibles para esta entrada"
+            } else if loading {
+                "Cargando ejemplos..."
+            } else if expanded {
+                "Ocultar ejemplos"
+            } else {
+                "Mostrar ejemplos de uso (/dictionary/examples)"
+            }
+        }
+        UiLocale::PtBr => {
+            if !has_examples {
+                "Não há exemplos disponíveis para este termo"
+            } else if loading {
+                "Carregando exemplos..."
+            } else if expanded {
+                "Ocultar exemplos"
+            } else {
+                "Mostrar exemplos de uso (/dictionary/examples)"
+            }
+        }
+        UiLocale::Fr => {
+            if !has_examples {
+                "Aucun exemple disponible pour cette entrée"
+            } else if loading {
+                "Chargement des exemples..."
+            } else if expanded {
+                "Masquer les exemples"
+            } else {
+                "Afficher les exemples d'emploi (/dictionary/examples)"
+            }
+        }
     }
 }
 
@@ -1399,6 +1833,9 @@ pub const fn history_undo_btn_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "실행 취소",
         UiLocale::Ru => "Отменить",
         UiLocale::De => "Rückgängig",
+        UiLocale::Es => "Deshacer",
+        UiLocale::PtBr => "Desfazer",
+        UiLocale::Fr => "Annuler",
     }
 }
 
@@ -1468,6 +1905,36 @@ pub fn format_history_retain_tooltip_locale(
                     .to_string()
             }
         }
+        UiLocale::Es => {
+            if active {
+                format!(
+                    "Conservar historial: ON ({entry_count} entradas)\nAcumula traducciones, consultas al diccionario y textos OCR en orden cronológico."
+                )
+            } else {
+                "Conservar historial: OFF\nActívelo para conservar traducciones, consultas al diccionario y resultados OCR en orden cronológico."
+                    .to_string()
+            }
+        }
+        UiLocale::PtBr => {
+            if active {
+                format!(
+                    "Manter histórico: ON ({entry_count} itens)\nAcumula traduções, consultas ao dicionário e textos OCR em ordem cronológica."
+                )
+            } else {
+                "Manter histórico: OFF\nAtive para acumular traduções, consultas ao dicionário e resultados OCR em uma lista cronológica."
+                    .to_string()
+            }
+        }
+        UiLocale::Fr => {
+            if active {
+                format!(
+                    "Conserver l'historique: ON ({entry_count} entrées)\nAccumule les traductions, recherches dictionnaire et textes OCR par ordre chronologique."
+                )
+            } else {
+                "Conserver l'historique: OFF\nActivez pour conserver les traductions, recherches dictionnaire et résultats OCR sous forme de liste chronologique."
+                    .to_string()
+            }
+        }
     }
 }
 
@@ -1513,6 +1980,27 @@ pub const fn hide_source_text_tooltip_locale(hidden: bool, locale: UiLocale) -> 
                 "Quelltext ausblenden: EIN (nur Übersetzung sichtbar)\nKlicken, um den Quelltext auf den Karten wieder einzublenden."
             } else {
                 "Quelltext ausblenden: AUS (Quelltext + Übersetzung sichtbar)\nKlicken, um den Quelltext auszublenden und nur Übersetzungen anzuzeigen."
+            }
+        }
+        UiLocale::Es => {
+            if hidden {
+                "Ocultar texto original: ON (mostrando solo traducciones)\nClic para volver a mostrar el texto original en las tarjetas."
+            } else {
+                "Ocultar texto original: OFF (mostrando original + traducción)\nClic para ocultar el texto original y mostrar solo las traducciones."
+            }
+        }
+        UiLocale::PtBr => {
+            if hidden {
+                "Ocultar texto original: ON (exibindo apenas traduções)\nClique para voltar a exibir o texto original nos cartões."
+            } else {
+                "Ocultar texto original: OFF (exibindo original + tradução)\nClique para ocultar o texto original e exibir apenas as traduções."
+            }
+        }
+        UiLocale::Fr => {
+            if hidden {
+                "Masquer le texte source: ON (traductions seules)\nCliquer pour réafficher le texte source sur les cartes."
+            } else {
+                "Masquer le texte source: OFF (source + traduction)\nCliquer pour masquer le texte source et n'afficher que les traductions."
             }
         }
     }
@@ -1562,6 +2050,27 @@ pub const fn history_list_edit_tooltip_locale(active: bool, locale: UiLocale) ->
                 "Verlaufsliste bearbeiten: AUS\nAktivieren, um Verlaufszeilen neu anzuordnen, zu ersetzen oder zu löschen."
             }
         }
+        UiLocale::Es => {
+            if active {
+                "Editar lista del historial: ON\nArrastre para reordenar, rehacer (reemplazar en su lugar) o eliminar filas."
+            } else {
+                "Editar lista del historial: OFF\nActívelo para reordenar, reemplazar o eliminar filas del historial."
+            }
+        }
+        UiLocale::PtBr => {
+            if active {
+                "Editar lista do histórico: ON\nArraste para reordenar, refazer (substituir no local) ou excluir linhas."
+            } else {
+                "Editar lista do histórico: OFF\nAtive para reordenar, substituir ou excluir linhas do histórico."
+            }
+        }
+        UiLocale::Fr => {
+            if active {
+                "Modifier l'historique: ON\nFaites glisser pour réorganiser, relancer (remplacer sur place) ou supprimer des lignes."
+            } else {
+                "Modifier l'historique: OFF\nActivez pour réorganiser, remplacer ou supprimer des lignes d'historique."
+            }
+        }
     }
 }
 
@@ -1573,6 +2082,9 @@ pub const fn clear_output_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "출력 및 기록 모두 지우기",
         UiLocale::Ru => "Очистить вывод и историю",
         UiLocale::De => "Ausgabe und Verlauf leeren",
+        UiLocale::Es => "Borrar salida e historial",
+        UiLocale::PtBr => "Limpar saída e histórico",
+        UiLocale::Fr => "Effacer la sortie et l'historique",
     }
 }
 
@@ -1584,6 +2096,9 @@ pub const fn status_cleared_all_outputs(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "출력 및 기록을 지웠습니다.",
         UiLocale::Ru => "Вывод и история очищены.",
         UiLocale::De => "Ausgabe und Verlauf wurden geleert.",
+        UiLocale::Es => "Se borraron la salida y el historial.",
+        UiLocale::PtBr => "Saída e histórico limpos.",
+        UiLocale::Fr => "Sortie et historique effacés.",
     }
 }
 
@@ -1595,6 +2110,9 @@ pub const fn copy_all_history_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "기록의 모든 출력 텍스트를 시간순으로 한꺼번에 복사",
         UiLocale::Ru => "Копировать все записи истории в хронологическом порядке",
         UiLocale::De => "Alle Verlaufseinträge in chronologischer Reihenfolge kopieren",
+        UiLocale::Es => "Copiar todas las entradas del historial en orden cronológico",
+        UiLocale::PtBr => "Copiar todos os itens do histórico em ordem cronológica",
+        UiLocale::Fr => "Copier toutes les entrées de l'historique par ordre chronologique",
     }
 }
 
@@ -1606,6 +2124,9 @@ pub fn format_status_copied_all_history(count: usize, locale: UiLocale) -> Strin
         UiLocale::Ko => format!("기록 {count}건을 클립보드에 복사했습니다."),
         UiLocale::Ru => format!("Записей истории скопировано в буфер обмена: {count}."),
         UiLocale::De => format!("{count} Verlaufseinträge in die Zwischenablage kopiert."),
+        UiLocale::Es => format!("Se copiaron {count} entradas del historial al portapapeles."),
+        UiLocale::PtBr => format!("{count} itens do histórico copiados para a área de transferência."),
+        UiLocale::Fr => format!("{count} entrées de l'historique copiées dans le presse-papiers."),
     }
 }
 
@@ -1617,6 +2138,9 @@ pub fn format_status_copied_all_translations(count: usize, locale: UiLocale) -> 
         UiLocale::Ko => format!("전체 번역문({count}문장)을 클립보드에 복사했습니다."),
         UiLocale::Ru => format!("Все переводы ({count} предл.) скопированы в буфер обмена."),
         UiLocale::De => format!("Alle Übersetzungen ({count} Sätze) in die Zwischenablage kopiert."),
+        UiLocale::Es => format!("Se copiaron todas las traducciones ({count} oraciones) al portapapeles."),
+        UiLocale::PtBr => format!("Todas as traduções ({count} frases) copiadas para a área de transferência."),
+        UiLocale::Fr => format!("Toutes les traductions ({count} phrases) copiées dans le presse-papiers."),
     }
 }
 
@@ -1628,6 +2152,9 @@ pub const fn copy_bulk_ocr_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "추출된 OCR 텍스트 전체 복사",
         UiLocale::Ru => "Копировать весь распознанный текст OCR",
         UiLocale::De => "Gesamten erkannten OCR-Text kopieren",
+        UiLocale::Es => "Copiar todo el texto OCR extraído",
+        UiLocale::PtBr => "Copiar todo o texto OCR extraído",
+        UiLocale::Fr => "Copier tout le texte OCR extrait",
     }
 }
 
@@ -1639,6 +2166,9 @@ pub const fn status_copied_bulk_ocr(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "추출된 OCR 텍스트를 클립보드에 복사했습니다.",
         UiLocale::Ru => "Распознанный текст OCR скопирован в буфер обмена.",
         UiLocale::De => "Erkannter OCR-Text wurde in die Zwischenablage kopiert.",
+        UiLocale::Es => "Texto OCR extraído copiado al portapapeles.",
+        UiLocale::PtBr => "Texto OCR extraído copiado para a área de transferência.",
+        UiLocale::Fr => "Texte OCR extrait copié dans le presse-papiers.",
     }
 }
 
@@ -1650,6 +2180,9 @@ pub const fn copy_dict_summary_bulk_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "사전 검색 결과 요약 복사",
         UiLocale::Ru => "Копировать сводку словаря",
         UiLocale::De => "Wörterbuch-Zusammenfassung kopieren",
+        UiLocale::Es => "Copiar resumen del diccionario",
+        UiLocale::PtBr => "Copiar resumo do dicionário",
+        UiLocale::Fr => "Copier le résumé du dictionnaire",
     }
 }
 
@@ -1664,6 +2197,9 @@ pub fn format_status_copied_dict_summary_to_clipboard(
         UiLocale::Ko => format!("\"{headword}\"의 사전 요약을 클립보드에 복사했습니다."),
         UiLocale::Ru => format!("Сводка словаря для «{headword}» скопирована в буфер обмена."),
         UiLocale::De => format!("Wörterbuch-Zusammenfassung für „{headword}“ in die Zwischenablage kopiert."),
+        UiLocale::Es => format!("Resumen del diccionario para «{headword}» copiado al portapapeles."),
+        UiLocale::PtBr => format!("Resumo do dicionário para «{headword}» copiado para a área de transferência."),
+        UiLocale::Fr => format!("Résumé du dictionnaire pour «{headword}» copié dans le presse-papiers."),
     }
 }
 
@@ -1675,6 +2211,9 @@ pub const fn copy_nothing_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "복사할 출력 내용이 없습니다",
         UiLocale::Ru => "Нет данных для копирования",
         UiLocale::De => "Nichts zum Kopieren vorhanden",
+        UiLocale::Es => "No hay contenido para copiar",
+        UiLocale::PtBr => "Nada para copiar",
+        UiLocale::Fr => "Rien à copier",
     }
 }
 
@@ -1686,6 +2225,9 @@ pub const fn undo_banner_deleted_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "기록 행이 삭제됨",
         UiLocale::Ru => "Строка истории удалена",
         UiLocale::De => "Verlaufszeile gelöscht",
+        UiLocale::Es => "Fila del historial eliminada",
+        UiLocale::PtBr => "Linha do histórico excluída",
+        UiLocale::Fr => "Ligne d'historique supprimée",
     }
 }
 
@@ -1697,6 +2239,9 @@ pub const fn undo_banner_dismiss_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "닫기",
         UiLocale::Ru => "Закрыть",
         UiLocale::De => "Schließen",
+        UiLocale::Es => "Cerrar",
+        UiLocale::PtBr => "Fechar",
+        UiLocale::Fr => "Fermer",
     }
 }
 
@@ -1708,6 +2253,9 @@ pub const fn undo_banner_restore_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "방금 삭제한 행을 원래 위치로 복원 (Ctrl+Z)",
         UiLocale::Ru => "Восстановить удалённую строку на прежнее место (Ctrl+Z)",
         UiLocale::De => "Gelöschte Zeile an ursprünglicher Position wiederherstellen (Strg+Z)",
+        UiLocale::Es => "Restaurar la fila eliminada en su posición original (Ctrl+Z)",
+        UiLocale::PtBr => "Restaurar a linha excluída na posição original (Ctrl+Z)",
+        UiLocale::Fr => "Restaurer la ligne supprimée à sa position d'origine (Ctrl+Z)",
     }
 }
 
@@ -1731,6 +2279,15 @@ pub const fn empty_history_retain_title(locale: UiLocale) -> &'static str {
         UiLocale::De => {
             "Verlauf behalten ist aktiv: Übersetzungen, Wörterbuchabfragen und OCR-Ergebnisse werden hier chronologisch gesammelt."
         }
+        UiLocale::Es => {
+            "Conservar historial está activo: las traducciones, consultas al diccionario y capturas OCR se acumularán aquí en orden cronológico."
+        }
+        UiLocale::PtBr => {
+            "Manter histórico está ativo: traduções, consultas ao dicionário e capturas OCR serão acumuladas aqui em ordem cronológica."
+        }
+        UiLocale::Fr => {
+            "Conservation de l'historique active: les traductions, recherches dictionnaire et captures OCR s'accumuleront ici par ordre chronologique."
+        }
     }
 }
 
@@ -1753,6 +2310,15 @@ pub const fn empty_history_retain_subtext(locale: UiLocale) -> &'static str {
         }
         UiLocale::De => {
             "Ältere Einträge stehen oben, neuere unten. Mit „Quelltext ausblenden“ lesen Sie nur die Übersetzungen."
+        }
+        UiLocale::Es => {
+            "Las entradas antiguas aparecen arriba y las nuevas abajo. Use «Ocultar texto original» para leer solo las traducciones."
+        }
+        UiLocale::PtBr => {
+            "Itens mais antigos ficam no topo e os novos na base. Use «Ocultar texto original» para ler apenas as traduções."
+        }
+        UiLocale::Fr => {
+            "Les entrées anciennes s'affichent en haut et les récentes en bas. Utilisez «Masquer le texte source» pour ne lire que les traductions."
         }
     }
 }
@@ -1801,6 +2367,27 @@ pub const fn empty_oneshot_title(ocr_only_mode: bool, locale: UiLocale) -> &'sta
                 "Übersetzungen oder Ergebnisse des zweisprachigen Wörterbuchs erscheinen hier"
             }
         }
+        UiLocale::Es => {
+            if ocr_only_mode {
+                "El texto OCR extraído aparecerá aquí"
+            } else {
+                "Las traducciones o resultados del diccionario bilingüe aparecerán aquí"
+            }
+        }
+        UiLocale::PtBr => {
+            if ocr_only_mode {
+                "O texto OCR extraído aparecerá aqui"
+            } else {
+                "As traduções ou resultados do dicionário bilíngue aparecerão aqui"
+            }
+        }
+        UiLocale::Fr => {
+            if ocr_only_mode {
+                "Le texte OCR extrait s'affichera ici"
+            } else {
+                "Les traductions ou résultats du dictionnaire bilingue s'afficheront ici"
+            }
+        }
     }
 }
 
@@ -1824,6 +2411,15 @@ pub const fn empty_oneshot_subtext(locale: UiLocale) -> &'static str {
         UiLocale::De => {
             "Text per Ziehen markieren (Strg+C) oder ein Wort rechtsklicken, um es zu kopieren oder im Wörterbuch nachzuschlagen."
         }
+        UiLocale::Es => {
+            "Seleccione texto arrastrando el ratón (Ctrl+C) o haga clic derecho sobre una palabra para copiarla o buscarla en el diccionario."
+        }
+        UiLocale::PtBr => {
+            "Selecione texto arrastando o mouse (Ctrl+C) ou clique com o botão direito em qualquer palavra para copiar ou consultar no dicionário."
+        }
+        UiLocale::Fr => {
+            "Sélectionnez du texte à la souris (Ctrl+C) ou faites un clic droit sur un mot pour le copier ou le chercher dans le dictionnaire."
+        }
     }
 }
 
@@ -1835,6 +2431,9 @@ pub const fn oneshot_translation_header(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "번역 결과",
         UiLocale::Ru => "Перевод",
         UiLocale::De => "Übersetzung",
+        UiLocale::Es => "Traducción",
+        UiLocale::PtBr => "Tradução",
+        UiLocale::Fr => "Traduction",
     }
 }
 
@@ -1851,6 +2450,9 @@ pub fn format_oneshot_translation_meta(
         UiLocale::Ko => format!("[{src_upper} → {tgt_upper} / {count}문장]"),
         UiLocale::Ru => format!("[{src_upper} → {tgt_upper} / {count} предл.]"),
         UiLocale::De => format!("[{src_upper} → {tgt_upper} / {count} Sätze]"),
+        UiLocale::Es => format!("[{src_upper} → {tgt_upper} / {count} orac.]"),
+        UiLocale::PtBr => format!("[{src_upper} → {tgt_upper} / {count} frases]"),
+        UiLocale::Fr => format!("[{src_upper} → {tgt_upper} / {count} phr.]"),
     }
 }
 
@@ -1867,6 +2469,9 @@ pub fn format_history_translation_header(
         UiLocale::Ko => format!("번역 [{src_upper} → {tgt_upper} / {count}문장]"),
         UiLocale::Ru => format!("Перевод [{src_upper} → {tgt_upper} / {count} предл.]"),
         UiLocale::De => format!("Übersetzung [{src_upper} → {tgt_upper} / {count} Sätze]"),
+        UiLocale::Es => format!("Traducción [{src_upper} → {tgt_upper} / {count} orac.]"),
+        UiLocale::PtBr => format!("Tradução [{src_upper} → {tgt_upper} / {count} frases]"),
+        UiLocale::Fr => format!("Traduction [{src_upper} → {tgt_upper} / {count} phr.]"),
     }
 }
 
@@ -1878,6 +2483,9 @@ pub const fn fallback_from_dict_badge(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "(사전 결과 없음 → 문장 번역)",
         UiLocale::Ru => "(Нет в словаре → Перевод)",
         UiLocale::De => "(Kein Wörterbucheintrag → Übersetzt)",
+        UiLocale::Es => "(Sin entrada en dicc. → Traducido)",
+        UiLocale::PtBr => "(Sem entrada no dic. → Traduzido)",
+        UiLocale::Fr => "(Absent du dict. → Traduit)",
     }
 }
 
@@ -1889,6 +2497,9 @@ pub const fn fallback_from_dict_compact_badge(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "(사전→번역)",
         UiLocale::Ru => "(Слов. → Перев.)",
         UiLocale::De => "(Wörterb. → Übers.)",
+        UiLocale::Es => "(Dicc. → Trad.)",
+        UiLocale::PtBr => "(Dic. → Trad.)",
+        UiLocale::Fr => "(Dict. → Trad.)",
     }
 }
 
@@ -1900,6 +2511,9 @@ pub const fn dict_empty_candidates_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "사전에 등록된 항목이 없습니다",
         UiLocale::Ru => "В словаре нет совпадений",
         UiLocale::De => "Keine Wörterbucheinträge gefunden",
+        UiLocale::Es => "No se encontraron entradas en el diccionario",
+        UiLocale::PtBr => "Nenhuma entrada encontrada no dicionário",
+        UiLocale::Fr => "Aucune entrée trouvée dans le dictionnaire",
     }
 }
 
@@ -1911,6 +2525,9 @@ pub const fn dict_empty_candidates_helper(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "우측 상단의 \"문장 번역\" 버튼을 눌러 일반 문장 번역을 실행할 수 있습니다.",
         UiLocale::Ru => "Нажмите кнопку «Перевод» справа вверху для обычного перевода предложения.",
         UiLocale::De => "Klicken Sie oben rechts auf „Übersetzen“, um eine normale Satzübersetzung auszuführen.",
+        UiLocale::Es => "Haga clic en «Traducir» arriba a la derecha para ejecutar la traducción normal.",
+        UiLocale::PtBr => "Clique em «Traduzir» no canto superior direito para executar a tradução normal.",
+        UiLocale::Fr => "Cliquez sur «Traduire» en haut à droite pour lancer une traduction de phrase standard.",
     }
 }
 
@@ -1922,6 +2539,9 @@ pub fn format_dict_confidence(confidence: f32, locale: UiLocale) -> String {
         UiLocale::Ko => format!("(신뢰도 {confidence:.2})"),
         UiLocale::Ru => format!("(Точность {confidence:.2})"),
         UiLocale::De => format!("(Konfidenz {confidence:.2})"),
+        UiLocale::Es => format!("(Confianza {confidence:.2})"),
+        UiLocale::PtBr => format!("(Confiança {confidence:.2})"),
+        UiLocale::Fr => format!("(Confiance {confidence:.2})"),
     }
 }
 
@@ -1933,6 +2553,9 @@ pub const fn copy_dict_candidate_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "이 번역어 복사",
         UiLocale::Ru => "Копировать этот вариант",
         UiLocale::De => "Diesen Begriff kopieren",
+        UiLocale::Es => "Copiar este término",
+        UiLocale::PtBr => "Copiar este termo",
+        UiLocale::Fr => "Copier ce terme",
     }
 }
 
@@ -1944,6 +2567,9 @@ pub fn format_status_copied_quoted(text: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("\"{text}\"을(를) 복사했습니다."),
         UiLocale::Ru => format!("Скопировано: «{text}»."),
         UiLocale::De => format!("„{text}“ kopiert."),
+        UiLocale::Es => format!("Se copió «{text}»."),
+        UiLocale::PtBr => format!("«{text}» copiado."),
+        UiLocale::Fr => format!("«{text}» copié."),
     }
 }
 
@@ -1955,6 +2581,9 @@ pub const fn back_translations_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "역번역:",
         UiLocale::Ru => "Обратный перевод:",
         UiLocale::De => "Rückübersetzungen:",
+        UiLocale::Es => "Retrotraducciones:",
+        UiLocale::PtBr => "Retrotraduções:",
+        UiLocale::Fr => "Rétrotraductions:",
     }
 }
 
@@ -1966,6 +2595,9 @@ pub const fn loading_examples_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "예문 불러오는 중...",
         UiLocale::Ru => "Загрузка примеров...",
         UiLocale::De => "Beispiele werden geladen...",
+        UiLocale::Es => "Cargando ejemplos...",
+        UiLocale::PtBr => "Carregando exemplos...",
+        UiLocale::Fr => "Chargement des exemples...",
     }
 }
 
@@ -1977,6 +2609,9 @@ pub const fn empty_examples_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "해당하는 예문이 없습니다.",
         UiLocale::Ru => "Подходящие примеры отсутствуют.",
         UiLocale::De => "Keine Beispiele verfügbar.",
+        UiLocale::Es => "No hay ejemplos disponibles.",
+        UiLocale::PtBr => "Nenhum exemplo disponível.",
+        UiLocale::Fr => "Aucun exemple disponible.",
     }
 }
 
@@ -1988,6 +2623,9 @@ pub const fn status_set_input_text(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "텍스트를 입력창에 불러왔습니다.",
         UiLocale::Ru => "Текст помещён в поле ввода.",
         UiLocale::De => "Text in das Eingabefeld übernommen.",
+        UiLocale::Es => "Texto cargado en el cuadro de entrada.",
+        UiLocale::PtBr => "Texto carregado na caixa de entrada.",
+        UiLocale::Fr => "Texte chargé dans le champ d'entrée.",
     }
 }
 
@@ -1999,6 +2637,9 @@ pub const fn copy_sentence_card_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "이 문장의 번역문 복사",
         UiLocale::Ru => "Копировать перевод предложения",
         UiLocale::De => "Diese Übersetzung kopieren",
+        UiLocale::Es => "Copiar esta traducción",
+        UiLocale::PtBr => "Copiar esta tradução",
+        UiLocale::Fr => "Copier cette traduction",
     }
 }
 
@@ -2010,6 +2651,9 @@ pub fn format_status_copied_sentence_translation(index_1based: usize, locale: Ui
         UiLocale::Ko => format!("#{index_1based} 번역문을 복사했습니다."),
         UiLocale::Ru => format!("Перевод #{index_1based} скопирован."),
         UiLocale::De => format!("Übersetzung #{index_1based} kopiert."),
+        UiLocale::Es => format!("Traducción #{index_1based} copiada."),
+        UiLocale::PtBr => format!("Tradução #{index_1based} copiada."),
+        UiLocale::Fr => format!("Traduction #{index_1based} copiée."),
     }
 }
 
@@ -2021,6 +2665,9 @@ pub fn format_status_copied_sentence_source(index_1based: usize, locale: UiLocal
         UiLocale::Ko => format!("#{index_1based} 원문을 복사했습니다."),
         UiLocale::Ru => format!("Оригинал #{index_1based} скопирован."),
         UiLocale::De => format!("Quelltext #{index_1based} kopiert."),
+        UiLocale::Es => format!("Texto original #{index_1based} copiado."),
+        UiLocale::PtBr => format!("Texto original #{index_1based} copiado."),
+        UiLocale::Fr => format!("Texte source #{index_1based} copié."),
     }
 }
 
@@ -2032,6 +2679,9 @@ pub fn format_status_copied_sentence_pair(index_1based: usize, locale: UiLocale)
         UiLocale::Ko => format!("#{index_1based} 원문 + 번역문 쌍을 복사했습니다."),
         UiLocale::Ru => format!("Оригинал и перевод #{index_1based} скопированы."),
         UiLocale::De => format!("Quelltext + Übersetzung #{index_1based} kopiert."),
+        UiLocale::Es => format!("Original + traducción #{index_1based} copiados."),
+        UiLocale::PtBr => format!("Original + tradução #{index_1based} copiados."),
+        UiLocale::Fr => format!("Source + traduction #{index_1based} copiées."),
     }
 }
 
@@ -2043,6 +2693,9 @@ pub const fn ocr_card_header_badge(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 추출",
         UiLocale::Ru => "OCR",
         UiLocale::De => "OCR",
+        UiLocale::Es => "OCR",
+        UiLocale::PtBr => "OCR",
+        UiLocale::Fr => "OCR",
     }
 }
 
@@ -2054,6 +2707,9 @@ pub const fn copy_ocr_card_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "이 OCR 추출 텍스트 복사",
         UiLocale::Ru => "Копировать этот текст OCR",
         UiLocale::De => "Diesen erkannten OCR-Text kopieren",
+        UiLocale::Es => "Copiar este texto OCR extraído",
+        UiLocale::PtBr => "Copiar este texto OCR extraído",
+        UiLocale::Fr => "Copier ce texte OCR extrait",
     }
 }
 
@@ -2065,6 +2721,9 @@ pub const fn status_copied_ocr_card(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 추출 텍스트를 복사했습니다.",
         UiLocale::Ru => "Распознанный текст OCR скопирован.",
         UiLocale::De => "Erkannter OCR-Text kopiert.",
+        UiLocale::Es => "Texto OCR extraído copiado.",
+        UiLocale::PtBr => "Texto OCR extraído copiado.",
+        UiLocale::Fr => "Texte OCR extrait copié.",
     }
 }
 
@@ -2076,6 +2735,9 @@ pub const fn context_menu_copy_extracted_text(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "추출 텍스트 복사",
         UiLocale::Ru => "Копировать распознанный текст",
         UiLocale::De => "Erkannten Text kopieren",
+        UiLocale::Es => "Copiar texto extraído",
+        UiLocale::PtBr => "Copiar texto extraído",
+        UiLocale::Fr => "Copier le texte extrait",
     }
 }
 
@@ -2087,6 +2749,9 @@ pub const fn context_menu_send_text_to_input(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "이 텍스트를 입력창으로 보내기",
         UiLocale::Ru => "Поместить текст в поле ввода",
         UiLocale::De => "Text in Eingabefeld übernehmen",
+        UiLocale::Es => "Enviar texto a la entrada",
+        UiLocale::PtBr => "Enviar texto para a entrada",
+        UiLocale::Fr => "Envoyer le texte vers l'entrée",
     }
 }
 
@@ -2098,6 +2763,9 @@ pub fn format_context_menu_copy_word(word: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("\"{word}\" 복사"),
         UiLocale::Ru => format!("Копировать «{word}»"),
         UiLocale::De => format!("„{word}“ kopieren"),
+        UiLocale::Es => format!("Copiar «{word}»"),
+        UiLocale::PtBr => format!("Copiar «{word}»"),
+        UiLocale::Fr => format!("Copier «{word}»"),
     }
 }
 
@@ -2109,6 +2777,9 @@ pub fn format_context_menu_lookup_word(word: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("\"{word}\" 사전 검색"),
         UiLocale::Ru => format!("Найти «{word}» в словаре"),
         UiLocale::De => format!("„{word}“ im Wörterbuch nachschlagen"),
+        UiLocale::Es => format!("Buscar «{word}» en el diccionario"),
+        UiLocale::PtBr => format!("Consultar «{word}» no dicionário"),
+        UiLocale::Fr => format!("Chercher «{word}» dans le dictionnaire"),
     }
 }
 
@@ -2120,6 +2791,9 @@ pub const fn context_menu_copy_translation(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "번역문 복사",
         UiLocale::Ru => "Копировать перевод",
         UiLocale::De => "Übersetzung kopieren",
+        UiLocale::Es => "Copiar traducción",
+        UiLocale::PtBr => "Copiar tradução",
+        UiLocale::Fr => "Copier la traduction",
     }
 }
 
@@ -2131,6 +2805,9 @@ pub const fn context_menu_copy_source(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "원문 복사",
         UiLocale::Ru => "Копировать оригинал",
         UiLocale::De => "Quelltext kopieren",
+        UiLocale::Es => "Copiar texto original",
+        UiLocale::PtBr => "Copiar texto original",
+        UiLocale::Fr => "Copier le texte source",
     }
 }
 
@@ -2142,6 +2819,9 @@ pub const fn context_menu_copy_source_and_translation(locale: UiLocale) -> &'sta
         UiLocale::Ko => "원문 + 번역문 쌍으로 복사",
         UiLocale::Ru => "Копировать оригинал + перевод",
         UiLocale::De => "Quelltext + Übersetzung kopieren",
+        UiLocale::Es => "Copiar original + traducción",
+        UiLocale::PtBr => "Copiar original + tradução",
+        UiLocale::Fr => "Copier source + traduction",
     }
 }
 
@@ -2153,6 +2833,9 @@ pub const fn context_menu_send_source_to_input(locale: UiLocale) -> &'static str
         UiLocale::Ko => "이 원문을 입력창으로 보내기",
         UiLocale::Ru => "Поместить оригинал в поле ввода",
         UiLocale::De => "Quelltext in Eingabefeld übernehmen",
+        UiLocale::Es => "Enviar original a la entrada",
+        UiLocale::PtBr => "Enviar original para a entrada",
+        UiLocale::Fr => "Envoyer le texte source vers l'entrée",
     }
 }
 
@@ -2164,6 +2847,9 @@ pub const fn empty_history_row_ghost_preview(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "(빈 행)",
         UiLocale::Ru => "(Пустая строка)",
         UiLocale::De => "(Leere Zeile)",
+        UiLocale::Es => "(Fila vacía)",
+        UiLocale::PtBr => "(Linha vazia)",
+        UiLocale::Fr => "(Ligne vide)",
     }
 }
 
@@ -2175,6 +2861,9 @@ pub const fn dict_card_header_badge(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "사전",
         UiLocale::Ru => "Словарь",
         UiLocale::De => "Wörterb.",
+        UiLocale::Es => "Dicc.",
+        UiLocale::PtBr => "Dic.",
+        UiLocale::Fr => "Dict.",
     }
 }
 
@@ -2190,6 +2879,9 @@ pub fn format_history_dict_header(
         UiLocale::Ko => format!("사전 [{src_upper} → {tgt_upper}]"),
         UiLocale::Ru => format!("Словарь [{src_upper} → {tgt_upper}]"),
         UiLocale::De => format!("Wörterb. [{src_upper} → {tgt_upper}]"),
+        UiLocale::Es => format!("Dicc. [{src_upper} → {tgt_upper}]"),
+        UiLocale::PtBr => format!("Dic. [{src_upper} → {tgt_upper}]"),
+        UiLocale::Fr => format!("Dict. [{src_upper} → {tgt_upper}]"),
     }
 }
 
@@ -2201,6 +2893,9 @@ pub const fn copy_this_dict_summary_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "이 사전 요약 복사",
         UiLocale::Ru => "Копировать эту сводку словаря",
         UiLocale::De => "Diese Wörterbuch-Zusammenfassung kopieren",
+        UiLocale::Es => "Copiar este resumen del diccionario",
+        UiLocale::PtBr => "Copiar este resumo do dicionário",
+        UiLocale::Fr => "Copier ce résumé du dictionnaire",
     }
 }
 
@@ -2212,6 +2907,9 @@ pub fn format_status_copied_dict_summary_short(headword: &str, locale: UiLocale)
         UiLocale::Ko => format!("\"{headword}\"의 사전 요약을 복사했습니다."),
         UiLocale::Ru => format!("Сводка словаря для «{headword}» скопирована."),
         UiLocale::De => format!("Wörterbuch-Zusammenfassung für „{headword}“ kopiert."),
+        UiLocale::Es => format!("Resumen del diccionario para «{headword}» copiado."),
+        UiLocale::PtBr => format!("Resumo do dicionário para «{headword}» copiado."),
+        UiLocale::Fr => format!("Résumé du dictionnaire pour «{headword}» copié."),
     }
 }
 
@@ -2223,6 +2921,9 @@ pub const fn history_drag_grip_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "드래그하여 순서 변경",
         UiLocale::Ru => "Перетащите для изменения порядка",
         UiLocale::De => "Ziehen zum Neuanordnen",
+        UiLocale::Es => "Arrastrar para reordenar",
+        UiLocale::PtBr => "Arrastar para reordenar",
+        UiLocale::Fr => "Faire glisser pour réorganiser",
     }
 }
 
@@ -2234,6 +2935,9 @@ pub const fn history_armed_replace_badge(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "교체 대기 중",
         UiLocale::Ru => "Ожидает замены",
         UiLocale::De => "Ersetzen bereit",
+        UiLocale::Es => "Listo para reemplazar",
+        UiLocale::PtBr => "Pronto para substituir",
+        UiLocale::Fr => "Prêt à remplacer",
     }
 }
 
@@ -2245,6 +2949,9 @@ pub const fn history_delete_row_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "이 행 삭제",
         UiLocale::Ru => "Удалить эту строку",
         UiLocale::De => "Diese Zeile löschen",
+        UiLocale::Es => "Eliminar esta fila",
+        UiLocale::PtBr => "Excluir esta linha",
+        UiLocale::Fr => "Supprimer cette ligne",
     }
 }
 
@@ -2256,6 +2963,9 @@ pub const fn history_redo_row_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "다시 실행 (원문을 입력창에 불러오기 / 재캡처 OCR로 덮어쓰기)",
         UiLocale::Ru => "Повторить (вернуть текст во ввод / заменить повторным OCR)",
         UiLocale::De => "Wiederholen (Quelltext ins Eingabefeld laden / per Neu-OCR überschreiben)",
+        UiLocale::Es => "Rehacer (cargar original en entrada / sobrescribir con nuevo OCR)",
+        UiLocale::PtBr => "Refazer (carregar original na entrada / substituir com novo OCR)",
+        UiLocale::Fr => "Relancer (charger la source dans l'entrée / remplacer par nouvel OCR)",
     }
 }
 
@@ -2267,6 +2977,9 @@ pub const fn status_history_rows_reordered(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "기록 행의 순서를 변경했습니다.",
         UiLocale::Ru => "Порядок строк истории изменён.",
         UiLocale::De => "Reihenfolge der Verlaufszeilen geändert.",
+        UiLocale::Es => "Se reordenaron las filas del historial.",
+        UiLocale::PtBr => "Linhas do histórico reordenadas.",
+        UiLocale::Fr => "Ordre des lignes de l'historique modifié.",
     }
 }
 
@@ -2278,6 +2991,9 @@ pub const fn status_list_edit_entered(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "목록 편집 모드: 드래그하여 순서를 바꾸거나 다시 실행·삭제할 수 있습니다.",
         UiLocale::Ru => "Режим правки списка: перетаскивайте, заменяйте или удаляйте строки.",
         UiLocale::De => "Listenbearbeitung: Zeilen ziehen, wiederholen oder löschen.",
+        UiLocale::Es => "Modo edición de lista: arrastre para reordenar, rehacer o eliminar filas.",
+        UiLocale::PtBr => "Modo de edição de lista: arraste para reordenar, refazer ou excluir linhas.",
+        UiLocale::Fr => "Mode modification: faites glisser pour réorganiser, relancer ou supprimer.",
     }
 }
 
@@ -2289,6 +3005,9 @@ pub const fn status_list_edit_exited(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "목록 편집 모드를 종료했습니다.",
         UiLocale::Ru => "Режим правки списка завершён.",
         UiLocale::De => "Listenbearbeitung beendet.",
+        UiLocale::Es => "Se salió del modo edición de lista.",
+        UiLocale::PtBr => "Saiu do modo de edição de lista.",
+        UiLocale::Fr => "Mode modification de liste quitté.",
     }
 }
 
@@ -2300,6 +3019,9 @@ pub const fn status_history_row_deleted(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "기록 행을 삭제했습니다 (\"실행 취소\" 또는 Ctrl+Z로 복원 가능).",
         UiLocale::Ru => "Строка истории удалена (нажмите «Отменить» или Ctrl+Z для восстановления).",
         UiLocale::De => "Verlaufszeile gelöscht („Rückgängig“ klicken oder Strg+Z zum Wiederherstellen).",
+        UiLocale::Es => "Fila del historial eliminada (clic en «Deshacer» o Ctrl+Z para restaurar).",
+        UiLocale::PtBr => "Linha do histórico excluída (clique em «Desfazer» ou Ctrl+Z para restaurar).",
+        UiLocale::Fr => "Ligne d'historique supprimée (cliquez sur «Annuler» ou Ctrl+Z pour restaurer).",
     }
 }
 
@@ -2311,6 +3033,9 @@ pub const fn status_history_row_restored(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "삭제한 기록 행을 원래 위치로 복원했습니다.",
         UiLocale::Ru => "Удалённая строка истории восстановлена на прежнее место.",
         UiLocale::De => "Gelöschte Verlaufszeile an ursprünglicher Position wiederhergestellt.",
+        UiLocale::Es => "Fila eliminada restaurada en su posición original.",
+        UiLocale::PtBr => "Linha excluída restaurada na posição original.",
+        UiLocale::Fr => "Ligne supprimée restaurée à sa position d'origine.",
     }
 }
 
@@ -2322,6 +3047,9 @@ pub const fn status_history_replace_canceled(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "기록 행 교체 대기를 취소했습니다.",
         UiLocale::Ru => "Замена строки истории отменена.",
         UiLocale::De => "Ersetzen der Verlaufszeile abgebrochen.",
+        UiLocale::Es => "Se canceló el reemplazo de la fila del historial.",
+        UiLocale::PtBr => "Substituição da linha do histórico cancelada.",
+        UiLocale::Fr => "Remplacement de la ligne d'historique annulé.",
     }
 }
 
@@ -2372,6 +3100,27 @@ pub const fn status_history_replace_armed(
                 "Zum Ersetzen bereit: Eingabe bearbeiten und übersetzen oder Zeile per Neu-OCR überschreiben."
             }
         }
+        UiLocale::Es => {
+            if ocr_only_mode {
+                "Listo para reemplazar: edite el texto y ejecute (▶ / Ctrl+Enter) o capture un nuevo OCR."
+            } else {
+                "Listo para reemplazar: edite el texto y traduzca o capture un nuevo OCR para sobrescribir la fila."
+            }
+        }
+        UiLocale::PtBr => {
+            if ocr_only_mode {
+                "Pronto para substituir: edite o texto e execute (▶ / Ctrl+Enter) ou faça novo OCR."
+            } else {
+                "Pronto para substituir: edite o texto e traduza ou faça novo OCR para substituir a linha."
+            }
+        }
+        UiLocale::Fr => {
+            if ocr_only_mode {
+                "Prêt à remplacer: modifiez le texte et exécutez (▶ / Ctrl+Entrée) ou relancez un OCR."
+            } else {
+                "Prêt à remplacer: modifiez le texte et traduisez ou relancez un OCR pour remplacer la ligne."
+            }
+        }
     }
 }
 
@@ -2383,6 +3132,9 @@ pub const fn status_cannot_overwrite_empty_input(locale: UiLocale) -> &'static s
         UiLocale::Ko => "입력 텍스트가 비어 있어 덮어쓸 수 없습니다.",
         UiLocale::Ru => "Невозможно заменить строку пустым текстом.",
         UiLocale::De => "Überschreiben mit leerem Eingabetext nicht möglich.",
+        UiLocale::Es => "No se puede sobrescribir con el texto de entrada vacío.",
+        UiLocale::PtBr => "Não é possível substituir com texto de entrada vazio.",
+        UiLocale::Fr => "Impossible de remplacer par un texte d'entrée vide.",
     }
 }
 
@@ -2394,6 +3146,9 @@ pub const fn status_history_row_overwritten_locally(locale: UiLocale) -> &'stati
         UiLocale::Ko => "선택한 기록 행을 덮어써서 업데이트했습니다.",
         UiLocale::Ru => "Выбранная строка истории обновлена на месте.",
         UiLocale::De => "Ausgewählte Verlaufszeile direkt aktualisiert.",
+        UiLocale::Es => "Fila seleccionada del historial actualizada en su lugar.",
+        UiLocale::PtBr => "Linha selecionada do histórico atualizada no local.",
+        UiLocale::Fr => "Ligne d'historique sélectionnée mise à jour sur place.",
     }
 }
 
@@ -2409,6 +3164,9 @@ pub const fn settings_window_title(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "설정",
         UiLocale::Ru => "Настройки",
         UiLocale::De => "Einstellungen",
+        UiLocale::Es => "Configuración",
+        UiLocale::PtBr => "Configurações",
+        UiLocale::Fr => "Paramètres",
     }
 }
 
@@ -2420,6 +3178,9 @@ pub const fn settings_tab_appearance_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "외관·트레이",
         UiLocale::Ru => "Вид и трей",
         UiLocale::De => "Ansicht",
+        UiLocale::Es => "Apariencia",
+        UiLocale::PtBr => "Aparência",
+        UiLocale::Fr => "Apparence",
     }
 }
 
@@ -2431,6 +3192,9 @@ pub const fn settings_tab_languages_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "번역·언어",
         UiLocale::Ru => "Языки",
         UiLocale::De => "Sprachen",
+        UiLocale::Es => "Idiomas",
+        UiLocale::PtBr => "Idiomas",
+        UiLocale::Fr => "Langues",
     }
 }
 
@@ -2442,6 +3206,9 @@ pub const fn settings_tab_ocr_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR",
         UiLocale::Ru => "OCR",
         UiLocale::De => "OCR",
+        UiLocale::Es => "OCR",
+        UiLocale::PtBr => "OCR",
+        UiLocale::Fr => "OCR",
     }
 }
 
@@ -2453,6 +3220,9 @@ pub const fn settings_tab_api_quota_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "API·쿼터",
         UiLocale::Ru => "API и квота",
         UiLocale::De => "API & Limit",
+        UiLocale::Es => "API y cuota",
+        UiLocale::PtBr => "API e cota",
+        UiLocale::Fr => "API & quota",
     }
 }
 
@@ -2464,6 +3234,9 @@ pub const fn settings_app_language_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "표시 언어",
         UiLocale::Ru => "Язык интерфейса",
         UiLocale::De => "UI-Sprache",
+        UiLocale::Es => "Idioma de UI",
+        UiLocale::PtBr => "Idioma da UI",
+        UiLocale::Fr => "Langue de l'UI",
     }
 }
 
@@ -2475,6 +3248,9 @@ pub const fn status_app_language_switched(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "표시 언어를 한국어로 전환했습니다.",
         UiLocale::Ru => "Язык интерфейса переключён на русский.",
         UiLocale::De => "Anzeigesprache auf Deutsch umgestellt.",
+        UiLocale::Es => "Idioma de la interfaz cambiado a español.",
+        UiLocale::PtBr => "Idioma da interface alterado para português (Brasil).",
+        UiLocale::Fr => "Langue de l'interface basculée en français.",
     }
 }
 
@@ -2486,6 +3262,9 @@ pub const fn settings_appearance_card_title(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "외관 및 글꼴 설정",
         UiLocale::Ru => "Внешний вид и шрифты",
         UiLocale::De => "Darstellung & Schriftarten",
+        UiLocale::Es => "Apariencia y fuentes",
+        UiLocale::PtBr => "Aparência e fontes",
+        UiLocale::Fr => "Apparence et polices",
     }
 }
 
@@ -2497,6 +3276,9 @@ pub const fn settings_cjk_font_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "표시 글꼴",
         UiLocale::Ru => "Шрифт UI",
         UiLocale::De => "UI-Schriftart",
+        UiLocale::Es => "Fuente de UI",
+        UiLocale::PtBr => "Fonte da UI",
+        UiLocale::Fr => "Police de l'UI",
     }
 }
 
@@ -2520,6 +3302,15 @@ pub const fn settings_ui_font_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::De => {
             "„Auto“ wählt die passende Windows-Standardschriftart zur UI-Sprache. Es werden nur auf diesem PC installierte Schriftarten angezeigt."
         }
+        UiLocale::Es => {
+            "«Auto» selecciona la fuente estándar de Windows según el idioma de la interfaz. Solo se muestran las fuentes instaladas en este PC."
+        }
+        UiLocale::PtBr => {
+            "«Auto» seleciona a fonte padrão do Windows de acordo com o idioma da interface. Apenas fontes instaladas neste PC são listadas."
+        }
+        UiLocale::Fr => {
+            "«Auto» sélectionne la police Windows standard correspondant à la langue d'affichage. Seules les polices installées sur ce PC sont listées."
+        }
     }
 }
 
@@ -2531,6 +3322,9 @@ pub const fn settings_unify_latin_checkbox(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "영숫자에도 동일 글꼴 적용",
         UiLocale::Ru => "Применять и для латиницы",
         UiLocale::De => "Auch für lateinischen Text",
+        UiLocale::Es => "Usar también en texto latino",
+        UiLocale::PtBr => "Usar também em texto latino",
+        UiLocale::Fr => "Appliquer au texte latin",
     }
 }
 
@@ -2542,6 +3336,9 @@ pub const fn settings_font_size_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "글꼴 크기",
         UiLocale::Ru => "Размер шрифта",
         UiLocale::De => "Schriftgröße",
+        UiLocale::Es => "Tamaño de letra",
+        UiLocale::PtBr => "Tamanho da fonte",
+        UiLocale::Fr => "Taille de police",
     }
 }
 
@@ -2553,6 +3350,9 @@ pub const fn settings_font_size_reset_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "기본값 (15px)",
         UiLocale::Ru => "Сброс (15px)",
         UiLocale::De => "Standard (15px)",
+        UiLocale::Es => "Restab. (15px)",
+        UiLocale::PtBr => "Padrão (15px)",
+        UiLocale::Fr => "Défaut (15px)",
     }
 }
 
@@ -2564,6 +3364,9 @@ pub const fn settings_color_theme_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "색상 테마",
         UiLocale::Ru => "Цветовая тема",
         UiLocale::De => "Farbschema",
+        UiLocale::Es => "Tema de color",
+        UiLocale::PtBr => "Tema de cores",
+        UiLocale::Fr => "Thème de couleur",
     }
 }
 
@@ -2575,6 +3378,9 @@ pub const fn settings_window_behavior_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "창 동작",
         UiLocale::Ru => "Поведение окна",
         UiLocale::De => "Fensterverhalten",
+        UiLocale::Es => "Ventana",
+        UiLocale::PtBr => "Janela",
+        UiLocale::Fr => "Fenêtre",
     }
 }
 
@@ -2586,6 +3392,9 @@ pub const fn settings_sync_width_checkbox(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "분할 전환 시 창 너비 연동",
         UiLocale::Ru => "Синхр. ширину при смене вида",
         UiLocale::De => "Breite bei Teilung anpassen",
+        UiLocale::Es => "Sincr. ancho al dividir",
+        UiLocale::PtBr => "Sincr. largura ao dividir",
+        UiLocale::Fr => "Sync. largeur à la division",
     }
 }
 
@@ -2597,6 +3406,9 @@ pub const fn settings_always_on_top_checkbox(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "항상 위",
         UiLocale::Ru => "Поверх всех окон",
         UiLocale::De => "Immer im Vordergrund",
+        UiLocale::Es => "Siempre visible",
+        UiLocale::PtBr => "Sempre no topo",
+        UiLocale::Fr => "Premier plan",
     }
 }
 
@@ -2608,6 +3420,9 @@ pub const fn settings_tray_hotkeys_card_title(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "시스템 트레이 및 단축키 설정",
         UiLocale::Ru => "Системный трей и горячие клавиши",
         UiLocale::De => "Systemtray & Hotkeys",
+        UiLocale::Es => "Bandeja del sistema y atajos",
+        UiLocale::PtBr => "Bandeja do sistema e atalhos",
+        UiLocale::Fr => "Zone de notification et raccourcis",
     }
 }
 
@@ -2629,6 +3444,15 @@ pub const fn settings_tray_hotkeys_card_subtitle(locale: UiLocale) -> &'static s
         UiLocale::De => {
             "Verhalten beim Schließen in den Infobereich und globale Hotkeys (standardmäßig aus) konfigurieren."
         }
+        UiLocale::Es => {
+            "Configure el cierre hacia la bandeja del sistema y los atajos globales (desactivados por defecto)."
+        }
+        UiLocale::PtBr => {
+            "Configure o fechamento para a bandeja do sistema e os atalhos globais (desativados por padrão)."
+        }
+        UiLocale::Fr => {
+            "Configurez la réduction dans la zone de notification et les raccourcis globaux (désactivés par défaut)."
+        }
     }
 }
 
@@ -2640,6 +3464,9 @@ pub const fn settings_close_button_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "닫기 버튼 (×)",
         UiLocale::Ru => "Кнопка закрытия (×)",
         UiLocale::De => "Schließen-Taste (×)",
+        UiLocale::Es => "Botón cerrar (×)",
+        UiLocale::PtBr => "Botão fechar (×)",
+        UiLocale::Fr => "Bouton fermer (×)",
     }
 }
 
@@ -2651,6 +3478,9 @@ pub const fn settings_close_to_tray_checkbox(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "시스템 트레이로 최소화 (완전 종료는 트레이 우클릭 \"종료\" 사용)",
         UiLocale::Ru => "Сворачивать в трей (для полного выхода: ПКМ по значку трея → «Выход»)",
         UiLocale::De => "In Systemtray minimieren (zum Beenden Rechtsklick auf Tray-Symbol → „Beenden“)",
+        UiLocale::Es => "Minimizar a la bandeja (para salir del todo: clic derecho en bandeja → «Salir»)",
+        UiLocale::PtBr => "Minimizar para a bandeja (para sair: clique direito no ícone → «Sair»)",
+        UiLocale::Fr => "Réduire dans la zone de notification (clic droit → «Quitter» pour fermer)",
     }
 }
 
@@ -2662,6 +3492,9 @@ pub const fn settings_toggle_hotkey_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "표시 전환 단축키",
         UiLocale::Ru => "Показать / скрыть окно",
         UiLocale::De => "Fenster-Hotkey",
+        UiLocale::Es => "Atajo de ventana",
+        UiLocale::PtBr => "Atalho da janela",
+        UiLocale::Fr => "Raccourci fenêtre",
     }
 }
 
@@ -2673,6 +3506,9 @@ pub const fn settings_ocr_hotkey_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "영역 OCR 단축키",
         UiLocale::Ru => "Захват области OCR",
         UiLocale::De => "Bereichs-OCR-Hotkey",
+        UiLocale::Es => "Atajo de región OCR",
+        UiLocale::PtBr => "Atalho de área OCR",
+        UiLocale::Fr => "Raccourci zone OCR",
     }
 }
 
@@ -2684,6 +3520,9 @@ pub const fn hotkey_enable_checkbox(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "사용",
         UiLocale::Ru => "Вкл.",
         UiLocale::De => "Aktiv",
+        UiLocale::Es => "Activar",
+        UiLocale::PtBr => "Ativar",
+        UiLocale::Fr => "Activer",
     }
 }
 
@@ -2695,6 +3534,9 @@ pub const fn hotkey_recording_prompt(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "키 입력... (Esc)",
         UiLocale::Ru => "Нажмите... (Esc)",
         UiLocale::De => "Drücken... (Esc)",
+        UiLocale::Es => "Presione... (Esc)",
+        UiLocale::PtBr => "Pressione... (Esc)",
+        UiLocale::Fr => "Appuyez... (Esc)",
     }
 }
 
@@ -2706,6 +3548,9 @@ pub const fn hotkey_clear_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "해제",
         UiLocale::Ru => "Сброс",
         UiLocale::De => "Löschen",
+        UiLocale::Es => "Borrar",
+        UiLocale::PtBr => "Limpar",
+        UiLocale::Fr => "Effacer",
     }
 }
 
@@ -2717,6 +3562,9 @@ pub const fn hotkey_status_disabled(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "비활성",
         UiLocale::Ru => "Отключено",
         UiLocale::De => "Deaktiviert",
+        UiLocale::Es => "Desactivado",
+        UiLocale::PtBr => "Desativado",
+        UiLocale::Fr => "Désactivé",
     }
 }
 
@@ -2728,6 +3576,9 @@ pub const fn hotkey_status_registered(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "● 등록됨",
         UiLocale::Ru => "● Активно",
         UiLocale::De => "● Aktiv",
+        UiLocale::Es => "● Activo",
+        UiLocale::PtBr => "● Ativo",
+        UiLocale::Fr => "● Actif",
     }
 }
 
@@ -2741,6 +3592,9 @@ pub const fn hotkey_reject_missing_modifier(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "Ctrl / Alt / Shift 중 하나와 조합하여 누르세요 (Esc로 취소)",
         UiLocale::Ru => "Нажмите вместе с Ctrl, Alt или Shift (Esc — отмена)",
         UiLocale::De => "Mit Strg, Alt oder Umschalt kombinieren (Esc zum Abbrechen)",
+        UiLocale::Es => "Combine con Ctrl, Alt o Shift (Esc para cancelar)",
+        UiLocale::PtBr => "Combine com Ctrl, Alt ou Shift (Esc para cancelar)",
+        UiLocale::Fr => "Combinez avec Ctrl, Alt ou Maj (Échap pour annuler)",
     }
 }
 
@@ -2752,6 +3606,9 @@ pub const fn hotkey_reject_duplicate_combo(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "다른 단축키와 동일한 키 조합은 설정할 수 없습니다",
         UiLocale::Ru => "Нельзя назначить ту же комбинацию, что и для другой функции",
         UiLocale::De => "Dieselbe Tastenkombination wie beim anderen Hotkey ist nicht zulässig",
+        UiLocale::Es => "No se puede usar la misma combinación que en el otro atajo",
+        UiLocale::PtBr => "Não é possível usar a mesma combinação do outro atalho",
+        UiLocale::Fr => "Impossible d'utiliser la même combinaison que l'autre raccourci",
     }
 }
 
@@ -2763,6 +3620,9 @@ pub const fn settings_languages_card_title(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "번역 및 언어 설정",
         UiLocale::Ru => "Настройки перевода и языков",
         UiLocale::De => "Übersetzungs- & Spracheinstellungen",
+        UiLocale::Es => "Configuración de traducción e idiomas",
+        UiLocale::PtBr => "Configurações de tradução e idiomas",
+        UiLocale::Fr => "Paramètres de traduction et langues",
     }
 }
 
@@ -2774,6 +3634,9 @@ pub const fn settings_auto_swap_lang_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "자동 전환 대상 언어",
         UiLocale::Ru => "Парный язык обмена",
         UiLocale::De => "Tausch-Zielsprache",
+        UiLocale::Es => "Idioma de intercambio",
+        UiLocale::PtBr => "Idioma de inversão",
+        UiLocale::Fr => "Langue d'échange",
     }
 }
 
@@ -2806,6 +3669,21 @@ pub fn format_settings_auto_swap_tooltip(base_target: &str, locale: UiLocale) ->
         UiLocale::De => {
             format!(
                 "Wählt die zweite Zielsprache beim Klicken auf Tauschen (⇄) im Modus „Auto-Erkennung → {base_target}“."
+            )
+        }
+        UiLocale::Es => {
+            format!(
+                "Selecciona el idioma secundario al pulsar Invertir (⇄) desde «Detectar idioma → {base_target}»."
+            )
+        }
+        UiLocale::PtBr => {
+            format!(
+                "Seleciona o segundo idioma de destino ao clicar em Inverter (⇄) a partir de «Detectar idioma → {base_target}»."
+            )
+        }
+        UiLocale::Fr => {
+            format!(
+                "Sélectionne la langue cible secondaire lors du clic sur Inverser (⇄) depuis «Détection auto → {base_target}»."
             )
         }
     }
@@ -2842,6 +3720,21 @@ pub fn format_settings_auto_swap_caption(base_target: &str, locale: UiLocale) ->
                 "* Klicken auf „⇄“ bei „Auto-Erkennung ⇄ {base_target}“ wechselt zu „{base_target} ⇄ diese Sprache“."
             )
         }
+        UiLocale::Es => {
+            format!(
+                "* Pulsar «⇄» en «Detectar idioma ⇄ {base_target}» cambia a «{base_target} ⇄ este idioma»."
+            )
+        }
+        UiLocale::PtBr => {
+            format!(
+                "* Clicar em «⇄» em «Detectar idioma ⇄ {base_target}» alterna para «{base_target} ⇄ este idioma»."
+            )
+        }
+        UiLocale::Fr => {
+            format!(
+                "* Cliquer sur «⇄» depuis «Détection auto ⇄ {base_target}» bascule vers «{base_target} ⇄ cette langue»."
+            )
+        }
     }
 }
 
@@ -2853,6 +3746,9 @@ pub const fn settings_priority_header_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "드롭다운 상단 고정 언어",
         UiLocale::Ru => "Закреплённые языки",
         UiLocale::De => "Angeheftete Sprachen",
+        UiLocale::Es => "Idiomas fijados",
+        UiLocale::PtBr => "Idiomas fixados",
+        UiLocale::Fr => "Langues épinglées",
     }
 }
 
@@ -2864,6 +3760,9 @@ pub fn format_settings_priority_count(len: usize, locale: UiLocale) -> String {
         UiLocale::Ko => format!("({len}개)"),
         UiLocale::Ru => format!("({len})"),
         UiLocale::De => format!("({len})"),
+        UiLocale::Es => format!("({len})"),
+        UiLocale::PtBr => format!("({len})"),
+        UiLocale::Fr => format!("({len})"),
     }
 }
 
@@ -2875,6 +3774,9 @@ pub const fn settings_restore_defaults_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "기본값 복원",
         UiLocale::Ru => "По умолчанию",
         UiLocale::De => "Standardwerte",
+        UiLocale::Es => "Restaurar",
+        UiLocale::PtBr => "Padrões",
+        UiLocale::Fr => "Par défaut",
     }
 }
 
@@ -2886,6 +3788,9 @@ pub const fn settings_restore_defaults_tooltip(locale: UiLocale) -> &'static str
         UiLocale::Ko => "상단 고정 언어 목록을 기본 10개 주요 언어로 복원합니다.",
         UiLocale::Ru => "Восстановить список закреплённых языков (10 основных языков по умолчанию).",
         UiLocale::De => "Angeheftete Liste auf die 10 Standardsprachen zurücksetzen.",
+        UiLocale::Es => "Restaurar la lista fijada a los 10 idiomas principales por defecto.",
+        UiLocale::PtBr => "Restaurar a lista fixada para os 10 idiomas padrão.",
+        UiLocale::Fr => "Rétablir la liste épinglée aux 10 langues principales par défaut.",
     }
 }
 
@@ -2897,6 +3802,9 @@ pub const fn settings_priority_left_header(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "상단 고정 (위에서 아래 순)",
         UiLocale::Ru => "Закреплённые (сверху вниз)",
         UiLocale::De => "Angeheftet (oben nach unten)",
+        UiLocale::Es => "Fijados (de arriba abajo)",
+        UiLocale::PtBr => "Fixados (de cima para baixo)",
+        UiLocale::Fr => "Épinglées (de haut en bas)",
     }
 }
 
@@ -2908,6 +3816,9 @@ pub const fn settings_priority_empty_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "(상단 고정 언어 없음)",
         UiLocale::Ru => "(Нет закреплённых языков)",
         UiLocale::De => "(Keine angehefteten Sprachen)",
+        UiLocale::Es => "(Sin idiomas fijados)",
+        UiLocale::PtBr => "(Sem idiomas fixados)",
+        UiLocale::Fr => "(Aucune langue épinglée)",
     }
 }
 
@@ -2919,6 +3830,9 @@ pub const fn settings_priority_add_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "← 추가",
         UiLocale::Ru => "← Добавить",
         UiLocale::De => "← Hinzu",
+        UiLocale::Es => "← Añadir",
+        UiLocale::PtBr => "← Adicionar",
+        UiLocale::Fr => "← Ajouter",
     }
 }
 
@@ -2934,6 +3848,9 @@ pub const fn settings_priority_add_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "선택한 언어를 상단 고정 목록 끝에 추가합니다 (더블 클릭으로도 추가 가능)",
         UiLocale::Ru => "Добавить выбранный язык в конец закреплённого списка (или двойной щелчок)",
         UiLocale::De => "Ausgewählte Sprache ans Ende der angehefteten Liste anfügen (oder Doppelklick)",
+        UiLocale::Es => "Añadir el idioma seleccionado al final de la lista fijada (o doble clic)",
+        UiLocale::PtBr => "Adicionar o idioma selecionado ao final da lista fixada (ou clique duplo)",
+        UiLocale::Fr => "Ajouter la langue sélectionnée à la fin de la liste épinglée (ou double-clic)",
     }
 }
 
@@ -2945,6 +3862,9 @@ pub const fn settings_priority_remove_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "제거 →",
         UiLocale::Ru => "Убрать →",
         UiLocale::De => "Entfernen →",
+        UiLocale::Es => "Quitar →",
+        UiLocale::PtBr => "Remover →",
+        UiLocale::Fr => "Retirer →",
     }
 }
 
@@ -2966,6 +3886,15 @@ pub const fn settings_priority_remove_tooltip(locale: UiLocale) -> &'static str 
         UiLocale::De => {
             "Ausgewählte Sprache aus der angehefteten Liste zurück in die alphabetische Liste verschieben (oder Doppelklick)"
         }
+        UiLocale::Es => {
+            "Quitar el idioma seleccionado de la lista fijada y devolverlo a la lista alfabética (o doble clic)"
+        }
+        UiLocale::PtBr => {
+            "Remover o idioma selecionado da lista fixada de volta para a lista alfabética (ou clique duplo)"
+        }
+        UiLocale::Fr => {
+            "Retirer la langue sélectionnée de la liste épinglée vers la liste alphabétique (ou double-clic)"
+        }
     }
 }
 
@@ -2977,6 +3906,9 @@ pub const fn settings_priority_up_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "↑ 위로",
         UiLocale::Ru => "↑ Вверх",
         UiLocale::De => "↑ Hoch",
+        UiLocale::Es => "↑ Subir",
+        UiLocale::PtBr => "↑ Subir",
+        UiLocale::Fr => "↑ Monter",
     }
 }
 
@@ -2988,6 +3920,9 @@ pub const fn settings_priority_up_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "선택한 고정 언어의 순서를 한 칸 위로 이동합니다",
         UiLocale::Ru => "Переместить выбранный язык на одну позицию вверх",
         UiLocale::De => "Ausgewählte Sprache um eine Position nach oben verschieben",
+        UiLocale::Es => "Subir una posición el idioma fijado seleccionado",
+        UiLocale::PtBr => "Mover o idioma fixado selecionado uma posição para cima",
+        UiLocale::Fr => "Monter la langue épinglée sélectionnée d'une position",
     }
 }
 
@@ -2999,6 +3934,9 @@ pub const fn settings_priority_down_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "↓ 아래로",
         UiLocale::Ru => "↓ Вниз",
         UiLocale::De => "↓ Runter",
+        UiLocale::Es => "↓ Bajar",
+        UiLocale::PtBr => "↓ Descer",
+        UiLocale::Fr => "↓ Descendre",
     }
 }
 
@@ -3010,6 +3948,9 @@ pub const fn settings_priority_down_tooltip(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "선택한 고정 언어의 순서를 한 칸 아래로 이동합니다",
         UiLocale::Ru => "Переместить выбранный язык на одну позицию вниз",
         UiLocale::De => "Ausgewählte Sprache um eine Position nach unten verschieben",
+        UiLocale::Es => "Bajar una posición el idioma fijado seleccionado",
+        UiLocale::PtBr => "Mover o idioma fixado selecionado uma posição para baixo",
+        UiLocale::Fr => "Descendre la langue épinglée sélectionnée d'une position",
     }
 }
 
@@ -3021,6 +3962,9 @@ pub const fn settings_lang_search_clear_tooltip(locale: UiLocale) -> &'static st
         UiLocale::Ko => "검색어 지우기",
         UiLocale::Ru => "Очистить строку поиска",
         UiLocale::De => "Suchbegriff löschen",
+        UiLocale::Es => "Borrar búsqueda",
+        UiLocale::PtBr => "Limpar pesquisa",
+        UiLocale::Fr => "Effacer la recherche",
     }
 }
 
@@ -3032,6 +3976,9 @@ pub const fn settings_lang_search_placeholder(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "언어 이름 또는 코드 검색...",
         UiLocale::Ru => "Поиск языка или кода...",
         UiLocale::De => "Sprache oder Code suchen...",
+        UiLocale::Es => "Buscar idioma o código...",
+        UiLocale::PtBr => "Pesquisar idioma ou código...",
+        UiLocale::Fr => "Chercher langue ou code...",
     }
 }
 
@@ -3043,6 +3990,9 @@ pub const fn settings_lang_search_empty_label(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "(일치하는 언어 없음)",
         UiLocale::Ru => "(Языки не найдены)",
         UiLocale::De => "(Keine passenden Sprachen)",
+        UiLocale::Es => "(Sin idiomas coincidentes)",
+        UiLocale::PtBr => "(Nenhum idioma encontrado)",
+        UiLocale::Fr => "(Aucune langue correspondante)",
     }
 }
 
@@ -3054,6 +4004,9 @@ pub const fn settings_ocr_behavior_card_title(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "OCR 동작 설정",
         UiLocale::Ru => "Поведение OCR",
         UiLocale::De => "OCR-Verhalten",
+        UiLocale::Es => "Comportamiento de OCR",
+        UiLocale::PtBr => "Comportamento do OCR",
+        UiLocale::Fr => "Comportement de l'OCR",
     }
 }
 
@@ -3065,6 +4018,9 @@ pub const fn settings_ocr_behavior_card_subtitle(locale: UiLocale) -> &'static s
         UiLocale::Ko => "영역 OCR 지연 캡처 시간 및 텍스트 추출 후 자동 동작을 설정합니다.",
         UiLocale::Ru => "Настройка задержки захвата области и автоматических действий после распознавания текста.",
         UiLocale::De => "Verzögerte Bereichserfassung und automatische Aktionen nach der Texterkennung konfigurieren.",
+        UiLocale::Es => "Configure la captura con retardo y las acciones automáticas tras extraer el texto.",
+        UiLocale::PtBr => "Configure a captura com atraso e as ações automáticas após a extração do texto.",
+        UiLocale::Fr => "Configurez la capture différée et les actions automatiques après l'extraction du texte.",
     }
 }
 
@@ -3076,6 +4032,9 @@ pub const fn settings_capture_delay_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "지연 캡처",
         UiLocale::Ru => "Задержка захвата",
         UiLocale::De => "Verzögerung",
+        UiLocale::Es => "Retardo de captura",
+        UiLocale::PtBr => "Atraso de captura",
+        UiLocale::Fr => "Délai de capture",
     }
 }
 
@@ -3087,6 +4046,9 @@ pub const fn settings_capture_delay_suffix(locale: UiLocale) -> &'static str {
         UiLocale::Ko => " 초",
         UiLocale::Ru => " с",
         UiLocale::De => " s",
+        UiLocale::Es => " s",
+        UiLocale::PtBr => " s",
+        UiLocale::Fr => " s",
     }
 }
 
@@ -3098,6 +4060,9 @@ pub fn format_settings_capture_delay_helper(secs: u32, locale: UiLocale) -> Stri
         UiLocale::Ko => format!("(트레이 / OCR 버튼 우클릭: \"{secs}초 후 캡처\")"),
         UiLocale::Ru => format!("(ПКМ по трею / кнопке OCR: «Захват через {secs} с»)"),
         UiLocale::De => format!("(Rechtsklick Tray / OCR: „Erfassen in {secs} s“)"),
+        UiLocale::Es => format!("(Clic derecho en bandeja / OCR: «Capturar en {secs} s»)"),
+        UiLocale::PtBr => format!("(Clique direito na bandeja / OCR: «Capturar em {secs} s»)"),
+        UiLocale::Fr => format!("(Clic droit notification / OCR: «Capturer dans {secs} s»)"),
     }
 }
 
@@ -3109,6 +4074,9 @@ pub const fn settings_after_ocr_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 인식 후",
         UiLocale::Ru => "После OCR",
         UiLocale::De => "Nach OCR",
+        UiLocale::Es => "Tras el OCR",
+        UiLocale::PtBr => "Após o OCR",
+        UiLocale::Fr => "Après l'OCR",
     }
 }
 
@@ -3120,6 +4088,9 @@ pub const fn settings_ocr_auto_translate_checkbox(locale: UiLocale) -> &'static 
         UiLocale::Ko => "인식 완료 후 자동으로 번역 / 사전 검색 실행",
         UiLocale::Ru => "Автоматически выполнять перевод / поиск в словаре",
         UiLocale::De => "Übersetzung / Wörterbuchsuche automatisch starten",
+        UiLocale::Es => "Ejecutar automáticamente traducción / búsqueda en diccionario",
+        UiLocale::PtBr => "Executar automaticamente tradução / consulta ao dicionário",
+        UiLocale::Fr => "Lancer automatiquement la traduction / recherche dictionnaire",
     }
 }
 
@@ -3133,6 +4104,9 @@ pub const fn settings_ocr_auto_translate_caption(locale: UiLocale) -> &'static s
         UiLocale::Ko => "* 꺼진 경우 추출 텍스트를 입력창에만 채우고 멈춥니다 (F0 쿼터 절약)",
         UiLocale::Ru => "* Если выкл., текст только помещается в поле ввода (экономит квоту F0)",
         UiLocale::De => "* Wenn aus, wird Text nur ins Eingabefeld gesetzt (spart F0-Kontingent)",
+        UiLocale::Es => "* Si está desactivado, el texto solo se coloca en la entrada (ahorra cuota F0)",
+        UiLocale::PtBr => "* Quando desativado, o texto é apenas colocado na entrada (economiza cota F0)",
+        UiLocale::Fr => "* Si désactivé, le texte est uniquement placé dans l'entrée (économise le quota F0)",
     }
 }
 
@@ -3144,6 +4118,9 @@ pub const fn settings_ocr_auto_copy_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "자동 복사",
         UiLocale::Ru => "Автокопирование",
         UiLocale::De => "Auto-Kopieren",
+        UiLocale::Es => "Autocopiado",
+        UiLocale::PtBr => "Cópia auto.",
+        UiLocale::Fr => "Copie auto",
     }
 }
 
@@ -3155,6 +4132,9 @@ pub const fn settings_ocr_auto_copy_checkbox(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "추출된 OCR 텍스트를 자동으로 클립보드에 복사",
         UiLocale::Ru => "Автоматически копировать текст OCR в буфер обмена",
         UiLocale::De => "Erkannten OCR-Text automatisch in die Zwischenablage kopieren",
+        UiLocale::Es => "Copiar automáticamente el texto OCR al portapapeles",
+        UiLocale::PtBr => "Copiar automaticamente o texto OCR para a área de transferência",
+        UiLocale::Fr => "Copier automatiquement le texte OCR dans le presse-papiers",
     }
 }
 
@@ -3166,6 +4146,9 @@ pub const fn settings_ocr_models_card_title(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 모델 관리",
         UiLocale::Ru => "Управление моделями OCR",
         UiLocale::De => "OCR-Modellverwaltung",
+        UiLocale::Es => "Gestión de modelos OCR",
+        UiLocale::PtBr => "Gerenciamento de modelos OCR",
+        UiLocale::Fr => "Gestion des modèles OCR",
     }
 }
 
@@ -3177,6 +4160,9 @@ pub const fn settings_ocr_catalog_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "모델 카탈로그",
         UiLocale::Ru => "Каталог моделей",
         UiLocale::De => "Modellkatalog",
+        UiLocale::Es => "Catálogo",
+        UiLocale::PtBr => "Catálogo",
+        UiLocale::Fr => "Catalogue",
     }
 }
 
@@ -3188,6 +4174,9 @@ pub const fn settings_ocr_catalog_url_placeholder(locale: UiLocale) -> &'static 
         UiLocale::Ko => "외부 카탈로그 URL (선택 사항, https://.../models_manifest.json)",
         UiLocale::Ru => "URL внешнего каталога (необяз., https://.../models_manifest.json)",
         UiLocale::De => "Externe Katalog-URL (optional, https://.../models_manifest.json)",
+        UiLocale::Es => "URL de catálogo externo (opcional, https://.../models_manifest.json)",
+        UiLocale::PtBr => "URL de catálogo externo (opcional, https://.../models_manifest.json)",
+        UiLocale::Fr => "URL du catalogue externe (optionnel, https://.../models_manifest.json)",
     }
 }
 
@@ -3199,6 +4188,9 @@ pub const fn settings_ocr_catalog_check_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "확인",
         UiLocale::Ru => "Проверить",
         UiLocale::De => "Prüfen",
+        UiLocale::Es => "Comprobar",
+        UiLocale::PtBr => "Verificar",
+        UiLocale::Fr => "Vérifier",
     }
 }
 
@@ -3210,6 +4202,9 @@ pub const fn settings_ocr_catalog_checking_btn(locale: UiLocale) -> &'static str
         UiLocale::Ko => "확인 중...",
         UiLocale::Ru => "Проверка...",
         UiLocale::De => "Prüfe...",
+        UiLocale::Es => "Comprobando...",
+        UiLocale::PtBr => "Verificando...",
+        UiLocale::Fr => "Vérif...",
     }
 }
 
@@ -3221,6 +4216,9 @@ pub const fn settings_ocr_models_list_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 모델",
         UiLocale::Ru => "Модели OCR",
         UiLocale::De => "OCR-Modelle",
+        UiLocale::Es => "Modelos OCR",
+        UiLocale::PtBr => "Modelos OCR",
+        UiLocale::Fr => "Modèles OCR",
     }
 }
 
@@ -3232,6 +4230,9 @@ pub const fn ocr_model_badge_incompatible(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "호환 불가",
         UiLocale::Ru => "Несовместима",
         UiLocale::De => "Inkompatibel",
+        UiLocale::Es => "Incompatible",
+        UiLocale::PtBr => "Incompatível",
+        UiLocale::Fr => "Incompatible",
     }
 }
 
@@ -3243,6 +4244,9 @@ pub fn format_ocr_model_badge_update(ver: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("업데이트 v{ver}"),
         UiLocale::Ru => format!("Обновление v{ver}"),
         UiLocale::De => format!("Update v{ver}"),
+        UiLocale::Es => format!("Actualiz. v{ver}"),
+        UiLocale::PtBr => format!("Atualiz. v{ver}"),
+        UiLocale::Fr => format!("MàJ v{ver}"),
     }
 }
 
@@ -3254,6 +4258,9 @@ pub const fn ocr_model_badge_active(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "사용 중",
         UiLocale::Ru => "Активна",
         UiLocale::De => "Aktiv",
+        UiLocale::Es => "Activo",
+        UiLocale::PtBr => "Ativo",
+        UiLocale::Fr => "Actif",
     }
 }
 
@@ -3265,6 +4272,9 @@ pub const fn ocr_model_badge_installed(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "설치됨",
         UiLocale::Ru => "Установлена",
         UiLocale::De => "Installiert",
+        UiLocale::Es => "Instalado",
+        UiLocale::PtBr => "Instalado",
+        UiLocale::Fr => "Installé",
     }
 }
 
@@ -3276,6 +4286,9 @@ pub const fn ocr_model_badge_not_installed(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "미설치",
         UiLocale::Ru => "Не установлена",
         UiLocale::De => "Nicht installiert",
+        UiLocale::Es => "No instalado",
+        UiLocale::PtBr => "Não instalado",
+        UiLocale::Fr => "Non installé",
     }
 }
 
@@ -3287,6 +4300,9 @@ pub const fn ocr_download_preparing(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "다운로드 준비 중...",
         UiLocale::Ru => "Подготовка загрузки...",
         UiLocale::De => "Download wird vorbereitet...",
+        UiLocale::Es => "Preparando descarga...",
+        UiLocale::PtBr => "Preparando download...",
+        UiLocale::Fr => "Préparation du téléchargement...",
     }
 }
 
@@ -3298,6 +4314,9 @@ pub const fn ocr_model_btn_cancel(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "취소",
         UiLocale::Ru => "Отмена",
         UiLocale::De => "Abbrechen",
+        UiLocale::Es => "Cancelar",
+        UiLocale::PtBr => "Cancelar",
+        UiLocale::Fr => "Annuler",
     }
 }
 
@@ -3309,6 +4328,9 @@ pub const fn ocr_model_btn_download(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "다운로드",
         UiLocale::Ru => "Скачать",
         UiLocale::De => "Herunterladen",
+        UiLocale::Es => "Descargar",
+        UiLocale::PtBr => "Baixar",
+        UiLocale::Fr => "Télécharger",
     }
 }
 
@@ -3320,6 +4342,9 @@ pub const fn ocr_model_btn_update(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "업데이트",
         UiLocale::Ru => "Обновить",
         UiLocale::De => "Aktualisieren",
+        UiLocale::Es => "Actualizar",
+        UiLocale::PtBr => "Atualizar",
+        UiLocale::Fr => "Mettre à jour",
     }
 }
 
@@ -3331,6 +4356,9 @@ pub const fn ocr_model_btn_activate(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "전환",
         UiLocale::Ru => "Выбрать",
         UiLocale::De => "Aktivieren",
+        UiLocale::Es => "Activar",
+        UiLocale::PtBr => "Ativar",
+        UiLocale::Fr => "Activer",
     }
 }
 
@@ -3342,6 +4370,9 @@ pub const fn ocr_model_btn_delete(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "삭제",
         UiLocale::Ru => "Удалить",
         UiLocale::De => "Löschen",
+        UiLocale::Es => "Eliminar",
+        UiLocale::PtBr => "Excluir",
+        UiLocale::Fr => "Supprimer",
     }
 }
 
@@ -3353,6 +4384,9 @@ pub const fn settings_open_models_folder_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "모델 폴더 열기",
         UiLocale::Ru => "Открыть папку моделей",
         UiLocale::De => "Modellordner öffnen",
+        UiLocale::Es => "Abrir carpeta de modelos",
+        UiLocale::PtBr => "Abrir pasta de modelos",
+        UiLocale::Fr => "Ouvrir le dossier des modèles",
     }
 }
 
@@ -3364,6 +4398,9 @@ pub fn format_status_opened_models_folder(dir_display: &dyn fmt::Display, locale
         UiLocale::Ko => format!("모델 폴더를 열었습니다: {dir_display}"),
         UiLocale::Ru => format!("Открыта папка моделей: {dir_display}"),
         UiLocale::De => format!("Modellordner geöffnet: {dir_display}"),
+        UiLocale::Es => format!("Carpeta de modelos abierta: {dir_display}"),
+        UiLocale::PtBr => format!("Pasta de modelos aberta: {dir_display}"),
+        UiLocale::Fr => format!("Dossier des modèles ouvert: {dir_display}"),
     }
 }
 
@@ -3375,6 +4412,9 @@ pub const fn settings_api_auth_card_title(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "Azure API 인증 설정 (Translator v3.0)",
         UiLocale::Ru => "Авторизация Azure API (Translator v3.0)",
         UiLocale::De => "Azure-API-Authentifizierung (Translator v3.0)",
+        UiLocale::Es => "Autenticación de Azure API (Translator v3.0)",
+        UiLocale::PtBr => "Autenticação da API do Azure (Translator v3.0)",
+        UiLocale::Fr => "Authentification API Azure (Translator v3.0)",
     }
 }
 
@@ -3398,6 +4438,15 @@ pub const fn settings_api_auth_card_subtitle(locale: UiLocale) -> &'static str {
         UiLocale::De => {
             "API-Schlüssel werden niemals in config.json geschrieben, sondern nur in der Windows-Anmeldeinformationsverwaltung (DPAPI) gespeichert."
         }
+        UiLocale::Es => {
+            "Las claves de API nunca se guardan en config.json; se almacenan únicamente en el Administrador de credenciales de Windows (cifrado DPAPI)."
+        }
+        UiLocale::PtBr => {
+            "As chaves de API nunca são gravadas em config.json; são armazenadas apenas no Gerenciador de Credenciais do Windows (criptografia DPAPI)."
+        }
+        UiLocale::Fr => {
+            "Les clés API ne sont jamais écrites dans config.json; elles sont stockées uniquement dans le Gestionnaire d'identification Windows (DPAPI)."
+        }
     }
 }
 
@@ -3409,6 +4458,9 @@ pub const fn settings_endpoint_url_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "엔드포인트 URL",
         UiLocale::Ru => "URL конечной точки",
         UiLocale::De => "Endpunkt-URL",
+        UiLocale::Es => "URL del endpoint",
+        UiLocale::PtBr => "URL do endpoint",
+        UiLocale::Fr => "URL du point de terminaison",
     }
 }
 
@@ -3420,6 +4472,9 @@ pub const fn settings_region_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "리전 (Region)",
         UiLocale::Ru => "Регион (Region)",
         UiLocale::De => "Region",
+        UiLocale::Es => "Región",
+        UiLocale::PtBr => "Região",
+        UiLocale::Fr => "Région",
     }
 }
 
@@ -3431,6 +4486,9 @@ pub const fn settings_region_placeholder(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "예: japaneast (글로벌 리소스는 비워 둘 수 있음)",
         UiLocale::Ru => "напр. japaneast (оставьте пустым для Global)",
         UiLocale::De => "z.B. japaneast (für Global-Ressource leer lassen)",
+        UiLocale::Es => "ej. japaneast (dejar vacío para recurso Global)",
+        UiLocale::PtBr => "ex. japaneast (deixe em branco para recurso Global)",
+        UiLocale::Fr => "ex. japaneast (laisser vide pour ressource Global)",
     }
 }
 
@@ -3442,6 +4500,9 @@ pub const fn settings_region_caption(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "* 리전 지정 리소스는 필수이며 Global 리소스는 생략 가능",
         UiLocale::Ru => "* Обязательно для региональных ресурсов; необязательно для Global",
         UiLocale::De => "* Erforderlich für regionale Ressourcen; optional für Global-Ressourcen",
+        UiLocale::Es => "* Obligatorio para recursos regionales; opcional para recursos Global",
+        UiLocale::PtBr => "* Obrigatório para recursos regionais; opcional para recursos Global",
+        UiLocale::Fr => "* Requis pour les ressources régionales; facultatif pour Global",
     }
 }
 
@@ -3453,6 +4514,9 @@ pub const fn settings_key_status_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "키 상태",
         UiLocale::Ru => "Статус ключа",
         UiLocale::De => "Schlüsselstatus",
+        UiLocale::Es => "Estado de clave",
+        UiLocale::PtBr => "Status da chave",
+        UiLocale::Fr => "État de la clé",
     }
 }
 
@@ -3464,6 +4528,9 @@ pub const fn settings_key_status_saved(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "● Windows 자격 증명 관리자에 저장됨",
         UiLocale::Ru => "● Сохранён в Диспетчере учётных данных Windows",
         UiLocale::De => "● In Windows-Anmeldeinformationsverwaltung gespeichert",
+        UiLocale::Es => "● Guardada en el Administrador de credenciales de Windows",
+        UiLocale::PtBr => "● Salva no Gerenciador de Credenciais do Windows",
+        UiLocale::Fr => "● Enregistrée dans le Gestionnaire d'identification Windows",
     }
 }
 
@@ -3475,6 +4542,9 @@ pub const fn settings_key_status_unset(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "▲ 미설정",
         UiLocale::Ru => "▲ Не задан",
         UiLocale::De => "▲ Nicht festgelegt",
+        UiLocale::Es => "▲ Sin configurar",
+        UiLocale::PtBr => "▲ Não configurada",
+        UiLocale::Fr => "▲ Non configurée",
     }
 }
 
@@ -3486,6 +4556,9 @@ pub const fn settings_api_key_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "API 키",
         UiLocale::Ru => "Ключ API",
         UiLocale::De => "API-Schlüssel",
+        UiLocale::Es => "Clave de API",
+        UiLocale::PtBr => "Chave de API",
+        UiLocale::Fr => "Clé API",
     }
 }
 
@@ -3536,6 +4609,27 @@ pub const fn settings_api_key_placeholder(
                 "Azure-Translator-Abonnementschlüssel eingeben"
             }
         }
+        UiLocale::Es => {
+            if has_saved_api_key {
+                "Guardada (escriba una clave nueva solo para reemplazarla)"
+            } else {
+                "Escriba la clave de suscripción de Azure Translator"
+            }
+        }
+        UiLocale::PtBr => {
+            if has_saved_api_key {
+                "Salva (digite uma nova chave apenas para substituir)"
+            } else {
+                "Digite a chave de assinatura do Azure Translator"
+            }
+        }
+        UiLocale::Fr => {
+            if has_saved_api_key {
+                "Enregistrée (saisissez une nouvelle clé uniquement pour remplacer)"
+            } else {
+                "Saisissez la clé d'abonnement Azure Translator"
+            }
+        }
     }
 }
 
@@ -3583,6 +4677,27 @@ pub const fn settings_api_key_toggle_btn(show_api_key: bool, locale: UiLocale) -
                 "Zeigen"
             }
         }
+        UiLocale::Es => {
+            if show_api_key {
+                "Ocultar"
+            } else {
+                "Mostrar"
+            }
+        }
+        UiLocale::PtBr => {
+            if show_api_key {
+                "Ocultar"
+            } else {
+                "Mostrar"
+            }
+        }
+        UiLocale::Fr => {
+            if show_api_key {
+                "Masquer"
+            } else {
+                "Afficher"
+            }
+        }
     }
 }
 
@@ -3594,6 +4709,9 @@ pub const fn settings_save_key_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "키 저장",
         UiLocale::Ru => "Сохранить",
         UiLocale::De => "Speichern",
+        UiLocale::Es => "Guardar",
+        UiLocale::PtBr => "Salvar",
+        UiLocale::Fr => "Enregistrer",
     }
 }
 
@@ -3605,6 +4723,9 @@ pub const fn status_api_key_saved(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "API 키를 Windows 자격 증명 관리자에 저장했습니다.",
         UiLocale::Ru => "Ключ API сохранён в Диспетчере учётных данных Windows.",
         UiLocale::De => "API-Schlüssel in der Windows-Anmeldeinformationsverwaltung gespeichert.",
+        UiLocale::Es => "Clave de API guardada en el Administrador de credenciales de Windows.",
+        UiLocale::PtBr => "Chave de API salva no Gerenciador de Credenciais do Windows.",
+        UiLocale::Fr => "Clé API enregistrée dans le Gestionnaire d'identification Windows.",
     }
 }
 
@@ -3616,6 +4737,9 @@ pub const fn settings_test_connection_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "연결 테스트 (0자 소모)",
         UiLocale::Ru => "Проверить (0 симв.)",
         UiLocale::De => "Testen (0 Zeich.)",
+        UiLocale::Es => "Probar (0 car.)",
+        UiLocale::PtBr => "Testar (0 car.)",
+        UiLocale::Fr => "Tester (0 car.)",
     }
 }
 
@@ -3627,6 +4751,9 @@ pub const fn settings_delete_saved_key_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "저장된 키 삭제",
         UiLocale::Ru => "Удалить ключ",
         UiLocale::De => "Schlüssel löschen",
+        UiLocale::Es => "Eliminar clave",
+        UiLocale::PtBr => "Excluir chave",
+        UiLocale::Fr => "Supprimer clé",
     }
 }
 
@@ -3638,6 +4765,9 @@ pub const fn status_api_key_deleted(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "Windows 자격 증명 관리자에서 저장된 API 키를 삭제했습니다.",
         UiLocale::Ru => "Сохранённый ключ API удалён из Диспетчера учётных данных Windows.",
         UiLocale::De => "Gespeicherter API-Schlüssel aus der Windows-Anmeldeinformationsverwaltung gelöscht.",
+        UiLocale::Es => "Clave de API eliminada del Administrador de credenciales de Windows.",
+        UiLocale::PtBr => "Chave de API excluída do Gerenciador de Credenciais do Windows.",
+        UiLocale::Fr => "Clé API enregistrée supprimée du Gestionnaire d'identification Windows.",
     }
 }
 
@@ -3649,6 +4779,9 @@ pub const fn settings_quota_card_title(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "월간 F0 무료 쿼터 관리 (UTC 기준 매월 자동 초기화)",
         UiLocale::Ru => "Ежемесячная бесплатная квота F0 (автосброс по UTC)",
         UiLocale::De => "Monatliches F0-Freikontingent (monatlicher UTC-Reset)",
+        UiLocale::Es => "Cuota mensual gratuita F0 (reinicio mensual en UTC)",
+        UiLocale::PtBr => "Cota mensal gratuita F0 (redefinição mensal em UTC)",
+        UiLocale::Fr => "Quota mensuel gratuit F0 (réinitialisation mensuelle UTC)",
     }
 }
 
@@ -3660,6 +4793,9 @@ pub const fn settings_quota_period_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "대상 기간:",
         UiLocale::Ru => "Период:",
         UiLocale::De => "Zeitraum:",
+        UiLocale::Es => "Periodo:",
+        UiLocale::PtBr => "Período:",
+        UiLocale::Fr => "Période:",
     }
 }
 
@@ -3671,6 +4807,9 @@ pub const fn settings_quota_used_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "  |  누적 글자 수:",
         UiLocale::Ru => "  |  Использовано:",
         UiLocale::De => "  |  Verbraucht:",
+        UiLocale::Es => "  |  Usado:",
+        UiLocale::PtBr => "  |  Usado:",
+        UiLocale::Fr => "  |  Utilisé:",
     }
 }
 
@@ -3689,6 +4828,9 @@ pub fn format_settings_quota_used_value(
         UiLocale::Ko => format!("{used_fmt} / {limit_fmt}자 ({pct:.2}%)"),
         UiLocale::Ru => format!("{used_fmt} / {limit_fmt} симв. ({pct:.2}%)"),
         UiLocale::De => format!("{used_fmt} / {limit_fmt} Zeich. ({pct:.2}%)"),
+        UiLocale::Es => format!("{used_fmt} / {limit_fmt} car. ({pct:.2}%)"),
+        UiLocale::PtBr => format!("{used_fmt} / {limit_fmt} car. ({pct:.2}%)"),
+        UiLocale::Fr => format!("{used_fmt} / {limit_fmt} car. ({pct:.2}%)"),
     }
 }
 
@@ -3700,6 +4842,9 @@ pub const fn settings_quota_requests_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "  |  과금 대상 요청 수:",
         UiLocale::Ru => "  |  Тарифицируемые запросы:",
         UiLocale::De => "  |  Abrechnungsanfragen:",
+        UiLocale::Es => "  |  Solicitudes facturables:",
+        UiLocale::PtBr => "  |  Requisições faturáveis:",
+        UiLocale::Fr => "  |  Requêtes facturables:",
     }
 }
 
@@ -3712,6 +4857,9 @@ pub fn format_settings_quota_requests_value(request_count: u64, locale: UiLocale
         UiLocale::Ko => format!("{cnt_fmt}회"),
         UiLocale::Ru => cnt_fmt,
         UiLocale::De => cnt_fmt,
+        UiLocale::Es => cnt_fmt,
+        UiLocale::PtBr => cnt_fmt,
+        UiLocale::Fr => cnt_fmt,
     }
 }
 
@@ -3723,6 +4871,9 @@ pub const fn settings_quota_hard_guard_checkbox(locale: UiLocale) -> &'static st
         UiLocale::Ko => "로컬 집계량이 2,000,000자에 도달하면 요청 차단",
         UiLocale::Ru => "Блокировать запросы при достижении 2,000,000 символов по локальному счётчику",
         UiLocale::De => "Anfragen blockieren, sobald lokal 2.000.000 Zeichen erreicht sind",
+        UiLocale::Es => "Bloquear solicitudes al alcanzar 2,000,000 de caracteres en el conteo local",
+        UiLocale::PtBr => "Bloquear requisições ao atingir 2,000,000 de caracteres na contagem local",
+        UiLocale::Fr => "Bloquer les requêtes lorsque le compteur local atteint 2,000,000 de caractères",
     }
 }
 
@@ -3734,6 +4885,9 @@ pub const fn settings_portal_override_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "Portal 수동 보정",
         UiLocale::Ru => "Коррекция по Portal",
         UiLocale::De => "Portal-Korrektur",
+        UiLocale::Es => "Ajuste según Portal",
+        UiLocale::PtBr => "Ajuste pelo Portal",
+        UiLocale::Fr => "Ajustement Portal",
     }
 }
 
@@ -3745,6 +4899,9 @@ pub const fn settings_portal_override_placeholder(locale: UiLocale) -> &'static 
         UiLocale::Ko => "예: 42000",
         UiLocale::Ru => "пр. 42000",
         UiLocale::De => "z.B. 42000",
+        UiLocale::Es => "ej. 42000",
+        UiLocale::PtBr => "ex. 42000",
+        UiLocale::Fr => "ex. 42000",
     }
 }
 
@@ -3756,6 +4913,9 @@ pub const fn settings_portal_override_apply_btn(locale: UiLocale) -> &'static st
         UiLocale::Ko => "적용",
         UiLocale::Ru => "Применить",
         UiLocale::De => "Anwenden",
+        UiLocale::Es => "Aplicar",
+        UiLocale::PtBr => "Aplicar",
+        UiLocale::Fr => "Appliquer",
     }
 }
 
@@ -3768,6 +4928,9 @@ pub fn format_status_manual_quota_applied(chars: u64, locale: UiLocale) -> Strin
         UiLocale::Ko => format!("이번 달 사용 글자 수를 {chars_fmt}자로 보정했습니다."),
         UiLocale::Ru => format!("Счётчик символов за текущий месяц скорректирован: {chars_fmt} симв."),
         UiLocale::De => format!("Verbrauchte Zeichen dieses Monats auf {chars_fmt} Zeich. gesetzt."),
+        UiLocale::Es => format!("Se actualizó el conteo mensual usado a {chars_fmt} car."),
+        UiLocale::PtBr => format!("Contagem mensal de caracteres atualizada para {chars_fmt} car."),
+        UiLocale::Fr => format!("Compteur mensuel mis à jour à {chars_fmt} car."),
     }
 }
 
@@ -3779,6 +4942,9 @@ pub const fn status_manual_quota_invalid(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "수동 보정 값에는 0 이상의 정수를 입력하세요.",
         UiLocale::Ru => "Введите целое неотрицательное число для ручной коррекции квоты.",
         UiLocale::De => "Bitte eine nichtnegative ganze Zahl für die Kontingentkorrektur eingeben.",
+        UiLocale::Es => "Introduzca un entero mayor o igual que 0 para el ajuste manual.",
+        UiLocale::PtBr => "Digite um número inteiro maior ou igual a 0 para o ajuste manual.",
+        UiLocale::Fr => "Saisissez un entier positif ou nul pour l'ajustement manuel du quota.",
     }
 }
 
@@ -3790,6 +4956,9 @@ pub const fn settings_quota_reset_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "0으로 초기화",
         UiLocale::Ru => "Сбросить в 0",
         UiLocale::De => "Auf 0 setzen",
+        UiLocale::Es => "Poner a 0",
+        UiLocale::PtBr => "Zerar",
+        UiLocale::Fr => "Remettre à 0",
     }
 }
 
@@ -3801,6 +4970,9 @@ pub const fn settings_quota_confirm_reset_btn(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "정말 0으로 초기화",
         UiLocale::Ru => "Подтвердить сброс",
         UiLocale::De => "Wirklich auf 0",
+        UiLocale::Es => "Confirmar 0",
+        UiLocale::PtBr => "Confirmar 0",
+        UiLocale::Fr => "Confirmer 0",
     }
 }
 
@@ -3812,6 +4984,9 @@ pub const fn status_quota_reset_done(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "이번 달 로컬 사용 글자 수를 0으로 초기화했습니다.",
         UiLocale::Ru => "Локальный счётчик символов за этот месяц сброшен в 0.",
         UiLocale::De => "Lokaler Zeichenzähler für diesen Monat auf 0 zurückgesetzt.",
+        UiLocale::Es => "Se restableció a 0 el conteo local de caracteres de este mes.",
+        UiLocale::PtBr => "Contagem local de caracteres deste mês redefinida para 0.",
+        UiLocale::Fr => "Compteur local de caractères du mois remis à 0.",
     }
 }
 
@@ -3823,6 +4998,9 @@ pub const fn settings_cancel_btn(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "취소",
         UiLocale::Ru => "Отмена",
         UiLocale::De => "Abbrechen",
+        UiLocale::Es => "Cancelar",
+        UiLocale::PtBr => "Cancelar",
+        UiLocale::Fr => "Annuler",
     }
 }
 
@@ -3838,6 +5016,9 @@ pub const fn status_missing_api_key_open_settings(locale: UiLocale) -> &'static 
         UiLocale::Ko => "API 키가 설정되지 않았습니다. \"⚙ 설정\"에서 키를 저장해 주세요.",
         UiLocale::Ru => "Ключ API не настроен. Сохраните ключ в меню «⚙ Настройки».",
         UiLocale::De => "API-Schlüssel ist nicht konfiguriert. Bitte speichern Sie ihn unter „⚙ Einstellungen“.",
+        UiLocale::Es => "La clave de API no está configurada. Guárdela en «⚙ Configuración».",
+        UiLocale::PtBr => "A chave de API não está configurada. Salve-a em «⚙ Configurações».",
+        UiLocale::Fr => "La clé API n'est pas configurée. Enregistrez-la dans «⚙ Paramètres».",
     }
 }
 
@@ -3859,6 +5040,15 @@ pub const fn status_query_blocked_by_ocr_only(locale: UiLocale) -> &'static str 
         UiLocale::De => {
             "Der Nur-OCR-Modus ist aktiv. Deaktivieren Sie „Nur OCR“, um Übersetzungen oder Wörterbuchabfragen auszuführen."
         }
+        UiLocale::Es => {
+            "El modo Solo OCR está activo. Desactive «Solo OCR» para traducir o consultar el diccionario."
+        }
+        UiLocale::PtBr => {
+            "O modo Só OCR está ativo. Desative «Só OCR» para traduzir ou consultar o dicionário."
+        }
+        UiLocale::Fr => {
+            "Le mode OCR seul est actif. Désactivez «OCR seul» pour traduire ou chercher dans le dictionnaire."
+        }
     }
 }
 
@@ -3870,6 +5060,9 @@ pub const fn status_enter_text_to_query(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "번역하거나 사전을 검색할 텍스트를 입력하세요.",
         UiLocale::Ru => "Введите текст для перевода или поиска в словаре.",
         UiLocale::De => "Geben Sie Text zum Übersetzen oder Nachschlagen ein.",
+        UiLocale::Es => "Escriba el texto para traducir o buscar en el diccionario.",
+        UiLocale::PtBr => "Digite o texto para traduzir ou consultar no dicionário.",
+        UiLocale::Fr => "Saisissez le texte à traduire ou à rechercher.",
     }
 }
 
@@ -3894,6 +5087,15 @@ pub fn format_status_preflight_quota_blocked(estimated_min_cost: u64, locale: Ui
         UiLocale::De => format!(
             "Durch lokalen Kontingentschutz blockiert (geschätzte +{cost_fmt} Zeich. würden das Limit von 2,000,000 Zeich. überschreiten)."
         ),
+        UiLocale::Es => format!(
+            "Bloqueado por la protección local de cuota (un consumo estimado de +{cost_fmt} car. superaría el límite de 2,000,000 car.)."
+        ),
+        UiLocale::PtBr => format!(
+            "Bloqueado pela proteção local de cota (o uso estimado de +{cost_fmt} car. excederia o limite de 2,000,000 car.)."
+        ),
+        UiLocale::Fr => format!(
+            "Bloqué par la protection locale de quota (coût estimé +{cost_fmt} car. dépasserait la limite de 2,000,000 car.)."
+        ),
     }
 }
 
@@ -3905,6 +5107,9 @@ pub const fn status_querying_azure(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "Azure Translator v3.0에 요청 중...",
         UiLocale::Ru => "Запрос к Azure Translator v3.0...",
         UiLocale::De => "Anfrage an Azure Translator v3.0...",
+        UiLocale::Es => "Consultando Azure Translator v3.0...",
+        UiLocale::PtBr => "Consultando Azure Translator v3.0...",
+        UiLocale::Fr => "Interrogation d'Azure Translator v3.0...",
     }
 }
 
@@ -3916,6 +5121,9 @@ pub const fn status_worker_send_failed(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "백그라운드 작업 스레드로 요청을 전송하지 못했습니다.",
         UiLocale::Ru => "Не удалось отправить запрос в фоновый рабочий поток.",
         UiLocale::De => "Anfrage konnte nicht an den Hintergrund-Worker gesendet werden.",
+        UiLocale::Es => "Error al enviar la solicitud al hilo en segundo plano.",
+        UiLocale::PtBr => "Falha ao enviar a requisição para a thread em segundo plano.",
+        UiLocale::Fr => "Échec de l'envoi de la requête au thread d'arrière-plan.",
     }
 }
 
@@ -3927,6 +5135,9 @@ pub const fn status_connection_test_running(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "연결 테스트 실행 중 (/detect?api-version=3.0, 0자 소모)...",
         UiLocale::Ru => "Проверка соединения (/detect?api-version=3.0, расход 0 симв.)...",
         UiLocale::De => "Verbindung wird getestet (/detect?api-version=3.0, 0 Zeich. verbraucht)...",
+        UiLocale::Es => "Probando conexión (/detect?api-version=3.0, 0 car. usados)...",
+        UiLocale::PtBr => "Testando conexão (/detect?api-version=3.0, 0 car. usados)...",
+        UiLocale::Fr => "Test de connexion (/detect?api-version=3.0, 0 car. utilisé)...",
     }
 }
 
@@ -3955,6 +5166,15 @@ pub fn format_status_examples_quota_blocked(ex_cost: u64, locale: UiLocale) -> S
         UiLocale::De => {
             format!("Abruf der Beispiele durch Kontingentschutz blockiert (geschätzt +{cost_fmt} Zeich.).")
         }
+        UiLocale::Es => {
+            format!("Obtención de ejemplos bloqueada por la protección de cuota (estimado +{cost_fmt} car.).")
+        }
+        UiLocale::PtBr => {
+            format!("Busca de exemplos bloqueada pela proteção de cota (estimado +{cost_fmt} car.).")
+        }
+        UiLocale::Fr => {
+            format!("Récupération des exemples bloquée par la protection de quota (estimé +{cost_fmt} car.).")
+        }
     }
 }
 
@@ -3966,6 +5186,9 @@ pub const fn status_examples_send_failed(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "예문 요청 전송에 실패했습니다.",
         UiLocale::Ru => "Не удалось отправить запрос на получение примеров.",
         UiLocale::De => "Anfrage für Anwendungsbeispiele konnte nicht gesendet werden.",
+        UiLocale::Es => "Error al enviar la solicitud de ejemplos.",
+        UiLocale::PtBr => "Falha ao enviar a requisição de exemplos.",
+        UiLocale::Fr => "Échec de l'envoi de la requête d'exemples.",
     }
 }
 
@@ -3977,6 +5200,9 @@ pub const fn status_history_row_retranslated(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "선택한 기록 행을 다시 번역하여 덮어썼습니다.",
         UiLocale::Ru => "Выбранная строка истории переведена повторно и обновлена.",
         UiLocale::De => "Ausgewählte Verlaufszeile neu übersetzt und aktualisiert.",
+        UiLocale::Es => "Fila seleccionada del historial retraducida y actualizada.",
+        UiLocale::PtBr => "Linha selecionada do histórico retraduzida e atualizada.",
+        UiLocale::Fr => "Ligne d'historique sélectionnée retraduite et mise à jour.",
     }
 }
 
@@ -4004,6 +5230,15 @@ pub fn format_status_translation_fallback_done(
         ),
         UiLocale::De => format!(
             "Kein Wörterbucheintrag; automatisch auf Satzübersetzung gewechselt ({source_lang_badge} → {target_lang}, {card_count} Sätze)."
+        ),
+        UiLocale::Es => format!(
+            "Sin coincidencias en el diccionario; se pasó automáticamente a traducción ({source_lang_badge} → {target_lang}, {card_count} orac.)."
+        ),
+        UiLocale::PtBr => format!(
+            "Sem correspondência no dicionário; retornou automaticamente para tradução ({source_lang_badge} → {target_lang}, {card_count} frases)."
+        ),
+        UiLocale::Fr => format!(
+            "Aucune entrée au dictionnaire; repli automatique vers la traduction ({source_lang_badge} → {target_lang}, {card_count} phr.)."
         ),
     }
 }
@@ -4033,6 +5268,15 @@ pub fn format_status_translation_done(
         UiLocale::De => {
             format!("Übersetzung abgeschlossen ({source_lang_badge} → {target_lang}, {card_count} Sätze)")
         }
+        UiLocale::Es => {
+            format!("Traducción completada ({source_lang_badge} → {target_lang}, {card_count} orac.)")
+        }
+        UiLocale::PtBr => {
+            format!("Tradução concluída ({source_lang_badge} → {target_lang}, {card_count} frases)")
+        }
+        UiLocale::Fr => {
+            format!("Traduction terminée ({source_lang_badge} → {target_lang}, {card_count} phr.)")
+        }
     }
 }
 
@@ -4044,6 +5288,9 @@ pub const fn status_history_row_dict_updated(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "선택한 기록 행을 사전 검색 결과로 덮어썼습니다.",
         UiLocale::Ru => "Выбранная строка истории обновлена результатом из словаря.",
         UiLocale::De => "Ausgewählte Verlaufszeile mit Wörterbuchergebnis aktualisiert.",
+        UiLocale::Es => "Fila seleccionada del historial actualizada con la consulta al diccionario.",
+        UiLocale::PtBr => "Linha selecionada do histórico atualizada com o resultado do dicionário.",
+        UiLocale::Fr => "Ligne d'historique sélectionnée mise à jour avec le résultat du dictionnaire.",
     }
 }
 
@@ -4059,6 +5306,9 @@ pub fn format_status_dict_no_entries(
         UiLocale::Ko => format!("사전 항목을 찾을 수 없습니다 ({from_lang} → {to_lang})."),
         UiLocale::Ru => format!("В словаре нет записей ({from_lang} → {to_lang})."),
         UiLocale::De => format!("Keine Wörterbucheinträge gefunden ({from_lang} → {to_lang})."),
+        UiLocale::Es => format!("No se encontraron entradas en el diccionario ({from_lang} → {to_lang})."),
+        UiLocale::PtBr => format!("Nenhuma entrada encontrada no dicionário ({from_lang} → {to_lang})."),
+        UiLocale::Fr => format!("Aucune entrée trouvée dans le dictionnaire ({from_lang} → {to_lang})."),
     }
 }
 
@@ -4078,6 +5328,15 @@ pub fn format_status_dict_done(
         UiLocale::Ru => format!("Поиск в словаре завершён ({from_lang} → {to_lang}, вариантов: {count})"),
         UiLocale::De => {
             format!("Wörterbuchsuche abgeschlossen ({from_lang} → {to_lang}, {count} Treffer)")
+        }
+        UiLocale::Es => {
+            format!("Consulta al diccionario completada ({from_lang} → {to_lang}, {count} resultados)")
+        }
+        UiLocale::PtBr => {
+            format!("Consulta ao dicionário concluída ({from_lang} → {to_lang}, {count} candidatos)")
+        }
+        UiLocale::Fr => {
+            format!("Recherche dictionnaire terminée ({from_lang} → {to_lang}, {count} résultats)")
         }
     }
 }
@@ -4106,6 +5365,15 @@ pub fn format_status_examples_loaded(
         UiLocale::De => {
             format!("{count} Anwendungsbeispiele für „{normalized_target}“ geladen (im Speicher gecacht).")
         }
+        UiLocale::Es => {
+            format!("Se cargaron {count} ejemplos de uso para «{normalized_target}» (en caché de memoria).")
+        }
+        UiLocale::PtBr => {
+            format!("{count} exemplos de uso carregados para «{normalized_target}» (em cache na memória).")
+        }
+        UiLocale::Fr => {
+            format!("{count} exemples d'emploi chargés pour «{normalized_target}» (mis en cache mémoire).")
+        }
     }
 }
 
@@ -4117,6 +5385,9 @@ pub fn format_status_ocr_model_switched(display_name: &str, locale: UiLocale) ->
         UiLocale::Ko => format!("OCR 모델을 \"{display_name}\"(으)로 전환했습니다."),
         UiLocale::Ru => format!("Модель OCR переключена на «{display_name}»."),
         UiLocale::De => format!("OCR-Modell auf „{display_name}“ gewechselt."),
+        UiLocale::Es => format!("Modelo OCR cambiado a «{display_name}»."),
+        UiLocale::PtBr => format!("Modelo OCR alterado para «{display_name}»."),
+        UiLocale::Fr => format!("Modèle OCR basculé vers «{display_name}»."),
     }
 }
 
@@ -4132,6 +5403,9 @@ pub const fn status_ocr_model_missing(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "설치된 OCR 모델이 없습니다. 설정의 \"OCR 모델\"에서 모델을 다운로드하세요.",
         UiLocale::Ru => "Модель OCR не установлена. Скачайте модель в разделе «Модели OCR» настроек.",
         UiLocale::De => "Kein OCR-Modell installiert. Bitte laden Sie unter „OCR-Modelle“ in den Einstellungen ein Modell herunter.",
+        UiLocale::Es => "Ningún modelo OCR instalado. Descargue uno en «Modelos OCR» dentro de Configuración.",
+        UiLocale::PtBr => "Nenhum modelo OCR instalado. Baixe um modelo em «Modelos OCR» nas Configurações.",
+        UiLocale::Fr => "Aucun modèle OCR installé. Téléchargez un modèle sous «Modèles OCR» dans Paramètres.",
     }
 }
 
@@ -4143,6 +5417,9 @@ pub fn format_status_ocr_model_incompatible(display_name: &str, locale: UiLocale
         UiLocale::Ko => format!("\"{display_name}\"은(는) 현재 앱 버전과 호환되지 않습니다."),
         UiLocale::Ru => format!("Модель «{display_name}» несовместима с текущей версией приложения."),
         UiLocale::De => format!("„{display_name}“ ist mit dieser Programmversion nicht kompatibel."),
+        UiLocale::Es => format!("«{display_name}» no es compatible con esta versión de la aplicación."),
+        UiLocale::PtBr => format!("«{display_name}» é incompatível com esta versão do aplicativo."),
+        UiLocale::Fr => format!("«{display_name}» est incompatible avec cette version de l'application."),
     }
 }
 
@@ -4154,6 +5431,9 @@ pub fn format_status_ocr_download_started(display_name: &str, locale: UiLocale) 
         UiLocale::Ko => format!("OCR 모델 \"{display_name}\" 다운로드를 시작했습니다..."),
         UiLocale::Ru => format!("Начата загрузка модели OCR «{display_name}»..."),
         UiLocale::De => format!("Download des OCR-Modells „{display_name}“ gestartet..."),
+        UiLocale::Es => format!("Iniciada la descarga del modelo OCR «{display_name}»..."),
+        UiLocale::PtBr => format!("Download do modelo OCR «{display_name}» iniciado..."),
+        UiLocale::Fr => format!("Téléchargement du modèle OCR «{display_name}» démarré..."),
     }
 }
 
@@ -4165,6 +5445,9 @@ pub fn format_status_ocr_download_canceling(display_name: &str, locale: UiLocale
         UiLocale::Ko => format!("\"{display_name}\" 다운로드 취소 중..."),
         UiLocale::Ru => format!("Отмена загрузки «{display_name}»..."),
         UiLocale::De => format!("Download von „{display_name}“ wird abgebrochen..."),
+        UiLocale::Es => format!("Cancelando la descarga de «{display_name}»..."),
+        UiLocale::PtBr => format!("Cancelando o download de «{display_name}»..."),
+        UiLocale::Fr => format!("Annulation du téléchargement de «{display_name}»..."),
     }
 }
 
@@ -4176,6 +5459,9 @@ pub fn format_status_ocr_model_deleted(display_name: &str, locale: UiLocale) -> 
         UiLocale::Ko => format!("OCR 모델 \"{display_name}\"을(를) 삭제했습니다."),
         UiLocale::Ru => format!("Модель OCR «{display_name}» удалена."),
         UiLocale::De => format!("OCR-Modell „{display_name}“ gelöscht."),
+        UiLocale::Es => format!("Modelo OCR «{display_name}» eliminado."),
+        UiLocale::PtBr => format!("Modelo OCR «{display_name}» excluído."),
+        UiLocale::Fr => format!("Modèle OCR «{display_name}» supprimé."),
     }
 }
 
@@ -4187,6 +5473,9 @@ pub const fn status_ocr_builtin_catalog_refreshed(locale: UiLocale) -> &'static 
         UiLocale::Ko => "내장 OCR 카탈로그 및 설치된 모델 상태를 새로 고쳤습니다.",
         UiLocale::Ru => "Встроенный каталог OCR и список установленных моделей обновлены.",
         UiLocale::De => "Integrierter OCR-Katalog und Status installierter Modelle aktualisiert.",
+        UiLocale::Es => "Catálogo OCR integrado y estado de modelos instalados actualizados.",
+        UiLocale::PtBr => "Catálogo OCR integrado e status dos modelos instalados atualizados.",
+        UiLocale::Fr => "Catalogue OCR intégré et état des modèles installés actualisés.",
     }
 }
 
@@ -4198,6 +5487,9 @@ pub const fn status_ocr_remote_catalog_checking(locale: UiLocale) -> &'static st
         UiLocale::Ko => "외부 OCR 카탈로그 업데이트 확인 중...",
         UiLocale::Ru => "Проверка обновлений внешнего каталога OCR...",
         UiLocale::De => "Externer OCR-Katalog wird auf Updates geprüft...",
+        UiLocale::Es => "Comprobando actualizaciones del catálogo OCR externo...",
+        UiLocale::PtBr => "Verificando atualizações do catálogo OCR externo...",
+        UiLocale::Fr => "Vérification des mises à jour du catalogue OCR externe...",
     }
 }
 
@@ -4209,6 +5501,9 @@ pub fn format_status_ocr_download_canceled(label: &str, locale: UiLocale) -> Str
         UiLocale::Ko => format!("\"{label}\" 다운로드를 취소했습니다."),
         UiLocale::Ru => format!("Загрузка «{label}» отменена."),
         UiLocale::De => format!("Download von „{label}“ abgebrochen."),
+        UiLocale::Es => format!("Descarga de «{label}» cancelada."),
+        UiLocale::PtBr => format!("Download de «{label}» cancelado."),
+        UiLocale::Fr => format!("Téléchargement de «{label}» annulé."),
     }
 }
 
@@ -4220,6 +5515,9 @@ pub fn format_status_ocr_download_finished(label: &str, locale: UiLocale) -> Str
         UiLocale::Ko => format!("OCR 모델 \"{label}\" 다운로드 및 검증이 완료되었습니다."),
         UiLocale::Ru => format!("Модель OCR «{label}» загружена и проверена."),
         UiLocale::De => format!("OCR-Modell „{label}“ heruntergeladen und überprüft."),
+        UiLocale::Es => format!("Modelo OCR «{label}» descargado y verificado."),
+        UiLocale::PtBr => format!("Modelo OCR «{label}» baixado e verificado."),
+        UiLocale::Fr => format!("Modèle OCR «{label}» téléchargé et vérifié."),
     }
 }
 
@@ -4231,6 +5529,9 @@ pub fn format_status_ocr_catalog_updated(count: usize, locale: UiLocale) -> Stri
         UiLocale::Ko => format!("OCR 모델 카탈로그를 업데이트했습니다 (모델 정의 {count}개)."),
         UiLocale::Ru => format!("Каталог моделей OCR обновлён (моделей: {count})."),
         UiLocale::De => format!("OCR-Modellkatalog aktualisiert ({count} Modelldefinitionen)."),
+        UiLocale::Es => format!("Catálogo de modelos OCR actualizado ({count} definiciones)."),
+        UiLocale::PtBr => format!("Catálogo de modelos OCR atualizado ({count} definições)."),
+        UiLocale::Fr => format!("Catalogue de modèles OCR mis à jour ({count} définitions)."),
     }
 }
 
@@ -4249,6 +5550,9 @@ pub fn format_status_ocr_running(
             UiLocale::Ko => format!("클립보드 이미지 OCR 실행 중 ({short_label})..."),
             UiLocale::Ru => format!("Распознавание изображения из буфера обмена ({short_label})..."),
             UiLocale::De => format!("OCR für Bild aus der Zwischenablage läuft ({short_label})..."),
+            UiLocale::Es => format!("Ejecutando OCR en imagen del portapapeles ({short_label})..."),
+            UiLocale::PtBr => format!("Executando OCR na imagem da área de transferência ({short_label})..."),
+            UiLocale::Fr => format!("Exécution de l'OCR sur l'image du presse-papiers ({short_label})..."),
         }
     } else {
         let src_lbl = source.label(locale);
@@ -4269,6 +5573,15 @@ pub fn format_status_ocr_running(
             UiLocale::De => {
                 format!("[{src_lbl}] OCR wird ausgeführt ({short_label}, {width}×{height} px)...")
             }
+            UiLocale::Es => {
+                format!("[{src_lbl}] Ejecutando OCR ({short_label}, {width}×{height} px)...")
+            }
+            UiLocale::PtBr => {
+                format!("[{src_lbl}] Executando OCR ({short_label}, {width}×{height} px)...")
+            }
+            UiLocale::Fr => {
+                format!("[{src_lbl}] OCR en cours ({short_label}, {width}×{height} px)...")
+            }
         }
     }
 }
@@ -4281,6 +5594,9 @@ pub const fn status_ocr_worker_send_failed(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 작업 스레드로 이미지를 전송하지 못했습니다.",
         UiLocale::Ru => "Не удалось передать изображение в поток OCR.",
         UiLocale::De => "Bild konnte nicht an den OCR-Worker gesendet werden.",
+        UiLocale::Es => "Error al enviar la imagen al proceso OCR.",
+        UiLocale::PtBr => "Falha ao enviar a imagem para o worker de OCR.",
+        UiLocale::Fr => "Échec de l'envoi de l'image au thread OCR.",
     }
 }
 
@@ -4292,6 +5608,9 @@ pub const fn status_ocr_already_in_flight(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 인식이 이미 진행 중입니다. 완료될 때까지 기다려 주세요.",
         UiLocale::Ru => "Распознавание OCR уже выполняется. Дождитесь завершения.",
         UiLocale::De => "OCR-Erkennung läuft bereits. Bitte warten Sie auf den Abschluss.",
+        UiLocale::Es => "El reconocimiento OCR ya está en curso. Espere a que termine.",
+        UiLocale::PtBr => "O reconhecimento OCR já está em andamento. Aguarde a conclusão.",
+        UiLocale::Fr => "Une reconnaissance OCR est déjà en cours. Veuillez patienter.",
     }
 }
 
@@ -4320,6 +5639,15 @@ pub fn format_status_delayed_capture_started(
         UiLocale::De => format!(
             "[{src_lbl}] Bereichserfassung in {delay_secs} s (Countdown am Tray-Symbol / Esc zum Abbrechen)."
         ),
+        UiLocale::Es => format!(
+            "[{src_lbl}] Captura de región en {delay_secs} s (cuenta atrás en el icono de bandeja / Esc para cancelar)."
+        ),
+        UiLocale::PtBr => format!(
+            "[{src_lbl}] Captura de área em {delay_secs} s (contagem no ícone da bandeja / Esc para cancelar)."
+        ),
+        UiLocale::Fr => format!(
+            "[{src_lbl}] Capture de zone dans {delay_secs} s (décompte sur l'icône / Échap pour annuler)."
+        ),
     }
 }
 
@@ -4331,6 +5659,9 @@ pub const fn status_capture_controller_unavailable(locale: UiLocale) -> &'static
         UiLocale::Ko => "화면 캡처 컨트롤러를 사용할 수 없습니다.",
         UiLocale::Ru => "Контроллер захвата экрана недоступен.",
         UiLocale::De => "Bildschirmaufnahme-Controller ist nicht verfügbar.",
+        UiLocale::Es => "El controlador de captura de pantalla no está disponible.",
+        UiLocale::PtBr => "O controlador de captura de tela não está disponível.",
+        UiLocale::Fr => "Le contrôleur de capture d'écran n'est pas disponible.",
     }
 }
 
@@ -4343,6 +5674,9 @@ pub fn format_status_capture_canceled(source: OcrSourceKind, locale: UiLocale) -
         UiLocale::Ko => format!("[{src_lbl}] 영역 캡처를 취소했습니다."),
         UiLocale::Ru => format!("[{src_lbl}] Захват области отменён."),
         UiLocale::De => format!("[{src_lbl}] Bereichserfassung abgebrochen."),
+        UiLocale::Es => format!("[{src_lbl}] Captura de región cancelada."),
+        UiLocale::PtBr => format!("[{src_lbl}] Captura de área cancelada."),
+        UiLocale::Fr => format!("[{src_lbl}] Capture de zone annulée."),
     }
 }
 
@@ -4354,6 +5688,9 @@ pub const fn status_ocr_no_text_detected(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "이미지에서 텍스트가 감지되지 않았습니다.",
         UiLocale::Ru => "Текст на изображении не обнаружен.",
         UiLocale::De => "Kein Text im Bild erkannt.",
+        UiLocale::Es => "No se detectó texto en la imagen.",
+        UiLocale::PtBr => "Nenhum texto detectado na imagem.",
+        UiLocale::Fr => "Aucun texte détecté dans l'image.",
     }
 }
 
@@ -4424,6 +5761,36 @@ pub fn format_status_re_ocr_replaced_in_place(
                 "{prefix}Ausgewählte Verlaufszeile per Neu-OCR überschrieben ({char_count_fmt} Zeich.{copy_suffix})"
             )
         }
+        UiLocale::Es => {
+            let copy_suffix = if auto_copied {
+                ", copiado al portapapeles"
+            } else {
+                ""
+            };
+            format!(
+                "{prefix}Fila seleccionada sobrescrita con nuevo OCR ({char_count_fmt} car.{copy_suffix})"
+            )
+        }
+        UiLocale::PtBr => {
+            let copy_suffix = if auto_copied {
+                ", copiado para a área de transferência"
+            } else {
+                ""
+            };
+            format!(
+                "{prefix}Linha selecionada substituída por novo OCR ({char_count_fmt} car.{copy_suffix})"
+            )
+        }
+        UiLocale::Fr => {
+            let copy_suffix = if auto_copied {
+                ", copié dans le presse-papiers"
+            } else {
+                ""
+            };
+            format!(
+                "{prefix}Ligne sélectionnée remplacée par le nouvel OCR ({char_count_fmt} car.{copy_suffix})"
+            )
+        }
     }
 }
 
@@ -4467,6 +5834,24 @@ pub fn format_status_re_ocr_loaded_into_input(
             let copy_suffix = if auto_copied { ", kopiert" } else { "" };
             format!(
                 "{prefix}Neu erfasster OCR-Text ins Eingabefeld geladen (Übersetzung starten, um Zeile zu ersetzen){copy_suffix}"
+            )
+        }
+        UiLocale::Es => {
+            let copy_suffix = if auto_copied { ", copiado" } else { "" };
+            format!(
+                "{prefix}Nuevo texto OCR cargado en la entrada (ejecute la traducción para sobrescribir la fila){copy_suffix}"
+            )
+        }
+        UiLocale::PtBr => {
+            let copy_suffix = if auto_copied { ", copiado" } else { "" };
+            format!(
+                "{prefix}Novo texto OCR carregado na entrada (execute a tradução para substituir a linha){copy_suffix}"
+            )
+        }
+        UiLocale::Fr => {
+            let copy_suffix = if auto_copied { ", copié" } else { "" };
+            format!(
+                "{prefix}Nouveau texte OCR chargé dans l'entrée (lancez la traduction pour remplacer la ligne){copy_suffix}"
             )
         }
     }
@@ -4527,6 +5912,30 @@ pub fn format_status_ocr_only_extraction_done(
             };
             format!("{prefix}OCR-Erkennung abgeschlossen ({char_count_fmt} Zeich.{copy_suffix})")
         }
+        UiLocale::Es => {
+            let copy_suffix = if auto_copied {
+                ", copiado al portapapeles"
+            } else {
+                ""
+            };
+            format!("{prefix}Extracción OCR completada ({char_count_fmt} car.{copy_suffix})")
+        }
+        UiLocale::PtBr => {
+            let copy_suffix = if auto_copied {
+                ", copiado para a área de transferência"
+            } else {
+                ""
+            };
+            format!("{prefix}Extração OCR concluída ({char_count_fmt} car.{copy_suffix})")
+        }
+        UiLocale::Fr => {
+            let copy_suffix = if auto_copied {
+                ", copié dans le presse-papiers"
+            } else {
+                ""
+            };
+            format!("{prefix}Extraction OCR terminée ({char_count_fmt} car.{copy_suffix})")
+        }
     }
 }
 
@@ -4561,6 +5970,24 @@ pub fn format_status_ocr_skipped_auto_translate_no_key(
             let copy_suffix = if auto_copied { ", kopiert" } else { "" };
             format!(
                 "OCR abgeschlossen (Auto-Übersetzung übersprungen: kein API-Schlüssel){copy_suffix}"
+            )
+        }
+        UiLocale::Es => {
+            let copy_suffix = if auto_copied { ", copiado" } else { "" };
+            format!(
+                "Extracción OCR completada (traducción auto. omitida: sin clave de API){copy_suffix}"
+            )
+        }
+        UiLocale::PtBr => {
+            let copy_suffix = if auto_copied { ", copiado" } else { "" };
+            format!(
+                "Extração OCR concluída (tradução auto. ignorada: sem chave de API){copy_suffix}"
+            )
+        }
+        UiLocale::Fr => {
+            let copy_suffix = if auto_copied { ", copié" } else { "" };
+            format!(
+                "Extraction OCR terminée (traduction auto. ignorée: clé API absente){copy_suffix}"
             )
         }
     }
@@ -4633,6 +6060,36 @@ pub fn format_status_ocr_placed_in_input(
                 "{prefix}OCR abgeschlossen ({char_count_fmt} Zeich. im Eingabefeld{copy_suffix} — Enter oder ▶ zum Übersetzen)"
             )
         }
+        UiLocale::Es => {
+            let copy_suffix = if auto_copied {
+                ", copiado al portapapeles"
+            } else {
+                ""
+            };
+            format!(
+                "{prefix}OCR completado ({char_count_fmt} car. en la entrada{copy_suffix} — pulse Enter o ▶ para traducir)"
+            )
+        }
+        UiLocale::PtBr => {
+            let copy_suffix = if auto_copied {
+                ", copiado para a área de transferência"
+            } else {
+                ""
+            };
+            format!(
+                "{prefix}OCR concluído ({char_count_fmt} car. na entrada{copy_suffix} — pressione Enter ou ▶ para traduzir)"
+            )
+        }
+        UiLocale::Fr => {
+            let copy_suffix = if auto_copied {
+                ", copié dans le presse-papiers"
+            } else {
+                ""
+            };
+            format!(
+                "{prefix}OCR terminé ({char_count_fmt} car. placés dans l'entrée{copy_suffix} — Entrée ou ▶ pour traduire)"
+            )
+        }
     }
 }
 
@@ -4684,6 +6141,27 @@ pub const fn tray_toggle_visibility_label(visible_on_screen: bool, locale: UiLoc
                 "Fenster anzeigen"
             }
         }
+        UiLocale::Es => {
+            if visible_on_screen {
+                "Ocultar en la bandeja"
+            } else {
+                "Mostrar ventana"
+            }
+        }
+        UiLocale::PtBr => {
+            if visible_on_screen {
+                "Ocultar na bandeja"
+            } else {
+                "Mostrar janela"
+            }
+        }
+        UiLocale::Fr => {
+            if visible_on_screen {
+                "Réduire dans la zone de notif."
+            } else {
+                "Afficher la fenêtre"
+            }
+        }
     }
 }
 
@@ -4695,6 +6173,9 @@ pub fn format_tray_cancel_countdown(active_countdown: u32, locale: UiLocale) -> 
         UiLocale::Ko => format!("캡처 취소 ({active_countdown}초 남음)"),
         UiLocale::Ru => format!("Отменить захват (осталось {active_countdown} с)"),
         UiLocale::De => format!("Erfassung abbrechen (noch {active_countdown} s)"),
+        UiLocale::Es => format!("Cancelar captura (quedan {active_countdown} s)"),
+        UiLocale::PtBr => format!("Cancelar captura (restam {active_countdown} s)"),
+        UiLocale::Fr => format!("Annuler la capture ({active_countdown} s restantes)"),
     }
 }
 
@@ -4706,6 +6187,9 @@ pub const fn tray_capture_now_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "영역 캡처",
         UiLocale::Ru => "Захват области",
         UiLocale::De => "Bereich erfassen",
+        UiLocale::Es => "Capturar región",
+        UiLocale::PtBr => "Capturar área",
+        UiLocale::Fr => "Capturer une zone",
     }
 }
 
@@ -4717,6 +6201,9 @@ pub fn format_tray_capture_delayed_label(delay_secs: u32, locale: UiLocale) -> S
         UiLocale::Ko => format!("{delay_secs}초 후 캡처"),
         UiLocale::Ru => format!("Захват через {delay_secs} с"),
         UiLocale::De => format!("Erfassen in {delay_secs} s"),
+        UiLocale::Es => format!("Capturar en {delay_secs} s"),
+        UiLocale::PtBr => format!("Capturar em {delay_secs} s"),
+        UiLocale::Fr => format!("Capturer dans {delay_secs} s"),
     }
 }
 
@@ -4728,6 +6215,9 @@ pub const fn tray_no_models_installed_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "설치된 모델 없음 (설정 열기)...",
         UiLocale::Ru => "Модели не установлены (настройки)...",
         UiLocale::De => "Keine Modelle installiert (Einstellungen)...",
+        UiLocale::Es => "Sin modelos instalados (Configuración)...",
+        UiLocale::PtBr => "Nenhum modelo instalado (Configurações)...",
+        UiLocale::Fr => "Aucun modèle installé (Paramètres)...",
     }
 }
 
@@ -4739,6 +6229,9 @@ pub const fn tray_manage_ocr_models_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 모델 관리...",
         UiLocale::Ru => "Управление моделями OCR...",
         UiLocale::De => "OCR-Modelle verwalten...",
+        UiLocale::Es => "Administrar modelos OCR...",
+        UiLocale::PtBr => "Gerenciar modelos OCR...",
+        UiLocale::Fr => "Gérer les modèles OCR...",
     }
 }
 
@@ -4750,6 +6243,9 @@ pub const fn tray_switch_ocr_model_submenu_label(locale: UiLocale) -> &'static s
         UiLocale::Ko => "OCR 모델 전환",
         UiLocale::Ru => "Сменить модель OCR",
         UiLocale::De => "OCR-Modell wechseln",
+        UiLocale::Es => "Cambiar modelo OCR",
+        UiLocale::PtBr => "Alternar modelo OCR",
+        UiLocale::Fr => "Changer de modèle OCR",
     }
 }
 
@@ -4761,6 +6257,9 @@ pub const fn tray_always_on_top_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "항상 위",
         UiLocale::Ru => "Поверх всех окон",
         UiLocale::De => "Immer im Vordergrund",
+        UiLocale::Es => "Siempre visible",
+        UiLocale::PtBr => "Sempre no topo",
+        UiLocale::Fr => "Toujours au premier plan",
     }
 }
 
@@ -4772,6 +6271,9 @@ pub const fn tray_settings_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "설정...",
         UiLocale::Ru => "Настройки...",
         UiLocale::De => "Einstellungen...",
+        UiLocale::Es => "Configuración...",
+        UiLocale::PtBr => "Configurações...",
+        UiLocale::Fr => "Paramètres...",
     }
 }
 
@@ -4783,6 +6285,9 @@ pub const fn tray_exit_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "종료",
         UiLocale::Ru => "Выход",
         UiLocale::De => "Beenden",
+        UiLocale::Es => "Salir",
+        UiLocale::PtBr => "Sair",
+        UiLocale::Fr => "Quitter",
     }
 }
 
@@ -4798,6 +6303,9 @@ pub fn format_tray_countdown_tooltip(
         UiLocale::Ko => format!("{base_tooltip} — {remaining_secs}초 후 캡처 (Esc로 취소)"),
         UiLocale::Ru => format!("{base_tooltip} — захват через {remaining_secs} с (Esc — отмена)"),
         UiLocale::De => format!("{base_tooltip} — Erfassung in {remaining_secs} s (Esc zum Abbrechen)"),
+        UiLocale::Es => format!("{base_tooltip} — Capturando en {remaining_secs} s (Esc para cancelar)"),
+        UiLocale::PtBr => format!("{base_tooltip} — Capturando em {remaining_secs} s (Esc para cancelar)"),
+        UiLocale::Fr => format!("{base_tooltip} — Capture dans {remaining_secs} s (Échap pour annuler)"),
     }
 }
 
@@ -4845,6 +6353,21 @@ impl HotkeyFailReason {
                 Self::DuplicateToggleHotkey => "Identisch mit dem Fenster-Hotkey".to_string(),
                 Self::Win32Error(err) => format!("Registrierung fehlgeschlagen (Win32 error {err})"),
             },
+            UiLocale::Es => match self {
+                Self::AlreadyInUse => "Ya está en uso por otra aplicación".to_string(),
+                Self::DuplicateToggleHotkey => "Coincide con el atajo de ventana".to_string(),
+                Self::Win32Error(err) => format!("Error de registro (Win32 error {err})"),
+            },
+            UiLocale::PtBr => match self {
+                Self::AlreadyInUse => "Já está em uso por outro aplicativo".to_string(),
+                Self::DuplicateToggleHotkey => "Duplica o atalho de alternar janela".to_string(),
+                Self::Win32Error(err) => format!("Falha no registro (Win32 error {err})"),
+            },
+            UiLocale::Fr => match self {
+                Self::AlreadyInUse => "Déjà utilisé par une autre application".to_string(),
+                Self::DuplicateToggleHotkey => "Identique au raccourci de fenêtre".to_string(),
+                Self::Win32Error(err) => format!("Échec de l'enregistrement (Win32 error {err})"),
+            },
         }
     }
 }
@@ -4873,6 +6396,15 @@ pub const fn azure_err_401(locale: UiLocale) -> &'static str {
         UiLocale::De => {
             "Authentifizierungsfehler (401): Ungültiger API-Schlüssel oder Region. Prüfen Sie Schlüssel und Region in den Einstellungen."
         }
+        UiLocale::Es => {
+            "Error de autenticación (401): clave de API o región no válida. Revise su clave y región en Configuración."
+        }
+        UiLocale::PtBr => {
+            "Erro de autenticação (401): chave de API ou região inválida. Verifique sua chave e região nas Configurações."
+        }
+        UiLocale::Fr => {
+            "Erreur d'authentification (401): clé API ou région invalide. Vérifiez votre clé et la région dans Paramètres."
+        }
     }
 }
 
@@ -4896,6 +6428,15 @@ pub const fn azure_err_403_403001(locale: UiLocale) -> &'static str {
         UiLocale::De => {
             "Monatliches Kontingent oder Limit überschritten (403 / code 403001): Azure-F0-Freikontingent erreicht oder Abonnement eingeschränkt."
         }
+        UiLocale::Es => {
+            "Cuota mensual o límite superado (403 / code 403001): se alcanzó el límite gratuito Azure F0 o la suscripción está restringida."
+        }
+        UiLocale::PtBr => {
+            "Cota mensal ou limite excedido (403 / code 403001): limite gratuito do Azure F0 atingido ou assinatura restrita."
+        }
+        UiLocale::Fr => {
+            "Quota mensuel ou limite dépassé (403 / code 403001): limite du niveau gratuit Azure F0 atteinte ou abonnement restreint."
+        }
     }
 }
 
@@ -4910,6 +6451,15 @@ pub const fn azure_err_403_quota(locale: UiLocale) -> &'static str {
         UiLocale::Ru => "Превышена месячная квота (403): возможно, достигнут лимит бесплатного тарифа Azure F0.",
         UiLocale::De => {
             "Monatliches Kontingent überschritten (403): Möglicherweise ist das Azure-F0-Freikontingent ausgeschöpft."
+        }
+        UiLocale::Es => {
+            "Cuota mensual superada (403): es posible que haya alcanzado el límite gratuito de Azure F0."
+        }
+        UiLocale::PtBr => {
+            "Cota mensal excedida (403): você pode ter atingido o limite gratuito do Azure F0."
+        }
+        UiLocale::Fr => {
+            "Quota mensuel dépassé (403): vous avez peut-être atteint la limite gratuite Azure F0."
         }
     }
 }
@@ -4927,6 +6477,15 @@ pub const fn azure_err_403_access_denied(locale: UiLocale) -> &'static str {
         UiLocale::Ru => "Доступ запрещён (403): проверьте ключ API, регион или права доступа к ресурсу.",
         UiLocale::De => {
             "Zugriff verweigert (403): Prüfen Sie API-Schlüssel, Region oder Ressourceberechtigungen."
+        }
+        UiLocale::Es => {
+            "Acceso denegado (403): revise su clave de API, región o permisos del recurso."
+        }
+        UiLocale::PtBr => {
+            "Acesso negado (403): verifique sua chave de API, região ou permissões do recurso."
+        }
+        UiLocale::Fr => {
+            "Accès refusé (403): vérifiez votre clé API, la région ou les autorisations de la ressource."
         }
     }
 }
@@ -4950,6 +6509,15 @@ pub const fn azure_err_429(locale: UiLocale) -> &'static str {
         }
         UiLocale::De => {
             "Ratenbegrenzung (429): Kurzzeitlimit (~33.000 Zeich./Min.) erreicht. Bitte kurz warten und erneut versuchen."
+        }
+        UiLocale::Es => {
+            "Límite de frecuencia (429): se alcanzó el límite por minuto (~33 mil car./min). Espere un momento y vuelva a intentarlo."
+        }
+        UiLocale::PtBr => {
+            "Limite de taxa (429): limite de curto prazo (~33 mil car./min) atingido. Aguarde um instante e tente novamente."
+        }
+        UiLocale::Fr => {
+            "Limite de débit (429): plafond à court terme (~33 k car./min) atteint. Patientez un instant puis réessayez."
         }
     }
 }
@@ -4998,6 +6566,30 @@ pub fn format_azure_err_400(detail_msg: &str, locale: UiLocale) -> String {
                 format!("Ungültige Anfrage (400): {detail_msg}")
             }
         }
+        UiLocale::Es => {
+            if detail_msg.is_empty() {
+                "Solicitud incorrecta (400): revise los idiomas seleccionados o el texto introducido."
+                    .to_string()
+            } else {
+                format!("Solicitud incorrecta (400): {detail_msg}")
+            }
+        }
+        UiLocale::PtBr => {
+            if detail_msg.is_empty() {
+                "Requisição inválida (400): verifique os idiomas selecionados ou o texto de entrada."
+                    .to_string()
+            } else {
+                format!("Requisição inválida (400): {detail_msg}")
+            }
+        }
+        UiLocale::Fr => {
+            if detail_msg.is_empty() {
+                "Requête invalide (400): vérifiez les langues sélectionnées ou le texte saisi."
+                    .to_string()
+            } else {
+                format!("Requête invalide (400): {detail_msg}")
+            }
+        }
     }
 }
 
@@ -5011,6 +6603,9 @@ pub fn format_azure_err_5xx(http_status: u16, locale: UiLocale) -> String {
         UiLocale::Ko => format!("Azure 서버 오류 ({http_status}): 잠시 후 다시 시도하세요."),
         UiLocale::Ru => format!("Ошибка сервера Azure ({http_status}): подождите и повторите попытку."),
         UiLocale::De => format!("Azure-Serverfehler ({http_status}): Bitte warten und erneut versuchen."),
+        UiLocale::Es => format!("Error del servidor de Azure ({http_status}): espere e inténtelo de nuevo."),
+        UiLocale::PtBr => format!("Erro no servidor do Azure ({http_status}): aguarde e tente novamente."),
+        UiLocale::Fr => format!("Erreur du serveur Azure ({http_status}): veuillez patienter et réessayer."),
     }
 }
 
@@ -5062,6 +6657,27 @@ pub fn format_azure_err_other_http(
                 format!("Azure-API-Fehler (HTTP {http_status}): {detail_msg}")
             }
         }
+        UiLocale::Es => {
+            if detail_msg.is_empty() {
+                format!("Error de Azure API (HTTP {http_status})")
+            } else {
+                format!("Error de Azure API (HTTP {http_status}): {detail_msg}")
+            }
+        }
+        UiLocale::PtBr => {
+            if detail_msg.is_empty() {
+                format!("Erro da API do Azure (HTTP {http_status})")
+            } else {
+                format!("Erro da API do Azure (HTTP {http_status}): {detail_msg}")
+            }
+        }
+        UiLocale::Fr => {
+            if detail_msg.is_empty() {
+                format!("Erreur de l'API Azure (HTTP {http_status})")
+            } else {
+                format!("Erreur de l'API Azure (HTTP {http_status}): {detail_msg}")
+            }
+        }
     }
 }
 
@@ -5073,6 +6689,9 @@ pub const fn azure_err_timeout(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "요청 시간 초과: Azure Translator가 시간 내에 응답하지 않았습니다.",
         UiLocale::Ru => "Превышено время ожидания: Azure Translator не ответил вовремя.",
         UiLocale::De => "Zeitüberschreitung: Azure Translator hat nicht rechtzeitig geantwortet.",
+        UiLocale::Es => "Tiempo de espera agotado: Azure Translator no respondió a tiempo.",
+        UiLocale::PtBr => "Tempo limite esgotado: o Azure Translator não respondeu a tempo.",
+        UiLocale::Fr => "Délai d'attente dépassé: Azure Translator n'a pas répondu à temps.",
     }
 }
 
@@ -5092,6 +6711,15 @@ pub const fn azure_err_connect(locale: UiLocale) -> &'static str {
         UiLocale::De => {
             "Verbindungsfehler: Endpunkt nicht erreichbar. Prüfen Sie die URL und Ihre Netzwerkverbindung."
         }
+        UiLocale::Es => {
+            "Error de conexión: no se pudo conectar al endpoint. Verifique la URL y su conexión de red."
+        }
+        UiLocale::PtBr => {
+            "Erro de conexão: não foi possível conectar ao endpoint. Verifique a URL e sua conexão de rede."
+        }
+        UiLocale::Fr => {
+            "Erreur de connexion: impossible de joindre le point de terminaison. Vérifiez l'URL et le réseau."
+        }
     }
 }
 
@@ -5103,6 +6731,9 @@ pub fn format_azure_err_network(sanitized: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("네트워크 오류: {sanitized}"),
         UiLocale::Ru => format!("Сетевая ошибка: {sanitized}"),
         UiLocale::De => format!("Netzwerkfehler: {sanitized}"),
+        UiLocale::Es => format!("Error de red: {sanitized}"),
+        UiLocale::PtBr => format!("Erro de rede: {sanitized}"),
+        UiLocale::Fr => format!("Erreur réseau: {sanitized}"),
     }
 }
 
@@ -5114,6 +6745,9 @@ pub fn format_http_client_init_err(err: &dyn fmt::Display, locale: UiLocale) -> 
         UiLocale::Ko => format!("HTTP 클라이언트 초기화 실패: {err}"),
         UiLocale::Ru => format!("Не удалось инициализировать HTTP-клиент: {err}"),
         UiLocale::De => format!("HTTP-Client konnte nicht initialisiert werden: {err}"),
+        UiLocale::Es => format!("Error al inicializar el cliente HTTP: {err}"),
+        UiLocale::PtBr => format!("Falha ao inicializar o cliente HTTP: {err}"),
+        UiLocale::Fr => format!("Échec de l'initialisation du client HTTP: {err}"),
     }
 }
 
@@ -5125,6 +6759,9 @@ pub fn format_azure_detect_parse_err(err: &dyn fmt::Display, locale: UiLocale) -
         UiLocale::Ko => format!("언어 감지 응답 구문 분석 실패: {err}"),
         UiLocale::Ru => format!("Не удалось разобрать ответ определения языка: {err}"),
         UiLocale::De => format!("Antwort der Spracherkennung konnte nicht verarbeitet werden: {err}"),
+        UiLocale::Es => format!("Error al analizar la respuesta de detección de idioma: {err}"),
+        UiLocale::PtBr => format!("Falha ao analisar a resposta de detecção de idioma: {err}"),
+        UiLocale::Fr => format!("Échec de l'analyse de la réponse de détection de langue: {err}"),
     }
 }
 
@@ -5136,6 +6773,9 @@ pub const fn azure_detect_empty_err(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "언어 감지 응답이 비어 있습니다.",
         UiLocale::Ru => "Ответ определения языка оказался пустым.",
         UiLocale::De => "Antwort der Spracherkennung war leer.",
+        UiLocale::Es => "La respuesta de detección de idioma estaba vacía.",
+        UiLocale::PtBr => "A resposta de detecção de idioma veio vazia.",
+        UiLocale::Fr => "La réponse de détection de langue était vide.",
     }
 }
 
@@ -5147,6 +6787,9 @@ pub fn format_azure_translate_parse_err(err: &dyn fmt::Display, locale: UiLocale
         UiLocale::Ko => format!("번역 응답 구문 분석 실패: {err}"),
         UiLocale::Ru => format!("Не удалось разобрать ответ перевода: {err}"),
         UiLocale::De => format!("Übersetzungsantwort konnte nicht verarbeitet werden: {err}"),
+        UiLocale::Es => format!("Error al analizar la respuesta de traducción: {err}"),
+        UiLocale::PtBr => format!("Falha ao analisar a resposta de tradução: {err}"),
+        UiLocale::Fr => format!("Échec de l'analyse de la réponse de traduction: {err}"),
     }
 }
 
@@ -5158,6 +6801,9 @@ pub const fn azure_translate_empty_err(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "번역 응답이 비어 있습니다.",
         UiLocale::Ru => "Ответ перевода оказался пустым.",
         UiLocale::De => "Übersetzungsantwort war leer.",
+        UiLocale::Es => "La respuesta de traducción estaba vacía.",
+        UiLocale::PtBr => "A resposta de tradução veio vazia.",
+        UiLocale::Fr => "La réponse de traduction était vide.",
     }
 }
 
@@ -5169,6 +6815,9 @@ pub fn format_azure_dict_lookup_parse_err(err: &dyn fmt::Display, locale: UiLoca
         UiLocale::Ko => format!("사전 검색 응답 구문 분석 실패: {err}"),
         UiLocale::Ru => format!("Не удалось разобрать ответ словаря: {err}"),
         UiLocale::De => format!("Wörterbuchantwort konnte nicht verarbeitet werden: {err}"),
+        UiLocale::Es => format!("Error al analizar la respuesta del diccionario: {err}"),
+        UiLocale::PtBr => format!("Falha ao analisar a resposta do dicionário: {err}"),
+        UiLocale::Fr => format!("Échec de l'analyse de la réponse du dictionnaire: {err}"),
     }
 }
 
@@ -5180,6 +6829,9 @@ pub const fn azure_dict_lookup_empty_err(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "사전 검색 응답이 비어 있습니다.",
         UiLocale::Ru => "Ответ словаря оказался пустым.",
         UiLocale::De => "Wörterbuchantwort war leer.",
+        UiLocale::Es => "La respuesta del diccionario estaba vacía.",
+        UiLocale::PtBr => "A resposta do dicionário veio vazia.",
+        UiLocale::Fr => "La réponse du dictionnaire était vide.",
     }
 }
 
@@ -5191,6 +6843,9 @@ pub fn format_azure_dict_examples_parse_err(err: &dyn fmt::Display, locale: UiLo
         UiLocale::Ko => format!("사전 예문 응답 구문 분석 실패: {err}"),
         UiLocale::Ru => format!("Не удалось разобрать ответ с примерами из словаря: {err}"),
         UiLocale::De => format!("Antwort der Wörterbuchbeispiele konnte nicht verarbeitet werden: {err}"),
+        UiLocale::Es => format!("Error al analizar la respuesta de ejemplos del diccionario: {err}"),
+        UiLocale::PtBr => format!("Falha ao analisar a resposta de exemplos do dicionário: {err}"),
+        UiLocale::Fr => format!("Échec de l'analyse de la réponse d'exemples du dictionnaire: {err}"),
     }
 }
 
@@ -5218,6 +6873,15 @@ pub fn format_routing_err_translate_too_long(full_chars: usize, locale: UiLocale
         UiLocale::De => {
             format!("Eingabe überschreitet das Limit von 50,000 Zeichen (aktuell {full_chars} Zeich.).")
         }
+        UiLocale::Es => {
+            format!("El texto supera el límite de 50,000 caracteres (actualmente {full_chars} car.).")
+        }
+        UiLocale::PtBr => {
+            format!("O texto excede o limite de 50,000 caracteres (atualmente {full_chars} car.).")
+        }
+        UiLocale::Fr => {
+            format!("Le texte dépasse la limite de 50,000 caractères (actuellement {full_chars} car.).")
+        }
     }
 }
 
@@ -5240,6 +6904,15 @@ pub const fn routing_err_dict_requires_english(locale: UiLocale) -> &'static str
         }
         UiLocale::De => {
             "Die Wörterbuchsuche unterstützt nur Sprachpaare mit Englisch (en). Wechseln Sie in den Automatik- oder Satzübersetzungsmodus."
+        }
+        UiLocale::Es => {
+            "La búsqueda en diccionario solo admite pares de idiomas que incluyan inglés (en). Cambie al modo Auto o Traducción de frases."
+        }
+        UiLocale::PtBr => {
+            "A consulta ao dicionário só suporta pares de idiomas que incluam inglês (en). Mude para o modo Auto ou Tradução de frases."
+        }
+        UiLocale::Fr => {
+            "La recherche dictionnaire ne prend en charge que les paires incluant l'anglais (en). Passez en mode Auto ou Traduction de phrases."
         }
     }
 }
@@ -5264,6 +6937,15 @@ pub fn format_routing_err_dict_too_long(trimmed_chars: usize, locale: UiLocale) 
         UiLocale::De => format!(
             "Die Wörterbuchsuche ist auf 100 Zeichen begrenzt (aktuell {trimmed_chars} Zeich.). Wechseln Sie zur Satzübersetzung."
         ),
+        UiLocale::Es => format!(
+            "La búsqueda en diccionario está limitada a 100 caracteres (actualmente {trimmed_chars} car.). Cambie al modo de traducción de frases."
+        ),
+        UiLocale::PtBr => format!(
+            "A consulta ao dicionário é limitada a 100 caracteres (atualmente {trimmed_chars} car.). Mude para o modo de tradução de frases."
+        ),
+        UiLocale::Fr => format!(
+            "La recherche dictionnaire est limitée à 100 caractères (actuellement {trimmed_chars} car.). Passez en mode traduction de phrases."
+        ),
     }
 }
 
@@ -5275,6 +6957,9 @@ pub fn format_routing_err_unsupported_target(code: &str, locale: UiLocale) -> St
         UiLocale::Ko => format!("지원하지 않는 대상 언어 코드입니다: \"{code}\"."),
         UiLocale::Ru => format!("Неподдерживаемый код языка перевода «{code}»."),
         UiLocale::De => format!("Nicht unterstützter Zielsprachcode „{code}“."),
+        UiLocale::Es => format!("Código de idioma de destino no compatible: «{code}»."),
+        UiLocale::PtBr => format!("Código de idioma de destino não suportado: «{code}»."),
+        UiLocale::Fr => format!("Code de langue cible non pris en charge: «{code}»."),
     }
 }
 
@@ -5286,6 +6971,9 @@ pub fn format_routing_err_unsupported_source(code: &str, locale: UiLocale) -> St
         UiLocale::Ko => format!("지원하지 않는 원본 언어 코드입니다: \"{code}\"."),
         UiLocale::Ru => format!("Неподдерживаемый код исходного языка «{code}»."),
         UiLocale::De => format!("Nicht unterstützter Ausgangssprachcode „{code}“."),
+        UiLocale::Es => format!("Código de idioma de origen no compatible: «{code}»."),
+        UiLocale::PtBr => format!("Código de idioma de origem não suportado: «{code}»."),
+        UiLocale::Fr => format!("Code de langue source non pris en charge: «{code}»."),
     }
 }
 
@@ -5308,6 +6996,15 @@ pub const fn routing_err_same_lang_explicit(locale: UiLocale) -> &'static str {
         }
         UiLocale::De => {
             "Wörterbuchsuche bei identischer Ausgangs- und Zielsprache nicht möglich. Klicken Sie auf Tauschen (⇄), um die Richtung zu wechseln."
+        }
+        UiLocale::Es => {
+            "No se puede consultar el diccionario cuando los idiomas de origen y destino son idénticos. Haga clic en Invertir (⇄) para cambiar la dirección."
+        }
+        UiLocale::PtBr => {
+            "Não é possível consultar o dicionário quando os idiomas de origem e destino são iguais. Clique em Inverter (⇄) para mudar a direção."
+        }
+        UiLocale::Fr => {
+            "Impossible de chercher dans le dictionnaire lorsque les langues source et cible sont identiques. Cliquez sur Inverser (⇄) pour changer de sens."
         }
     }
 }
@@ -5332,6 +7029,15 @@ pub const fn routing_err_same_lang_kana_ja(locale: UiLocale) -> &'static str {
         UiLocale::De => {
             "Wörterbuchsuche nicht möglich, da Ausgangs- und Zielsprache beide Japanisch sind. Klicken Sie auf Tauschen (⇄), um die Richtung zu wechseln."
         }
+        UiLocale::Es => {
+            "No se puede consultar el diccionario porque tanto el origen como el destino son japonés. Haga clic en Invertir (⇄) para cambiar la dirección."
+        }
+        UiLocale::PtBr => {
+            "Não é possível consultar o dicionário porque os idiomas de origem e destino são japonês. Clique em Inverter (⇄) para mudar a direção."
+        }
+        UiLocale::Fr => {
+            "Impossible de chercher dans le dictionnaire car la source et la cible sont toutes deux le japonais. Cliquez sur Inverser (⇄) pour changer de sens."
+        }
     }
 }
 
@@ -5354,6 +7060,15 @@ pub const fn routing_err_same_lang_detected(locale: UiLocale) -> &'static str {
         }
         UiLocale::De => {
             "Wörterbuchsuche nicht möglich, da die erkannte Ausgangssprache der Zielsprache entspricht. Nutzen Sie Tauschen (⇄) oder die Sprachauswahl."
+        }
+        UiLocale::Es => {
+            "No se puede consultar el diccionario porque el idioma detectado coincide con el de destino. Use Invertir (⇄) o las listas desplegables."
+        }
+        UiLocale::PtBr => {
+            "Não é possível consultar o dicionário porque o idioma detectado coincide com o de destino. Use Inverter (⇄) ou os menus de idioma."
+        }
+        UiLocale::Fr => {
+            "Impossible de chercher dans le dictionnaire car la langue détectée correspond à la langue cible. Utilisez Inverser (⇄) ou les menus déroulants."
         }
     }
 }
@@ -5386,6 +7101,15 @@ pub fn format_worker_connection_test_ok(
         UiLocale::De => format!(
             "Verbindungstest erfolgreich (HTTP 200 / detect=\"{language}\", score={score:.2}, 0 Zeich. berechnet)"
         ),
+        UiLocale::Es => format!(
+            "Prueba de conexión exitosa (HTTP 200 / detect=\"{language}\", score={score:.2}, 0 car. facturados)"
+        ),
+        UiLocale::PtBr => format!(
+            "Teste de conexão bem-sucedido (HTTP 200 / detect=\"{language}\", score={score:.2}, 0 car. faturados)"
+        ),
+        UiLocale::Fr => format!(
+            "Test de connexion réussi (HTTP 200 / detect=\"{language}\", score={score:.2}, 0 car. facturé)"
+        ),
     }
 }
 
@@ -5397,6 +7121,9 @@ pub const fn worker_err_empty_input(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "입력 텍스트가 비어 있습니다.",
         UiLocale::Ru => "Входной текст пуст.",
         UiLocale::De => "Eingabetext ist leer.",
+        UiLocale::Es => "El texto de entrada está vacío.",
+        UiLocale::PtBr => "O texto de entrada está vazio.",
+        UiLocale::Fr => "Le texte d'entrée est vide.",
     }
 }
 
@@ -5420,6 +7147,15 @@ pub fn format_worker_err_quota_blocked(limit: u64, locale: UiLocale) -> String {
         }
         UiLocale::De => {
             format!("Durch lokalen Kontingentschutz blockiert (monatliches Limit von {limit_fmt} Zeich. würde überschritten).")
+        }
+        UiLocale::Es => {
+            format!("Bloqueado por la protección local de cuota (superaría el límite mensual de {limit_fmt} car.).")
+        }
+        UiLocale::PtBr => {
+            format!("Bloqueado pela proteção local de cota (excederia o limite mensal de {limit_fmt} car.).")
+        }
+        UiLocale::Fr => {
+            format!("Bloqué par la protection locale de quota (dépasserait la limite mensuelle de {limit_fmt} car.).")
         }
     }
 }
@@ -5448,6 +7184,15 @@ pub fn format_worker_err_dict_unsupported_pair(
         UiLocale::De => format!(
             "Das gewählte Sprachpaar ({from} → {to}) wird vom zweisprachigen Azure-Wörterbuch nicht unterstützt. Wechseln Sie zu „Auto“ oder „Nur Satzübersetzung“."
         ),
+        UiLocale::Es => format!(
+            "El par de idiomas seleccionado ({from} → {to}) no es compatible con el diccionario bilingüe de Azure. Cambie el modo a «Auto» o «Solo traducción de frases»."
+        ),
+        UiLocale::PtBr => format!(
+            "O par de idiomas selecionado ({from} → {to}) não é suportado pelo dicionário bilíngue do Azure. Altere o modo para «Auto» ou «Somente tradução de frases»."
+        ),
+        UiLocale::Fr => format!(
+            "La paire de langues sélectionnée ({from} → {to}) n'est pas prise en charge par le dictionnaire bilingue Azure. Passez en mode «Auto» ou «Traduction de phrases seule»."
+        ),
     }
 }
 
@@ -5472,6 +7217,15 @@ pub fn format_worker_err_fallback_quota_blocked(limit: u64, locale: UiLocale) ->
         UiLocale::De => format!(
             "Fallback-Übersetzung nach leerem Wörterbuchergebnis gestoppt, da das lokale Kontingentlimit ({limit_fmt} Zeich.) überschritten würde."
         ),
+        UiLocale::Es => format!(
+            "Se detuvo la traducción alternativa tras un resultado vacío del diccionario porque superaría el límite de cuota local ({limit_fmt} car.)."
+        ),
+        UiLocale::PtBr => format!(
+            "A tradução alternativa após resultado vazio do dicionário foi interrompida porque excederia o limite local de cota ({limit_fmt} car.)."
+        ),
+        UiLocale::Fr => format!(
+            "Traduction de repli arrêtée après un résultat de dictionnaire vide car elle dépasserait la limite locale de quota ({limit_fmt} car.)."
+        ),
     }
 }
 
@@ -5487,6 +7241,9 @@ pub fn format_storage_exe_path_err(err: &dyn fmt::Display, locale: UiLocale) -> 
         UiLocale::Ko => format!("실행 파일 경로를 가져오지 못했습니다: {err}"),
         UiLocale::Ru => format!("Не удалось получить путь к исполняемому файлу: {err}"),
         UiLocale::De => format!("Pfad der ausführbaren Datei konnte nicht ermittelt werden: {err}"),
+        UiLocale::Es => format!("Error al obtener la ruta del ejecutable: {err}"),
+        UiLocale::PtBr => format!("Falha ao obter o caminho do executável: {err}"),
+        UiLocale::Fr => format!("Impossible d'obtenir le chemin de l'exécutable: {err}"),
     }
 }
 
@@ -5498,6 +7255,9 @@ pub const fn storage_exe_parent_dir_err(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "실행 파일의 상위 디렉터리를 확인할 수 없습니다",
         UiLocale::Ru => "Не удалось определить родительский каталог исполняемого файла",
         UiLocale::De => "Übergeordnetes Verzeichnis der ausführbaren Datei nicht ermittelbar",
+        UiLocale::Es => "No se pudo determinar el directorio padre del ejecutable",
+        UiLocale::PtBr => "Não foi possível determinar o diretório pai do executável",
+        UiLocale::Fr => "Impossible de déterminer le répertoire parent de l'exécutable",
     }
 }
 
@@ -5513,6 +7273,9 @@ pub fn format_storage_create_config_dir_err(
         UiLocale::Ko => format!("설정 디렉터리 {dir} 생성 실패: {err}"),
         UiLocale::Ru => format!("Не удалось создать каталог конфигурации {dir}: {err}"),
         UiLocale::De => format!("Konfigurationsverzeichnis {dir} konnte nicht erstellt werden: {err}"),
+        UiLocale::Es => format!("Error al crear el directorio de configuración {dir}: {err}"),
+        UiLocale::PtBr => format!("Falha ao criar o diretório de configuração {dir}: {err}"),
+        UiLocale::Fr => format!("Échec de la création du répertoire de configuration {dir}: {err}"),
     }
 }
 
@@ -5528,6 +7291,9 @@ pub fn format_storage_create_dir_err(
         UiLocale::Ko => format!("디렉터리 {dir} 생성 실패: {err}"),
         UiLocale::Ru => format!("Не удалось создать каталог {dir}: {err}"),
         UiLocale::De => format!("Verzeichnis {dir} konnte nicht erstellt werden: {err}"),
+        UiLocale::Es => format!("Error al crear el directorio {dir}: {err}"),
+        UiLocale::PtBr => format!("Falha ao criar o diretório {dir}: {err}"),
+        UiLocale::Fr => format!("Échec de la création du répertoire {dir}: {err}"),
     }
 }
 
@@ -5543,6 +7309,9 @@ pub fn format_storage_create_temp_file_err(
         UiLocale::Ko => format!("임시 파일 {path} 생성 실패: {err}"),
         UiLocale::Ru => format!("Не удалось создать временный файл {path}: {err}"),
         UiLocale::De => format!("Temporäre Datei {path} konnte nicht erstellt werden: {err}"),
+        UiLocale::Es => format!("Error al crear el archivo temporal {path}: {err}"),
+        UiLocale::PtBr => format!("Falha ao criar o arquivo temporário {path}: {err}"),
+        UiLocale::Fr => format!("Échec de la création du fichier temporaire {path}: {err}"),
     }
 }
 
@@ -5558,6 +7327,9 @@ pub fn format_storage_write_temp_file_err(
         UiLocale::Ko => format!("임시 파일 {path} 쓰기 실패: {err}"),
         UiLocale::Ru => format!("Не удалось записать временный файл {path}: {err}"),
         UiLocale::De => format!("Temporäre Datei {path} konnte nicht geschrieben werden: {err}"),
+        UiLocale::Es => format!("Error al escribir el archivo temporal {path}: {err}"),
+        UiLocale::PtBr => format!("Falha ao gravar o arquivo temporário {path}: {err}"),
+        UiLocale::Fr => format!("Échec de l'écriture du fichier temporaire {path}: {err}"),
     }
 }
 
@@ -5573,6 +7345,9 @@ pub fn format_storage_flush_temp_file_err(
         UiLocale::Ko => format!("임시 파일 {path} 플러시 실패: {err}"),
         UiLocale::Ru => format!("Не удалось сбросить буфер временного файла {path}: {err}"),
         UiLocale::De => format!("Puffer der temporären Datei {path} konnte nicht geleert werden: {err}"),
+        UiLocale::Es => format!("Error al vaciar el búfer del archivo temporal {path}: {err}"),
+        UiLocale::PtBr => format!("Falha ao descarregar o arquivo temporário {path}: {err}"),
+        UiLocale::Fr => format!("Échec du vidage du fichier temporaire {path}: {err}"),
     }
 }
 
@@ -5588,6 +7363,9 @@ pub fn format_storage_atomic_replace_err(
         UiLocale::Ko => format!("파일 {path} 원자적 교체 실패: {err}"),
         UiLocale::Ru => format!("Не удалось атомарно заменить файл {path}: {err}"),
         UiLocale::De => format!("Datei {path} konnte nicht atomar ersetzt werden: {err}"),
+        UiLocale::Es => format!("Error al reemplazar atómicamente el archivo {path}: {err}"),
+        UiLocale::PtBr => format!("Falha ao substituir atomicamente o arquivo {path}: {err}"),
+        UiLocale::Fr => format!("Échec du remplacement atomique du fichier {path}: {err}"),
     }
 }
 
@@ -5603,6 +7381,9 @@ pub fn format_storage_read_config_err(
         UiLocale::Ko => format!("설정 파일 {path} 읽기 실패: {err}"),
         UiLocale::Ru => format!("Не удалось прочитать файл конфигурации {path}: {err}"),
         UiLocale::De => format!("Konfigurationsdatei {path} konnte nicht gelesen werden: {err}"),
+        UiLocale::Es => format!("Error al leer el archivo de configuración {path}: {err}"),
+        UiLocale::PtBr => format!("Falha ao ler o arquivo de configuração {path}: {err}"),
+        UiLocale::Fr => format!("Échec de la lecture du fichier de configuration {path}: {err}"),
     }
 }
 
@@ -5618,6 +7399,9 @@ pub fn format_storage_parse_config_err(
         UiLocale::Ko => format!("설정 파일 {path}의 JSON 구문 분석 실패: {err}"),
         UiLocale::Ru => format!("Не удалось разобрать JSON в файле конфигурации {path}: {err}"),
         UiLocale::De => format!("JSON in Konfigurationsdatei {path} konnte nicht verarbeitet werden: {err}"),
+        UiLocale::Es => format!("Error al analizar JSON en el archivo de configuración {path}: {err}"),
+        UiLocale::PtBr => format!("Falha ao analisar o JSON no arquivo de configuração {path}: {err}"),
+        UiLocale::Fr => format!("Échec de l'analyse JSON dans le fichier de configuration {path}: {err}"),
     }
 }
 
@@ -5629,6 +7413,9 @@ pub fn format_storage_serialize_config_err(err: &dyn fmt::Display, locale: UiLoc
         UiLocale::Ko => format!("설정 JSON 직렬화 실패: {err}"),
         UiLocale::Ru => format!("Не удалось сериализовать JSON конфигурации: {err}"),
         UiLocale::De => format!("Konfigurations-JSON konnte nicht serialisiert werden: {err}"),
+        UiLocale::Es => format!("Error al serializar el JSON de configuración: {err}"),
+        UiLocale::PtBr => format!("Falha ao serializar o JSON de configuração: {err}"),
+        UiLocale::Fr => format!("Échec de la sérialisation du JSON de configuration: {err}"),
     }
 }
 
@@ -5656,6 +7443,15 @@ pub fn format_cred_win32_read_err(err: u32, locale: UiLocale) -> String {
         UiLocale::De => {
             format!("Lesen aus der Windows-Anmeldeinformationsverwaltung fehlgeschlagen (Win32 Error: {err})")
         }
+        UiLocale::Es => {
+            format!("Error al leer del Administrador de credenciales de Windows (Win32 Error: {err})")
+        }
+        UiLocale::PtBr => {
+            format!("Falha ao ler do Gerenciador de Credenciais do Windows (Win32 Error: {err})")
+        }
+        UiLocale::Fr => {
+            format!("Échec de la lecture dans le Gestionnaire d'identification Windows (Win32 Error: {err})")
+        }
     }
 }
 
@@ -5667,6 +7463,9 @@ pub const fn cred_utf8_decode_err(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "저장된 API 키를 UTF-8로 디코딩하지 못했습니다",
         UiLocale::Ru => "Не удалось декодировать сохранённый ключ API как UTF-8",
         UiLocale::De => "Gespeicherter API-Schlüssel konnte nicht als UTF-8 dekodiert werden",
+        UiLocale::Es => "No se pudo decodificar la clave de API guardada como UTF-8",
+        UiLocale::PtBr => "Falha ao decodificar a chave de API armazenada como UTF-8",
+        UiLocale::Fr => "Impossible de décoder la clé API enregistrée en UTF-8",
     }
 }
 
@@ -5678,6 +7477,9 @@ pub const fn cred_empty_key_err(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "API 키가 비어 있습니다. 유효한 API 키를 입력하세요.",
         UiLocale::Ru => "Ключ API пуст. Введите действительный ключ API.",
         UiLocale::De => "API-Schlüssel ist leer. Bitte geben Sie einen gültigen API-Schlüssel ein.",
+        UiLocale::Es => "La clave de API está vacía. Introduzca una clave válida.",
+        UiLocale::PtBr => "A chave de API está vazia. Digite uma chave válida.",
+        UiLocale::Fr => "La clé API est vide. Veuillez saisir une clé valide.",
     }
 }
 
@@ -5689,6 +7491,9 @@ pub const fn cred_size_overflow_err(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "API 키 크기가 최대 한도를 초과했습니다.",
         UiLocale::Ru => "Размер ключа API превышает допустимый предел.",
         UiLocale::De => "Die Größe des API-Schlüssels überschreitet das Maximum.",
+        UiLocale::Es => "El tamaño de la clave de API supera el límite máximo.",
+        UiLocale::PtBr => "O tamanho da chave de API excede o limite máximo.",
+        UiLocale::Fr => "La taille de la clé API dépasse la limite maximale.",
     }
 }
 
@@ -5711,6 +7516,15 @@ pub fn format_cred_win32_write_err(err: u32, locale: UiLocale) -> String {
         }
         UiLocale::De => {
             format!("Speichern in der Windows-Anmeldeinformationsverwaltung fehlgeschlagen (Win32 Error: {err})")
+        }
+        UiLocale::Es => {
+            format!("Error al guardar en el Administrador de credenciales de Windows (Win32 Error: {err})")
+        }
+        UiLocale::PtBr => {
+            format!("Falha ao salvar no Gerenciador de Credenciais do Windows (Win32 Error: {err})")
+        }
+        UiLocale::Fr => {
+            format!("Échec de l'enregistrement dans le Gestionnaire d'identification Windows (Win32 Error: {err})")
         }
     }
 }
@@ -5735,6 +7549,15 @@ pub fn format_cred_win32_delete_err(err: u32, locale: UiLocale) -> String {
         UiLocale::De => {
             format!("Löschen aus der Windows-Anmeldeinformationsverwaltung fehlgeschlagen (Win32 Error: {err})")
         }
+        UiLocale::Es => {
+            format!("Error al eliminar del Administrador de credenciales de Windows (Win32 Error: {err})")
+        }
+        UiLocale::PtBr => {
+            format!("Falha ao excluir do Gerenciador de Credenciais do Windows (Win32 Error: {err})")
+        }
+        UiLocale::Fr => {
+            format!("Échec de la suppression dans le Gestionnaire d'identification Windows (Win32 Error: {err})")
+        }
     }
 }
 
@@ -5747,6 +7570,9 @@ pub const fn cred_in_memory_lock_err(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "인메모리 자격 증명 저장소 잠금 실패",
         UiLocale::Ru => "Не удалось заблокировать хранилище учётных данных в памяти",
         UiLocale::De => "In-Memory-Anmeldeinformationsspeicher konnte nicht gesperrt werden",
+        UiLocale::Es => "Error al bloquear el almacén de credenciales en memoria",
+        UiLocale::PtBr => "Falha ao bloquear o armazenamento de credenciais em memória",
+        UiLocale::Fr => "Impossible de verrouiller le stockage d'identifiants en mémoire",
     }
 }
 
@@ -5766,6 +7592,9 @@ pub fn format_quota_create_dir_err(
         UiLocale::Ko => format!("쿼터 저장 디렉터리 {dir} 생성 실패: {err}"),
         UiLocale::Ru => format!("Не удалось создать каталог квоты {dir}: {err}"),
         UiLocale::De => format!("Kontingentverzeichnis {dir} konnte nicht erstellt werden: {err}"),
+        UiLocale::Es => format!("Error al crear el directorio de cuota {dir}: {err}"),
+        UiLocale::PtBr => format!("Falha ao criar o diretório de cota {dir}: {err}"),
+        UiLocale::Fr => format!("Échec de la création du répertoire de quota {dir}: {err}"),
     }
 }
 
@@ -5781,6 +7610,9 @@ pub fn format_quota_read_file_err(
         UiLocale::Ko => format!("쿼터 사용량 파일 {path} 읽기 실패: {err}"),
         UiLocale::Ru => format!("Не удалось прочитать файл учёта квоты {path}: {err}"),
         UiLocale::De => format!("Kontingentdatei {path} konnte nicht gelesen werden: {err}"),
+        UiLocale::Es => format!("Error al leer el archivo de uso de cuota {path}: {err}"),
+        UiLocale::PtBr => format!("Falha ao ler o arquivo de uso de cota {path}: {err}"),
+        UiLocale::Fr => format!("Échec de la lecture du fichier d'utilisation du quota {path}: {err}"),
     }
 }
 
@@ -5796,6 +7628,9 @@ pub fn format_quota_parse_file_err(
         UiLocale::Ko => format!("쿼터 사용량 파일 {path}의 JSON 구문 분석 실패: {err}"),
         UiLocale::Ru => format!("Не удалось разобрать JSON в файле учёта квоты {path}: {err}"),
         UiLocale::De => format!("JSON in Kontingentdatei {path} konnte nicht verarbeitet werden: {err}"),
+        UiLocale::Es => format!("Error al analizar JSON en el archivo de cuota {path}: {err}"),
+        UiLocale::PtBr => format!("Falha ao analisar o JSON no arquivo de cota {path}: {err}"),
+        UiLocale::Fr => format!("Échec de l'analyse JSON dans le fichier de quota {path}: {err}"),
     }
 }
 
@@ -5807,6 +7642,9 @@ pub fn format_quota_serialize_err(err: &dyn fmt::Display, locale: UiLocale) -> S
         UiLocale::Ko => format!("쿼터 사용량 JSON 직렬화 실패: {err}"),
         UiLocale::Ru => format!("Не удалось сериализовать JSON учёта квоты: {err}"),
         UiLocale::De => format!("Kontingent-JSON konnte nicht serialisiert werden: {err}"),
+        UiLocale::Es => format!("Error al serializar el JSON de cuota: {err}"),
+        UiLocale::PtBr => format!("Falha ao serializar o JSON de cota: {err}"),
+        UiLocale::Fr => format!("Échec de la sérialisation du JSON de quota: {err}"),
     }
 }
 
@@ -5822,6 +7660,9 @@ pub const fn capture_err_virtual_screen_metrics(locale: UiLocale) -> &'static st
         UiLocale::Ko => "가상 데스크톱 화면 크기를 가져오지 못했습니다.",
         UiLocale::Ru => "Не удалось определить размеры виртуального рабочего стола.",
         UiLocale::De => "Abmessungen des virtuellen Desktops konnten nicht abgefragt werden.",
+        UiLocale::Es => "Error al consultar las dimensiones del escritorio virtual.",
+        UiLocale::PtBr => "Falha ao consultar as dimensões da área de trabalho virtual.",
+        UiLocale::Fr => "Impossible d'interroger les dimensions du bureau virtuel.",
     }
 }
 
@@ -5833,6 +7674,9 @@ pub const fn capture_err_virtual_screen_too_large(locale: UiLocale) -> &'static 
         UiLocale::Ko => "가상 데스크톱 해상도가 너무 큽니다.",
         UiLocale::Ru => "Разрешение виртуального рабочего стола слишком велико.",
         UiLocale::De => "Auflösung des virtuellen Desktops ist zu groß.",
+        UiLocale::Es => "La resolución del escritorio virtual es demasiado grande.",
+        UiLocale::PtBr => "A resolução da área de trabalho virtual é grande demais.",
+        UiLocale::Fr => "La résolution du bureau virtuel est trop grande.",
     }
 }
 
@@ -5844,6 +7688,9 @@ pub const fn capture_err_get_dc(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "화면 디바이스 컨텍스트(GetDC)를 가져오지 못했습니다.",
         UiLocale::Ru => "Не удалось получить контекст устройства экрана (GetDC).",
         UiLocale::De => "Bildschirm-Gerätekontext (GetDC) konnte nicht abgerufen werden.",
+        UiLocale::Es => "Error al obtener el contexto de dispositivo de pantalla (GetDC).",
+        UiLocale::PtBr => "Falha ao obter o contexto de dispositivo da tela (GetDC).",
+        UiLocale::Fr => "Impossible d'obtenir le contexte de périphérique d'écran (GetDC).",
     }
 }
 
@@ -5855,6 +7702,9 @@ pub const fn capture_err_create_compatible_dc(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "호환 디바이스 컨텍스트(CreateCompatibleDC) 생성에 실패했습니다.",
         UiLocale::Ru => "Не удалось создать совместимый контекст устройства (CreateCompatibleDC).",
         UiLocale::De => "Kompatibler Gerätekontext (CreateCompatibleDC) konnte nicht erstellt werden.",
+        UiLocale::Es => "Error al crear un contexto de dispositivo compatible (CreateCompatibleDC).",
+        UiLocale::PtBr => "Falha ao criar contexto de dispositivo compatível (CreateCompatibleDC).",
+        UiLocale::Fr => "Échec de la création du contexte de périphérique compatible (CreateCompatibleDC).",
     }
 }
 
@@ -5866,6 +7716,9 @@ pub const fn capture_err_create_dib_section(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "화면 캡처용 DIBSection 생성에 실패했습니다.",
         UiLocale::Ru => "Не удалось создать DIBSection для захвата экрана.",
         UiLocale::De => "DIBSection für die Bildschirmaufnahme konnte nicht erstellt werden.",
+        UiLocale::Es => "Error al crear DIBSection para la captura de pantalla.",
+        UiLocale::PtBr => "Falha ao criar DIBSection para captura de tela.",
+        UiLocale::Fr => "Échec de la création de DIBSection pour la capture d'écran.",
     }
 }
 
@@ -5877,6 +7730,9 @@ pub const fn capture_err_bitblt(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "화면 캡처(BitBlt)에 실패했습니다.",
         UiLocale::Ru => "Ошибка захвата экрана (BitBlt).",
         UiLocale::De => "Bildschirmaufnahme (BitBlt) fehlgeschlagen.",
+        UiLocale::Es => "Falló la captura de pantalla (BitBlt).",
+        UiLocale::PtBr => "Falha na captura de tela (BitBlt).",
+        UiLocale::Fr => "Échec de la capture d'écran (BitBlt).",
     }
 }
 
@@ -5888,6 +7744,9 @@ pub const fn capture_err_overlay_canvas(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "영역 선택 오버레이 캔버스 생성에 실패했습니다.",
         UiLocale::Ru => "Не удалось создать холст оверлея выбора области.",
         UiLocale::De => "Overlay-Leinwand für die Bereichsauswahl konnte nicht erstellt werden.",
+        UiLocale::Es => "Error al crear el lienzo superpuesto de selección de región.",
+        UiLocale::PtBr => "Falha ao criar a tela de sobreposição para seleção de área.",
+        UiLocale::Fr => "Échec de la création du canevas de sélection de zone.",
     }
 }
 
@@ -5899,6 +7758,9 @@ pub const fn capture_err_overlay_window(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "영역 선택 오버레이 창 생성에 실패했습니다.",
         UiLocale::Ru => "Не удалось создать окно оверлея выбора области.",
         UiLocale::De => "Overlay-Fenster für die Bereichsauswahl konnte nicht erstellt werden.",
+        UiLocale::Es => "Error al crear la ventana superpuesta de selección de región.",
+        UiLocale::PtBr => "Falha ao criar a janela de sobreposição para seleção de área.",
+        UiLocale::Fr => "Échec de la création de la fenêtre de sélection de zone.",
     }
 }
 
@@ -5910,6 +7772,9 @@ pub const fn capture_err_dib_header_too_short(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "클립보드 DIB 헤더가 너무 짧습니다.",
         UiLocale::Ru => "Заголовок DIB в буфере обмена слишком короткий.",
         UiLocale::De => "DIB-Header in der Zwischenablage ist zu kurz.",
+        UiLocale::Es => "El encabezado DIB del portapapeles es demasiado corto.",
+        UiLocale::PtBr => "O cabeçalho DIB da área de transferência é muito curto.",
+        UiLocale::Fr => "L'en-tête DIB du presse-papiers est trop court.",
     }
 }
 
@@ -5921,6 +7786,9 @@ pub fn format_capture_err_dib_invalid_header_size(bi_size: usize, locale: UiLoca
         UiLocale::Ko => format!("잘못된 DIB 헤더 크기입니다 (biSize={bi_size})"),
         UiLocale::Ru => format!("Недопустимый размер заголовка DIB (biSize={bi_size})"),
         UiLocale::De => format!("Ungültige DIB-Headergröße (biSize={bi_size})"),
+        UiLocale::Es => format!("Tamaño de encabezado DIB no válido (biSize={bi_size})"),
+        UiLocale::PtBr => format!("Tamanho de cabeçalho DIB inválido (biSize={bi_size})"),
+        UiLocale::Fr => format!("Taille d'en-tête DIB invalide (biSize={bi_size})"),
     }
 }
 
@@ -5932,6 +7800,9 @@ pub const fn capture_err_dib_dimensions_unsupported(locale: UiLocale) -> &'stati
         UiLocale::Ko => "DIB 이미지 크기 또는 평면 수가 지원 범위를 벗어났습니다.",
         UiLocale::Ru => "Размеры изображения DIB или число плоскостей вне допустимого диапазона.",
         UiLocale::De => "DIB-Bildabmessungen oder Ebenenanzahl außerhalb des unterstützten Bereichs.",
+        UiLocale::Es => "Las dimensiones o el número de planos de la imagen DIB están fuera del rango admitido.",
+        UiLocale::PtBr => "As dimensões ou o número de planos da imagem DIB estão fora do intervalo suportado.",
+        UiLocale::Fr => "Les dimensions ou le nombre de plans de l'image DIB sont hors plage.",
     }
 }
 
@@ -5943,6 +7814,9 @@ pub const fn capture_err_dib_height_unsupported(locale: UiLocale) -> &'static st
         UiLocale::Ko => "DIB 이미지 높이가 지원 범위를 벗어났습니다.",
         UiLocale::Ru => "Высота изображения DIB вне допустимого диапазона.",
         UiLocale::De => "DIB-Bildhöhe außerhalb des unterstützten Bereichs.",
+        UiLocale::Es => "La altura de la imagen DIB está fuera del rango admitido.",
+        UiLocale::PtBr => "A altura da imagem DIB está fora do intervalo suportado.",
+        UiLocale::Fr => "La hauteur de l'image DIB est hors de la plage prise en charge.",
     }
 }
 
@@ -5954,6 +7828,9 @@ pub const fn capture_err_dib_offset_overflow(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "DIB 픽셀 오프셋 계산에서 오버플로가 발생했습니다.",
         UiLocale::Ru => "Переполнение при вычислении смещения пикселей DIB.",
         UiLocale::De => "Überlauf bei der Berechnung des DIB-Pixeloffsets.",
+        UiLocale::Es => "Desbordamiento al calcular el desplazamiento de píxeles DIB.",
+        UiLocale::PtBr => "Estouro no cálculo de deslocamento de pixels DIB.",
+        UiLocale::Fr => "Dépassement lors du calcul du décalage des pixels DIB.",
     }
 }
 
@@ -5965,6 +7842,9 @@ pub const fn capture_err_dib_buffer_len_overflow(locale: UiLocale) -> &'static s
         UiLocale::Ko => "DIB 버퍼 길이 계산에서 오버플로가 발생했습니다.",
         UiLocale::Ru => "Переполнение при вычислении длины буфера DIB.",
         UiLocale::De => "Überlauf bei der Berechnung der DIB-Pufferlänge.",
+        UiLocale::Es => "Desbordamiento al calcular la longitud del búfer DIB.",
+        UiLocale::PtBr => "Estouro no cálculo do comprimento do buffer DIB.",
+        UiLocale::Fr => "Dépassement lors du calcul de la longueur du tampon DIB.",
     }
 }
 
@@ -5976,6 +7856,9 @@ pub const fn capture_err_dib_24bit_truncated(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "24비트 DIB 픽셀 데이터가 잘렸습니다.",
         UiLocale::Ru => "Пиксельные данные 24-битного DIB усечены.",
         UiLocale::De => "24-Bit-DIB-Pixeldaten sind unvollständig.",
+        UiLocale::Es => "Los datos de píxeles DIB de 24 bits están truncados.",
+        UiLocale::PtBr => "Os dados de pixels DIB de 24 bits estão truncados.",
+        UiLocale::Fr => "Les données de pixels DIB 24 bits sont tronquées.",
     }
 }
 
@@ -5987,6 +7870,9 @@ pub const fn capture_err_dib_pixel_size_too_large(locale: UiLocale) -> &'static 
         UiLocale::Ko => "DIB 픽셀 버퍼 크기가 너무 큽니다.",
         UiLocale::Ru => "Размер пиксельного буфера DIB слишком велик.",
         UiLocale::De => "DIB-Pixelpuffer ist zu groß.",
+        UiLocale::Es => "El tamaño del búfer de píxeles DIB es demasiado grande.",
+        UiLocale::PtBr => "O tamanho do buffer de pixels DIB é grande demais.",
+        UiLocale::Fr => "La taille du tampon de pixels DIB est trop grande.",
     }
 }
 
@@ -5998,6 +7884,9 @@ pub const fn capture_err_dib_32bit_bitfields_missing(locale: UiLocale) -> &'stat
         UiLocale::Ko => "32비트 BI_BITFIELDS 색상 마스크가 누락되었습니다.",
         UiLocale::Ru => "Отсутствуют цветовые маски 32-битного BI_BITFIELDS.",
         UiLocale::De => "32-Bit-BI_BITFIELDS-Farbmasken fehlen.",
+        UiLocale::Es => "Faltan las máscaras de color BI_BITFIELDS de 32 bits.",
+        UiLocale::PtBr => "Faltam as máscaras de cor BI_BITFIELDS de 32 bits.",
+        UiLocale::Fr => "Les masques de couleur BI_BITFIELDS 32 bits sont manquants.",
     }
 }
 
@@ -6009,6 +7898,9 @@ pub const fn capture_err_dib_32bit_truncated(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "32비트 DIB 픽셀 데이터가 잘렸습니다.",
         UiLocale::Ru => "Пиксельные данные 32-битного DIB усечены.",
         UiLocale::De => "32-Bit-DIB-Pixeldaten sind unvollständig.",
+        UiLocale::Es => "Los datos de píxeles DIB de 32 bits están truncados.",
+        UiLocale::PtBr => "Os dados de pixels DIB de 32 bits estão truncados.",
+        UiLocale::Fr => "Les données de pixels DIB 32 bits sont tronquées.",
     }
 }
 
@@ -6036,6 +7928,15 @@ pub fn format_capture_err_dib_unsupported_format(
         UiLocale::De => format!(
             "Nicht unterstütztes DIB-Format in der Zwischenablage ({bi_bit_count}bpp, compression={bi_compression})"
         ),
+        UiLocale::Es => format!(
+            "Formato DIB del portapapeles no compatible ({bi_bit_count}bpp, compression={bi_compression})"
+        ),
+        UiLocale::PtBr => format!(
+            "Formato DIB da área de transferência não suportado ({bi_bit_count}bpp, compression={bi_compression})"
+        ),
+        UiLocale::Fr => format!(
+            "Format DIB du presse-papiers non pris en charge ({bi_bit_count}bpp, compression={bi_compression})"
+        ),
     }
 }
 
@@ -6047,6 +7948,9 @@ pub const fn capture_err_clipboard_busy(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "다른 애플리케이션에서 클립보드를 사용 중이므로 열 수 없습니다.",
         UiLocale::Ru => "Не удалось открыть буфер обмена, так как он занят другим приложением.",
         UiLocale::De => "Zwischenablage konnte nicht geöffnet werden, da sie von einer anderen Anwendung verwendet wird.",
+        UiLocale::Es => "No se pudo abrir el portapapeles porque otra aplicación lo está usando.",
+        UiLocale::PtBr => "Não foi possível abrir a área de transferência porque ela está em uso por outro aplicativo.",
+        UiLocale::Fr => "Impossible d'ouvrir le presse-papiers car il est utilisé par une autre application.",
     }
 }
 
@@ -6061,6 +7965,9 @@ pub fn format_capture_err_clipboard_png_decode(
         UiLocale::Ko => format!("클립보드 PNG 이미지 디코딩 실패: {err}"),
         UiLocale::Ru => format!("Не удалось декодировать PNG-изображение из буфера обмена: {err}"),
         UiLocale::De => format!("PNG-Bild aus der Zwischenablage konnte nicht dekodiert werden: {err}"),
+        UiLocale::Es => format!("Error al decodificar la imagen PNG del portapapeles: {err}"),
+        UiLocale::PtBr => format!("Falha ao decodificar a imagem PNG da área de transferência: {err}"),
+        UiLocale::Fr => format!("Échec du décodage de l'image PNG du presse-papiers: {err}"),
     }
 }
 
@@ -6082,6 +7989,9 @@ pub fn format_ocr_sha256_read_err(
         UiLocale::Ko => format!("파일 {path} 읽기 실패: {err}"),
         UiLocale::Ru => format!("Не удалось прочитать файл {path}: {err}"),
         UiLocale::De => format!("Datei {path} konnte nicht gelesen werden: {err}"),
+        UiLocale::Es => format!("Error al leer el archivo {path}: {err}"),
+        UiLocale::PtBr => format!("Falha ao ler o arquivo {path}: {err}"),
+        UiLocale::Fr => format!("Échec de la lecture du fichier {path}: {err}"),
     }
 }
 
@@ -6097,6 +8007,9 @@ pub fn format_ocr_sha256_hash_err(
         UiLocale::Ko => format!("파일 {path} 해시 계산 중 오류 발생: {err}"),
         UiLocale::Ru => format!("Ошибка при вычислении хеша файла {path}: {err}"),
         UiLocale::De => format!("Fehler beim Hashen der Datei {path}: {err}"),
+        UiLocale::Es => format!("Error al calcular el hash del archivo {path}: {err}"),
+        UiLocale::PtBr => format!("Erro ao calcular o hash do arquivo {path}: {err}"),
+        UiLocale::Fr => format!("Erreur lors du calcul du hachage du fichier {path}: {err}"),
     }
 }
 
@@ -6114,6 +8027,9 @@ pub fn format_ocr_create_models_dir_err(
         UiLocale::Ko => format!("모델 폴더 {dir} 생성 실패: {err}"),
         UiLocale::Ru => format!("Не удалось создать папку моделей {dir}: {err}"),
         UiLocale::De => format!("Modellordner {dir} konnte nicht erstellt werden: {err}"),
+        UiLocale::Es => format!("Error al crear la carpeta de modelos {dir}: {err}"),
+        UiLocale::PtBr => format!("Falha ao criar a pasta de modelos {dir}: {err}"),
+        UiLocale::Fr => format!("Échec de la création du dossier des modèles {dir}: {err}"),
     }
 }
 
@@ -6131,6 +8047,9 @@ pub fn format_ocr_open_explorer_err(
         UiLocale::Ko => format!("파일 탐색기에서 폴더 {dir}을(를) 열지 못했습니다 (code={code})"),
         UiLocale::Ru => format!("Не удалось открыть папку {dir} в Проводнике (code={code})"),
         UiLocale::De => format!("Ordner {dir} konnte nicht im Explorer geöffnet werden (code={code})"),
+        UiLocale::Es => format!("No se pudo abrir la carpeta {dir} en el Explorador (code={code})"),
+        UiLocale::PtBr => format!("Não foi possível abrir a pasta {dir} no Explorador (code={code})"),
+        UiLocale::Fr => format!("Impossible d'ouvrir le dossier {dir} dans l'Explorateur (code={code})"),
     }
 }
 
@@ -6142,6 +8061,9 @@ pub const fn ocr_err_invalid_image_dimensions(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "이미지 크기가 올바르지 않습니다.",
         UiLocale::Ru => "Недопустимые размеры изображения.",
         UiLocale::De => "Ungültige Bildabmessungen.",
+        UiLocale::Es => "Dimensiones de imagen no válidas.",
+        UiLocale::PtBr => "Dimensões de imagem inválidas.",
+        UiLocale::Fr => "Dimensions d'image invalides.",
     }
 }
 
@@ -6153,6 +8075,9 @@ pub const fn ocr_err_empty_or_invalid_image_buffer(locale: UiLocale) -> &'static
         UiLocale::Ko => "OCR 이미지 버퍼가 비어 있거나 크기가 올바르지 않습니다.",
         UiLocale::Ru => "Буфер изображения для OCR пуст или имеет неверный размер.",
         UiLocale::De => "OCR-Bildpuffer ist leer oder hat eine ungültige Größe.",
+        UiLocale::Es => "El búfer de imagen OCR está vacío o tiene un tamaño no válido.",
+        UiLocale::PtBr => "O buffer de imagem OCR está vazio ou tem tamanho inválido.",
+        UiLocale::Fr => "Le tampon d'image OCR est vide ou de taille invalide.",
     }
 }
 
@@ -6164,6 +8089,9 @@ pub const fn ocr_err_build_preprocessed_image(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "OCR 전처리 이미지 구성에 실패했습니다.",
         UiLocale::Ru => "Не удалось подготовить предобработанное изображение для OCR.",
         UiLocale::De => "Vorverarbeitetes OCR-Bild konnte nicht erstellt werden.",
+        UiLocale::Es => "Error al construir la imagen OCR preprocesada.",
+        UiLocale::PtBr => "Falha ao construir a imagem OCR pré-processada.",
+        UiLocale::Fr => "Échec de la construction de l'image OCR prétraitée.",
     }
 }
 
@@ -6179,6 +8107,9 @@ pub fn format_ocr_cannot_read_model_file(
         UiLocale::Ko => format!("모델 파일 {path}을(를) 읽을 수 없습니다: {err}"),
         UiLocale::Ru => format!("Не удаётся прочитать файл модели {path}: {err}"),
         UiLocale::De => format!("Modelldatei {path} kann nicht gelesen werden: {err}"),
+        UiLocale::Es => format!("No se puede leer el archivo del modelo {path}: {err}"),
+        UiLocale::PtBr => format!("Não é possível ler o arquivo do modelo {path}: {err}"),
+        UiLocale::Fr => format!("Impossible de lire le fichier du modèle {path}: {err}"),
     }
 }
 
@@ -6194,6 +8125,9 @@ pub fn format_ocr_unsupported_engine_for_model(model_id: &str, locale: UiLocale)
         UiLocale::Ko => format!("모델 {model_id}의 OCR 엔진 형식은 이 버전에서 지원되지 않습니다."),
         UiLocale::Ru => format!("Тип движка OCR для модели {model_id} не поддерживается в этой версии."),
         UiLocale::De => format!("OCR-Engine-Typ für Modell {model_id} wird in dieser Version nicht unterstützt."),
+        UiLocale::Es => format!("El tipo de motor OCR del modelo {model_id} no es compatible con esta versión."),
+        UiLocale::PtBr => format!("O tipo de mecanismo OCR do modelo {model_id} não é suportado nesta versão."),
+        UiLocale::Fr => format!("Le type de moteur OCR du modèle {model_id} n'est pas pris en charge dans cette version."),
     }
 }
 
@@ -6205,6 +8139,9 @@ pub const fn ocr_err_session_uninitialized(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 엔진 세션이 초기화되지 않았습니다.",
         UiLocale::Ru => "Сессия движка OCR не инициализирована.",
         UiLocale::De => "OCR-Engine-Sitzung ist nicht initialisiert.",
+        UiLocale::Es => "La sesión del motor OCR no está inicializada.",
+        UiLocale::PtBr => "A sessão do mecanismo OCR não foi inicializada.",
+        UiLocale::Fr => "La session du moteur OCR n'est pas initialisée.",
     }
 }
 
@@ -6218,6 +8155,9 @@ pub fn format_ocr_semver_invalid_format(raw: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("잘못된 버전 형식입니다: {raw}"),
         UiLocale::Ru => format!("Неверный формат версии: {raw}"),
         UiLocale::De => format!("Ungültiges Versionsformat: {raw}"),
+        UiLocale::Es => format!("Formato de versión no válido: {raw}"),
+        UiLocale::PtBr => format!("Formato de versão inválido: {raw}"),
+        UiLocale::Fr => format!("Format de version invalide: {raw}"),
     }
 }
 
@@ -6229,6 +8169,9 @@ pub fn format_ocr_semver_invalid_version(raw: &str, locale: UiLocale) -> String 
         UiLocale::Ko => format!("잘못된 시맨틱 버전입니다: {raw}"),
         UiLocale::Ru => format!("Недопустимая семантическая версия: {raw}"),
         UiLocale::De => format!("Ungültige semantische Version: {raw}"),
+        UiLocale::Es => format!("Versión semántica no válida: {raw}"),
+        UiLocale::PtBr => format!("Versão semântica inválida: {raw}"),
+        UiLocale::Fr => format!("Version sémantique invalide: {raw}"),
     }
 }
 
@@ -6240,6 +8183,9 @@ pub fn format_ocr_semver_major_out_of_range(raw: &str, locale: UiLocale) -> Stri
         UiLocale::Ko => format!("주 버전이 범위를 벗어났습니다: {raw}"),
         UiLocale::Ru => format!("Мажорный номер версии вне диапазона: {raw}"),
         UiLocale::De => format!("Hauptversionsnummer außerhalb des Bereichs: {raw}"),
+        UiLocale::Es => format!("Versión mayor fuera de rango: {raw}"),
+        UiLocale::PtBr => format!("Versão principal fora do intervalo: {raw}"),
+        UiLocale::Fr => format!("Version majeure hors limites: {raw}"),
     }
 }
 
@@ -6251,6 +8197,9 @@ pub fn format_ocr_semver_minor_out_of_range(raw: &str, locale: UiLocale) -> Stri
         UiLocale::Ko => format!("부 버전이 범위를 벗어났습니다: {raw}"),
         UiLocale::Ru => format!("Минорный номер версии вне диапазона: {raw}"),
         UiLocale::De => format!("Nebenversionsnummer außerhalb des Bereichs: {raw}"),
+        UiLocale::Es => format!("Versión menor fuera de rango: {raw}"),
+        UiLocale::PtBr => format!("Versão secundária fora do intervalo: {raw}"),
+        UiLocale::Fr => format!("Version mineure hors limites: {raw}"),
     }
 }
 
@@ -6262,6 +8211,9 @@ pub fn format_ocr_semver_patch_out_of_range(raw: &str, locale: UiLocale) -> Stri
         UiLocale::Ko => format!("패치 버전이 범위를 벗어났습니다: {raw}"),
         UiLocale::Ru => format!("Номер патча вне диапазона: {raw}"),
         UiLocale::De => format!("Patchversionsnummer außerhalb des Bereichs: {raw}"),
+        UiLocale::Es => format!("Versión de parche fuera de rango: {raw}"),
+        UiLocale::PtBr => format!("Versão de correção fora do intervalo: {raw}"),
+        UiLocale::Fr => format!("Version de correctif hors limites: {raw}"),
     }
 }
 
@@ -6273,6 +8225,9 @@ pub fn format_ocr_invalid_sha256_string(trimmed: &str, locale: UiLocale) -> Stri
         UiLocale::Ko => format!("잘못된 SHA-256 해시 문자열입니다: {trimmed}"),
         UiLocale::Ru => format!("Недопустимая строка хеша SHA-256: {trimmed}"),
         UiLocale::De => format!("Ungültige SHA-256-Hash-Zeichenfolge: {trimmed}"),
+        UiLocale::Es => format!("Cadena de hash SHA-256 no válida: {trimmed}"),
+        UiLocale::PtBr => format!("String de hash SHA-256 inválida: {trimmed}"),
+        UiLocale::Fr => format!("Chaîne de hachage SHA-256 invalide: {trimmed}"),
     }
 }
 
@@ -6284,6 +8239,9 @@ pub fn format_ocr_invalid_model_id(model_id: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("잘못된 모델 ID입니다: {model_id}"),
         UiLocale::Ru => format!("Недопустимый идентификатор модели: {model_id}"),
         UiLocale::De => format!("Ungültige Modell-ID: {model_id}"),
+        UiLocale::Es => format!("ID de modelo no válido: {model_id}"),
+        UiLocale::PtBr => format!("ID de modelo inválido: {model_id}"),
+        UiLocale::Fr => format!("Identifiant de modèle invalide: {model_id}"),
     }
 }
 
@@ -6295,6 +8253,9 @@ pub fn format_ocr_empty_model_files(model_id: &str, locale: UiLocale) -> String 
         UiLocale::Ko => format!("모델 {model_id}에 파일 정의가 없습니다."),
         UiLocale::Ru => format!("Для модели {model_id} не заданы файлы."),
         UiLocale::De => format!("Modell {model_id} enthält keine Dateidefinitionen."),
+        UiLocale::Es => format!("El modelo {model_id} no tiene definiciones de archivos."),
+        UiLocale::PtBr => format!("O modelo {model_id} não possui definições de arquivos."),
+        UiLocale::Fr => format!("Le modèle {model_id} ne contient aucune définition de fichier."),
     }
 }
 
@@ -6310,6 +8271,9 @@ pub fn format_ocr_invalid_model_filename(
         UiLocale::Ko => format!("모델 {model_id}에 잘못된 파일 이름이 포함되어 있습니다: {fname}"),
         UiLocale::Ru => format!("Модель {model_id} содержит недопустимое имя файла: {fname}"),
         UiLocale::De => format!("Modell {model_id} enthält einen ungültigen Dateinamen: {fname}"),
+        UiLocale::Es => format!("El modelo {model_id} contiene un nombre de archivo no válido: {fname}"),
+        UiLocale::PtBr => format!("O modelo {model_id} contém um nome de arquivo inválido: {fname}"),
+        UiLocale::Fr => format!("Le modèle {model_id} contient un nom de fichier invalide: {fname}"),
     }
 }
 
@@ -6325,6 +8289,9 @@ pub fn format_ocr_duplicate_model_filename(
         UiLocale::Ko => format!("모델 {model_id}에 중복된 파일 이름이 포함되어 있습니다: {fname}"),
         UiLocale::Ru => format!("Модель {model_id} содержит повторяющееся имя файла: {fname}"),
         UiLocale::De => format!("Modell {model_id} enthält einen doppelten Dateinamen: {fname}"),
+        UiLocale::Es => format!("El modelo {model_id} contiene un nombre de archivo duplicado: {fname}"),
+        UiLocale::PtBr => format!("O modelo {model_id} contém um nome de arquivo duplicado: {fname}"),
+        UiLocale::Fr => format!("Le modèle {model_id} contient un nom de fichier en double: {fname}"),
     }
 }
 
@@ -6344,6 +8311,15 @@ pub const fn ocr_err_catalog_url_scheme(locale: UiLocale) -> &'static str {
         UiLocale::De => {
             "Katalog-URL muss mit https:// beginnen (oder http://127.0.0.1 für lokale Tests)."
         }
+        UiLocale::Es => {
+            "La URL del catálogo debe comenzar por https:// (o http://127.0.0.1 para pruebas locales)."
+        }
+        UiLocale::PtBr => {
+            "A URL do catálogo deve começar com https:// (ou http://127.0.0.1 para testes locais)."
+        }
+        UiLocale::Fr => {
+            "L'URL du catalogue doit commencer par https:// (ou http://127.0.0.1 pour les tests locaux)."
+        }
     }
 }
 
@@ -6355,6 +8331,9 @@ pub fn format_ocr_catalog_fetch_err(err: &dyn fmt::Display, locale: UiLocale) ->
         UiLocale::Ko => format!("OCR 카탈로그 가져오기 실패: {err}"),
         UiLocale::Ru => format!("Не удалось загрузить каталог OCR: {err}"),
         UiLocale::De => format!("OCR-Katalog konnte nicht abgerufen werden: {err}"),
+        UiLocale::Es => format!("Error al obtener el catálogo OCR: {err}"),
+        UiLocale::PtBr => format!("Falha ao obter o catálogo OCR: {err}"),
+        UiLocale::Fr => format!("Échec de la récupération du catalogue OCR: {err}"),
     }
 }
 
@@ -6369,6 +8348,9 @@ pub fn format_ocr_catalog_http_status_err(
         UiLocale::Ko => format!("OCR 카탈로그 가져오기 실패 (HTTP {status})"),
         UiLocale::Ru => format!("Не удалось загрузить каталог OCR (HTTP {status})"),
         UiLocale::De => format!("OCR-Katalog konnte nicht abgerufen werden (HTTP {status})"),
+        UiLocale::Es => format!("Error al obtener el catálogo OCR (HTTP {status})"),
+        UiLocale::PtBr => format!("Falha ao obter o catálogo OCR (HTTP {status})"),
+        UiLocale::Fr => format!("Échec de la récupération du catalogue OCR (HTTP {status})"),
     }
 }
 
@@ -6380,6 +8362,9 @@ pub fn format_ocr_catalog_read_err(err: &dyn fmt::Display, locale: UiLocale) -> 
         UiLocale::Ko => format!("OCR 카탈로그 수신 중 오류 발생: {err}"),
         UiLocale::Ru => format!("Ошибка при получении данных каталога OCR: {err}"),
         UiLocale::De => format!("Fehler beim Empfangen des OCR-Katalogs: {err}"),
+        UiLocale::Es => format!("Error al recibir el catálogo OCR: {err}"),
+        UiLocale::PtBr => format!("Erro ao receber o catálogo OCR: {err}"),
+        UiLocale::Fr => format!("Erreur lors de la réception du catalogue OCR: {err}"),
     }
 }
 
@@ -6391,6 +8376,9 @@ pub const fn ocr_err_catalog_size_exceeded(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 카탈로그 JSON 크기가 한도(1 MB)를 초과했습니다.",
         UiLocale::Ru => "Размер JSON каталога OCR превышает лимит 1 MB.",
         UiLocale::De => "OCR-Katalog-JSON überschreitet das Größenlimit von 1 MB.",
+        UiLocale::Es => "El JSON del catálogo OCR supera el límite de 1 MB.",
+        UiLocale::PtBr => "O JSON do catálogo OCR excede o limite de 1 MB.",
+        UiLocale::Fr => "Le JSON du catalogue OCR dépasse la limite de 1 MB.",
     }
 }
 
@@ -6402,6 +8390,9 @@ pub fn format_ocr_catalog_parse_err(err: &dyn fmt::Display, locale: UiLocale) ->
         UiLocale::Ko => format!("OCR 카탈로그 JSON 구문 분석 실패: {err}"),
         UiLocale::Ru => format!("Не удалось разобрать JSON каталога OCR: {err}"),
         UiLocale::De => format!("OCR-Katalog-JSON konnte nicht verarbeitet werden: {err}"),
+        UiLocale::Es => format!("Error al analizar el JSON del catálogo OCR: {err}"),
+        UiLocale::PtBr => format!("Falha ao analisar o JSON do catálogo OCR: {err}"),
+        UiLocale::Fr => format!("Échec de l'analyse du JSON du catalogue OCR: {err}"),
     }
 }
 
@@ -6413,6 +8404,9 @@ pub const fn ocr_err_catalog_no_models(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "OCR 카탈로그에 모델 정의가 포함되어 있지 않습니다.",
         UiLocale::Ru => "Каталог OCR не содержит описаний моделей.",
         UiLocale::De => "Der OCR-Katalog enthält keine Modelldefinitionen.",
+        UiLocale::Es => "El catálogo OCR no contiene definiciones de modelos.",
+        UiLocale::PtBr => "O catálogo OCR não contém definições de modelos.",
+        UiLocale::Fr => "Le catalogue OCR ne contient aucune définition de modèle.",
     }
 }
 
@@ -6432,6 +8426,9 @@ pub fn format_ocr_catalog_disallowed_file_url(
         UiLocale::Ko => format!("모델 {model_id}의 파일 {filename}에 허용되지 않는 URL 스킴이 지정되었습니다."),
         UiLocale::Ru => format!("Недопустимая схема URL для файла {filename} модели {model_id}."),
         UiLocale::De => format!("Unzulässiges URL-Schema für Datei {filename} in Modell {model_id}."),
+        UiLocale::Es => format!("Esquema de URL no permitido para el archivo {filename} del modelo {model_id}."),
+        UiLocale::PtBr => format!("Esquema de URL não permitido para o arquivo {filename} no modelo {model_id}."),
+        UiLocale::Fr => format!("Schéma d'URL non autorisé pour le fichier {filename} du modèle {model_id}."),
     }
 }
 
@@ -6446,6 +8443,9 @@ pub fn format_ocr_catalog_cache_serialize_err(
         UiLocale::Ko => format!("OCR 카탈로그 캐시 직렬화 실패: {err}"),
         UiLocale::Ru => format!("Не удалось сериализовать кэш каталога OCR: {err}"),
         UiLocale::De => format!("OCR-Katalogcache konnte nicht serialisiert werden: {err}"),
+        UiLocale::Es => format!("Error al serializar la caché del catálogo OCR: {err}"),
+        UiLocale::PtBr => format!("Falha ao serializar o cache do catálogo OCR: {err}"),
+        UiLocale::Fr => format!("Échec de la sérialisation du cache du catalogue OCR: {err}"),
     }
 }
 
@@ -6464,6 +8464,9 @@ pub fn format_ocr_migrate_copy_err(
         UiLocale::Ko => format!("모델 파일을 {src}에서 {dst}(으)로 마이그레이션 복사 실패: {err}"),
         UiLocale::Ru => format!("Не удалось перенести файл модели из {src} в {dst}: {err}"),
         UiLocale::De => format!("Modelldatei konnte nicht von {src} nach {dst} migriert werden: {err}"),
+        UiLocale::Es => format!("Error al migrar el archivo del modelo de {src} a {dst}: {err}"),
+        UiLocale::PtBr => format!("Falha ao migrar o arquivo do modelo de {src} para {dst}: {err}"),
+        UiLocale::Fr => format!("Échec de la migration du fichier du modèle de {src} vers {dst}: {err}"),
     }
 }
 
@@ -6491,6 +8494,15 @@ pub fn format_ocr_installed_config_missing_or_corrupt(
         UiLocale::De => format!(
             "Konfiguration oder Dateien des OCR-Modells {expected_id} ({model_dir}) fehlen oder sind beschädigt."
         ),
+        UiLocale::Es => format!(
+            "Faltan o están dañados la configuración o los archivos del modelo OCR {expected_id} ({model_dir})."
+        ),
+        UiLocale::PtBr => format!(
+            "A configuração ou os arquivos do modelo OCR {expected_id} ({model_dir}) estão ausentes ou corrompidos."
+        ),
+        UiLocale::Fr => format!(
+            "La configuration ou les fichiers du modèle OCR {expected_id} ({model_dir}) sont manquants ou endommagés."
+        ),
     }
 }
 
@@ -6506,6 +8518,9 @@ pub fn format_ocr_installed_engine_unsupported(expected_id: &str, locale: UiLoca
         UiLocale::Ko => format!("OCR 모델 {expected_id}의 엔진 형식은 이 버전에서 지원되지 않습니다."),
         UiLocale::Ru => format!("Формат движка модели OCR {expected_id} не поддерживается в этой версии."),
         UiLocale::De => format!("Das Engine-Format des OCR-Modells {expected_id} wird in dieser Version nicht unterstützt."),
+        UiLocale::Es => format!("El modelo OCR {expected_id} utiliza un formato de motor no compatible con esta versión."),
+        UiLocale::PtBr => format!("O modelo OCR {expected_id} usa um formato de mecanismo não suportado nesta versão."),
+        UiLocale::Fr => format!("Le modèle OCR {expected_id} utilise un format de moteur non pris en charge dans cette version."),
     }
 }
 
@@ -6525,6 +8540,9 @@ pub fn format_ocr_installed_requires_newer_app(
         UiLocale::Ko => format!("OCR 모델 {expected_id}은(는) 앱 버전 v{min_app_version} 이상이 필요합니다."),
         UiLocale::Ru => format!("Для модели OCR {expected_id} требуется версия приложения v{min_app_version} или новее."),
         UiLocale::De => format!("OCR-Modell {expected_id} erfordert Programmversion v{min_app_version} oder neuer."),
+        UiLocale::Es => format!("El modelo OCR {expected_id} requiere la versión v{min_app_version} o superior de la aplicación."),
+        UiLocale::PtBr => format!("O modelo OCR {expected_id} requer a versão v{min_app_version} ou mais recente do aplicativo."),
+        UiLocale::Fr => format!("Le modèle OCR {expected_id} nécessite la version v{min_app_version} ou ultérieure de l'application."),
     }
 }
 
@@ -6536,6 +8554,9 @@ pub fn format_ocr_delete_invalid_id(model_id: &str, locale: UiLocale) -> String 
         UiLocale::Ko => format!("잘못된 모델 ID로 인해 삭제가 거부되었습니다: {model_id}"),
         UiLocale::Ru => format!("Удаление отклонено из-за недопустимого ID модели: {model_id}"),
         UiLocale::De => format!("Löschen wegen ungültiger Modell-ID verweigert: {model_id}"),
+        UiLocale::Es => format!("Eliminación rechazada por ID de modelo no válido: {model_id}"),
+        UiLocale::PtBr => format!("Exclusão recusada devido a ID de modelo inválido: {model_id}"),
+        UiLocale::Fr => format!("Suppression refusée en raison d'un ID de modèle invalide: {model_id}"),
     }
 }
 
@@ -6550,6 +8571,9 @@ pub fn format_ocr_delete_path_verify_err(
         UiLocale::Ko => format!("모델 삭제 대상 경로 검증 실패: {target}"),
         UiLocale::Ru => format!("Не удалось проверить путь удаляемой модели: {target}"),
         UiLocale::De => format!("Zielpfad zum Löschen des Modells konnte nicht überprüft werden: {target}"),
+        UiLocale::Es => format!("Error al verificar la ruta de destino para eliminar el modelo: {target}"),
+        UiLocale::PtBr => format!("Falha ao verificar o caminho de exclusão do modelo: {target}"),
+        UiLocale::Fr => format!("Impossible de vérifier le chemin cible de suppression du modèle: {target}"),
     }
 }
 
@@ -6564,6 +8588,9 @@ pub fn format_ocr_delete_symlink_refused(
         UiLocale::Ko => format!("심볼릭 링크 {target} 삭제는 허용되지 않습니다."),
         UiLocale::Ru => format!("Удаление символической ссылки {target} запрещено."),
         UiLocale::De => format!("Löschen der symbolischen Verknüpfung {target} verweigert."),
+        UiLocale::Es => format!("Se rechazó eliminar el enlace simbólico {target}."),
+        UiLocale::PtBr => format!("Recusando excluir o link simbólico {target}."),
+        UiLocale::Fr => format!("Refus de supprimer le lien symbolique {target}."),
     }
 }
 
@@ -6579,6 +8606,9 @@ pub fn format_ocr_delete_dir_err(
         UiLocale::Ko => format!("모델 폴더 {target} 삭제 실패: {err}"),
         UiLocale::Ru => format!("Не удалось удалить папку модели {target}: {err}"),
         UiLocale::De => format!("Modellordner {target} konnte nicht gelöscht werden: {err}"),
+        UiLocale::Es => format!("Error al eliminar la carpeta del modelo {target}: {err}"),
+        UiLocale::PtBr => format!("Falha ao excluir a pasta do modelo {target}: {err}"),
+        UiLocale::Fr => format!("Échec de la suppression du dossier du modèle {target}: {err}"),
     }
 }
 
@@ -6598,6 +8628,9 @@ pub fn format_ocr_dl_prepare_onnx_verify_err(
         UiLocale::Ko => format!("임시 파일 {part_path}의 ONNX 검증 준비 실패: {err}"),
         UiLocale::Ru => format!("Не удалось подготовить временный файл {part_path} для проверки ONNX: {err}"),
         UiLocale::De => format!("Temporäre Datei {part_path} konnte nicht für die ONNX-Prüfung vorbereitet werden: {err}"),
+        UiLocale::Es => format!("Error al preparar el archivo temporal {part_path} para validar ONNX: {err}"),
+        UiLocale::PtBr => format!("Falha ao preparar o arquivo temporário {part_path} para validação ONNX: {err}"),
+        UiLocale::Fr => format!("Échec de la préparation du fichier temporaire {part_path} pour la validation ONNX: {err}"),
     }
 }
 
@@ -6617,6 +8650,9 @@ pub fn format_ocr_dl_onnx_verify_err(
         UiLocale::Ko => format!("{filename}의 ONNX 모델 검증 실패 (손상되었거나 잘못된 데이터): {err}"),
         UiLocale::Ru => format!("Ошибка проверки модели ONNX {filename} (файл повреждён или некорректен): {err}"),
         UiLocale::De => format!("ONNX-Modellprüfung für {filename} fehlgeschlagen (beschädigte oder ungültige Daten): {err}"),
+        UiLocale::Es => format!("Falló la validación ONNX de {filename} (datos dañados o no válidos): {err}"),
+        UiLocale::PtBr => format!("Falha na validação ONNX de {filename} (dados corrompidos ou inválidos): {err}"),
+        UiLocale::Fr => format!("Échec de la validation ONNX pour {filename} (données corrompues ou invalides): {err}"),
     }
 }
 
@@ -6632,6 +8668,9 @@ pub fn format_ocr_dl_restore_temp_err(
         UiLocale::Ko => format!("검증된 임시 파일 {part_path} 복원 실패: {err}"),
         UiLocale::Ru => format!("Не удалось переименовать проверенный временный файл {part_path}: {err}"),
         UiLocale::De => format!("Geprüfte temporäre Datei {part_path} konnte nicht wiederhergestellt werden: {err}"),
+        UiLocale::Es => format!("Error al restaurar el archivo temporal validado {part_path}: {err}"),
+        UiLocale::PtBr => format!("Falha ao restaurar o arquivo temporário validado {part_path}: {err}"),
+        UiLocale::Fr => format!("Échec de la restauration du fichier temporaire validé {part_path}: {err}"),
     }
 }
 
@@ -6647,6 +8686,9 @@ pub fn format_ocr_dl_read_verify_err(
         UiLocale::Ko => format!("검증을 위해 {filename} 읽기 실패: {err}"),
         UiLocale::Ru => format!("Не удалось прочитать {filename} для проверки: {err}"),
         UiLocale::De => format!("{filename} konnte nicht zur Überprüfung gelesen werden: {err}"),
+        UiLocale::Es => format!("Error al leer {filename} para su validación: {err}"),
+        UiLocale::PtBr => format!("Falha ao ler {filename} para validação: {err}"),
+        UiLocale::Fr => format!("Échec de la lecture de {filename} pour validation: {err}"),
     }
 }
 
@@ -6658,6 +8700,9 @@ pub fn format_ocr_dl_empty_file_err(filename: &str, locale: UiLocale) -> String 
         UiLocale::Ko => format!("{filename} 파일이 비어 있습니다."),
         UiLocale::Ru => format!("Файл {filename} пуст."),
         UiLocale::De => format!("{filename} ist leer."),
+        UiLocale::Es => format!("{filename} está vacío."),
+        UiLocale::PtBr => format!("{filename} está vazio."),
+        UiLocale::Fr => format!("{filename} est vide."),
     }
 }
 
@@ -6673,6 +8718,9 @@ pub fn format_ocr_dl_invalid_utf8_err(
         UiLocale::Ko => format!("{filename}이(가) 유효한 UTF-8 텍스트가 아닙니다: {err}"),
         UiLocale::Ru => format!("Файл {filename} не является корректным текстом UTF-8: {err}"),
         UiLocale::De => format!("{filename} ist kein gültiger UTF-8-Text: {err}"),
+        UiLocale::Es => format!("{filename} no es texto UTF-8 válido: {err}"),
+        UiLocale::PtBr => format!("{filename} não é um texto UTF-8 válido: {err}"),
+        UiLocale::Fr => format!("{filename} n'est pas un texte UTF-8 valide: {err}"),
     }
 }
 
@@ -6684,6 +8732,9 @@ pub fn format_ocr_dl_empty_dict_or_vocab_err(filename: &str, locale: UiLocale) -
         UiLocale::Ko => format!("{filename}의 사전 또는 어휘 데이터가 비어 있습니다."),
         UiLocale::Ru => format!("Словарь символов или словарь токенов в {filename} пуст."),
         UiLocale::De => format!("Wörterbuch- oder Vokabulardaten in {filename} sind leer."),
+        UiLocale::Es => format!("Los datos de diccionario o vocabulario en {filename} están vacíos."),
+        UiLocale::PtBr => format!("Os dados de dicionário ou vocabulário em {filename} estão vazios."),
+        UiLocale::Fr => format!("Les données de dictionnaire ou de vocabulaire dans {filename} sont vides."),
     }
 }
 
@@ -6710,6 +8761,15 @@ pub fn format_ocr_dl_dict_too_few_entries(
         }
         UiLocale::De => {
             format!("Zeichenwörterbuch {filename} enthält zu wenige Einträge ({count} < Minimum 10)")
+        }
+        UiLocale::Es => {
+            format!("El diccionario de caracteres {filename} tiene muy pocas entradas ({count} < mínimo 10)")
+        }
+        UiLocale::PtBr => {
+            format!("O dicionário de caracteres {filename} tem poucas entradas ({count} < mínimo 10)")
+        }
+        UiLocale::Fr => {
+            format!("Le dictionnaire de caractères {filename} contient trop peu d'entrées ({count} < minimum 10)")
         }
     }
 }
@@ -6738,6 +8798,15 @@ pub fn format_ocr_dl_vocab_too_few_entries(
         UiLocale::De => {
             format!("Vokabulardatei {filename} enthält zu wenige Einträge ({count} < Minimum 100)")
         }
+        UiLocale::Es => {
+            format!("El archivo de vocabulario {filename} tiene muy pocas entradas ({count} < mínimo 100)")
+        }
+        UiLocale::PtBr => {
+            format!("O arquivo de vocabulário {filename} tem poucas entradas ({count} < mínimo 100)")
+        }
+        UiLocale::Fr => {
+            format!("Le fichier de vocabulaire {filename} contient trop peu d'entrées ({count} < minimum 100)")
+        }
     }
 }
 
@@ -6753,6 +8822,9 @@ pub fn format_ocr_dl_unsupported_engine(display_name: &str, locale: UiLocale) ->
         UiLocale::Ko => format!("모델 \"{display_name}\"의 엔진 형식은 이 버전에서 지원되지 않습니다."),
         UiLocale::Ru => format!("Формат движка модели «{display_name}» не поддерживается в этой версии."),
         UiLocale::De => format!("Das Engine-Format des Modells „{display_name}“ wird in dieser Version nicht unterstützt."),
+        UiLocale::Es => format!("El formato de motor del modelo «{display_name}» no es compatible con esta versión."),
+        UiLocale::PtBr => format!("O formato de mecanismo do modelo «{display_name}» não é suportado nesta versão."),
+        UiLocale::Fr => format!("Le format de moteur du modèle «{display_name}» n'est pas pris en charge dans cette version."),
     }
 }
 
@@ -6780,6 +8852,15 @@ pub fn format_ocr_dl_requires_newer_app(
         UiLocale::De => {
             format!("Modell „{display_name}“ erfordert eine neuere Programmversion (v{min_app_version} oder höher).")
         }
+        UiLocale::Es => {
+            format!("El modelo «{display_name}» requiere una versión más reciente de la aplicación (v{min_app_version} o superior).")
+        }
+        UiLocale::PtBr => {
+            format!("O modelo «{display_name}» requer uma versão mais recente do aplicativo (v{min_app_version} ou superior).")
+        }
+        UiLocale::Fr => {
+            format!("Le modèle «{display_name}» nécessite une version plus récente de l'application (v{min_app_version} ou ultérieure).")
+        }
     }
 }
 
@@ -6791,6 +8872,9 @@ pub fn format_ocr_dl_invalid_url(filename: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("{filename}의 다운로드 URL이 잘못되었거나 HTTPS가 아닙니다."),
         UiLocale::Ru => format!("URL загрузки для {filename} некорректен или не использует HTTPS."),
         UiLocale::De => format!("Download-URL für {filename} ist ungültig oder nutzt kein HTTPS."),
+        UiLocale::Es => format!("La URL de descarga de {filename} no es válida o no usa HTTPS."),
+        UiLocale::PtBr => format!("A URL de download de {filename} é inválida ou não usa HTTPS."),
+        UiLocale::Fr => format!("L'URL de téléchargement de {filename} est invalide ou n'utilise pas HTTPS."),
     }
 }
 
@@ -6806,6 +8890,9 @@ pub fn format_ocr_dl_create_model_dir_err(
         UiLocale::Ko => format!("모델 디렉터리 {dir} 생성 실패: {err}"),
         UiLocale::Ru => format!("Не удалось создать каталог модели {dir}: {err}"),
         UiLocale::De => format!("Modellverzeichnis {dir} konnte nicht erstellt werden: {err}"),
+        UiLocale::Es => format!("Error al crear el directorio del modelo {dir}: {err}"),
+        UiLocale::PtBr => format!("Falha ao criar o diretório do modelo {dir}: {err}"),
+        UiLocale::Fr => format!("Échec de la création du répertoire du modèle {dir}: {err}"),
     }
 }
 
@@ -6821,6 +8908,9 @@ pub fn format_ocr_dl_request_err(
         UiLocale::Ko => format!("{filename} 다운로드 요청 실패: {err}"),
         UiLocale::Ru => format!("Ошибка запроса на загрузку {filename}: {err}"),
         UiLocale::De => format!("Download-Anfrage für {filename} fehlgeschlagen: {err}"),
+        UiLocale::Es => format!("Falló la solicitud de descarga de {filename}: {err}"),
+        UiLocale::PtBr => format!("Falha na requisição de download de {filename}: {err}"),
+        UiLocale::Fr => format!("Échec de la requête de téléchargement pour {filename}: {err}"),
     }
 }
 
@@ -6836,6 +8926,9 @@ pub fn format_ocr_dl_http_status_err(
         UiLocale::Ko => format!("{filename} 다운로드 실패 (HTTP {status})"),
         UiLocale::Ru => format!("Не удалось скачать {filename} (HTTP {status})"),
         UiLocale::De => format!("Download von {filename} fehlgeschlagen (HTTP {status})"),
+        UiLocale::Es => format!("Error al descargar {filename} (HTTP {status})"),
+        UiLocale::PtBr => format!("Falha ao baixar {filename} (HTTP {status})"),
+        UiLocale::Fr => format!("Échec du téléchargement de {filename} (HTTP {status})"),
     }
 }
 
@@ -6851,6 +8944,9 @@ pub fn format_ocr_dl_stream_read_err(
         UiLocale::Ko => format!("{filename} 다운로드 중 네트워크 오류 발생: {err}"),
         UiLocale::Ru => format!("Сетевая ошибка при загрузке {filename}: {err}"),
         UiLocale::De => format!("Netzwerkfehler beim Herunterladen von {filename}: {err}"),
+        UiLocale::Es => format!("Error de red al descargar {filename}: {err}"),
+        UiLocale::PtBr => format!("Erro de rede ao baixar {filename}: {err}"),
+        UiLocale::Fr => format!("Erreur réseau lors du téléchargement de {filename}: {err}"),
     }
 }
 
@@ -6878,6 +8974,15 @@ pub fn format_ocr_dl_file_too_small(
         ),
         UiLocale::De => format!(
             "Dateigröße von {filename} ist zu klein ({downloaded_bytes} Bytes < Minimum {min_bytes} Bytes)"
+        ),
+        UiLocale::Es => format!(
+            "El tamaño de {filename} es demasiado pequeño ({downloaded_bytes} bytes < mínimo {min_bytes} bytes)"
+        ),
+        UiLocale::PtBr => format!(
+            "O tamanho de {filename} é muito pequeno ({downloaded_bytes} bytes < mínimo {min_bytes} bytes)"
+        ),
+        UiLocale::Fr => format!(
+            "La taille de {filename} est trop petite ({downloaded_bytes} octets < minimum {min_bytes} octets)"
         ),
     }
 }
@@ -6907,6 +9012,15 @@ pub fn format_ocr_dl_sha256_mismatch(
         UiLocale::De => format!(
             "SHA-256-Prüfsummenfehler für {filename} (erwartet: {expected_sha}, tatsächlich: {actual_sha})"
         ),
+        UiLocale::Es => format!(
+            "La suma SHA-256 de {filename} no coincide (esperado: {expected_sha}, real: {actual_sha})"
+        ),
+        UiLocale::PtBr => format!(
+            "Soma de verificação SHA-256 divergente para {filename} (esperado: {expected_sha}, atual: {actual_sha})"
+        ),
+        UiLocale::Fr => format!(
+            "Somme de contrôle SHA-256 incorrecte pour {filename} (attendu: {expected_sha}, obtenu: {actual_sha})"
+        ),
     }
 }
 
@@ -6922,6 +9036,9 @@ pub fn format_ocr_dl_atomic_promote_err(
         UiLocale::Ko => format!("{final_path}(으)로 파일 원자적 배치 실패: {err}"),
         UiLocale::Ru => format!("Не удалось атомарно разместить файл по пути {final_path}: {err}"),
         UiLocale::De => format!("Datei konnte nicht atomar nach {final_path} verschoben werden: {err}"),
+        UiLocale::Es => format!("Error al promover atómicamente el archivo a {final_path}: {err}"),
+        UiLocale::PtBr => format!("Falha ao promover atomicamente o arquivo para {final_path}: {err}"),
+        UiLocale::Fr => format!("Échec du remplacement atomique vers {final_path}: {err}"),
     }
 }
 
@@ -6933,6 +9050,9 @@ pub fn format_ocr_dl_serialize_config_err(err: &dyn fmt::Display, locale: UiLoca
         UiLocale::Ko => format!("model_config.json 직렬화 실패: {err}"),
         UiLocale::Ru => format!("Не удалось сериализовать model_config.json: {err}"),
         UiLocale::De => format!("model_config.json konnte nicht serialisiert werden: {err}"),
+        UiLocale::Es => format!("Error al serializar model_config.json: {err}"),
+        UiLocale::PtBr => format!("Falha ao serializar model_config.json: {err}"),
+        UiLocale::Fr => format!("Échec de la sérialisation de model_config.json: {err}"),
     }
 }
 
@@ -6950,6 +9070,9 @@ pub fn format_ocr_dict_read_err(
         UiLocale::Ko => format!("문자 사전 파일 ({path}) 읽기 실패: {err}"),
         UiLocale::Ru => format!("Не удалось прочитать файл словаря символов ({path}): {err}"),
         UiLocale::De => format!("Zeichenwörterbuchdatei ({path}) konnte nicht gelesen werden: {err}"),
+        UiLocale::Es => format!("Error al leer el archivo de diccionario de caracteres ({path}): {err}"),
+        UiLocale::PtBr => format!("Falha ao ler o arquivo de dicionário de caracteres ({path}): {err}"),
+        UiLocale::Fr => format!("Échec de la lecture du fichier de dictionnaire de caractères ({path}): {err}"),
     }
 }
 
@@ -6969,6 +9092,9 @@ pub fn format_ocr_dict_utf8_err(
         UiLocale::Ko => format!("문자 사전 파일 ({path})이(가) 유효한 UTF-8 텍스트가 아닙니다: {err}"),
         UiLocale::Ru => format!("Файл словаря символов ({path}) не является корректным UTF-8: {err}"),
         UiLocale::De => format!("Zeichenwörterbuchdatei ({path}) ist kein gültiger UTF-8-Text: {err}"),
+        UiLocale::Es => format!("El archivo de diccionario de caracteres ({path}) no es UTF-8 válido: {err}"),
+        UiLocale::PtBr => format!("O arquivo de dicionário de caracteres ({path}) não é UTF-8 válido: {err}"),
+        UiLocale::Fr => format!("Le fichier de dictionnaire de caractères ({path}) n'est pas un UTF-8 valide: {err}"),
     }
 }
 
@@ -6980,6 +9106,9 @@ pub fn format_ocr_dict_missing_yaml_section(filename: &str, locale: UiLocale) ->
         UiLocale::Ko => format!("{filename}에서 `character_dict:` 섹션을 찾을 수 없습니다."),
         UiLocale::Ru => format!("Секция `character_dict:` не найдена в файле {filename}."),
         UiLocale::De => format!("Abschnitt `character_dict:` wurde in {filename} nicht gefunden."),
+        UiLocale::Es => format!("No se encontró la sección `character_dict:` en {filename}."),
+        UiLocale::PtBr => format!("Seção `character_dict:` não encontrada em {filename}."),
+        UiLocale::Fr => format!("Section `character_dict:` introuvable dans {filename}."),
     }
 }
 
@@ -7007,6 +9136,15 @@ pub fn format_ocr_dict_invalid_yaml_seq_line(
         UiLocale::De => {
             format!("Ungültige YAML-Sequenzzeile in `character_dict` von {filename}: {trimmed}")
         }
+        UiLocale::Es => {
+            format!("Línea de secuencia YAML no válida en `character_dict` de {filename}: {trimmed}")
+        }
+        UiLocale::PtBr => {
+            format!("Linha de sequência YAML inválida em `character_dict` de {filename}: {trimmed}")
+        }
+        UiLocale::Fr => {
+            format!("Ligne de séquence YAML invalide dans `character_dict` de {filename}: {trimmed}")
+        }
     }
 }
 
@@ -7018,6 +9156,9 @@ pub fn format_ocr_dict_empty_yaml_section(filename: &str, locale: UiLocale) -> S
         UiLocale::Ko => format!("{filename}의 `character_dict`가 비어 있습니다."),
         UiLocale::Ru => format!("Секция `character_dict` в {filename} пуста."),
         UiLocale::De => format!("`character_dict` in {filename} ist leer."),
+        UiLocale::Es => format!("`character_dict` en {filename} está vacío."),
+        UiLocale::PtBr => format!("`character_dict` em {filename} está vazio."),
+        UiLocale::Fr => format!("`character_dict` dans {filename} est vide."),
     }
 }
 
@@ -7035,6 +9176,9 @@ pub fn format_ocr_dict_trailing_quote_token(
         UiLocale::Ko => format!("{filename}의 따옴표 문자열 뒤에 잘못된 토큰이 있습니다: {rest}"),
         UiLocale::Ru => format!("Лишний токен после строки в кавычках в {filename}: {rest}"),
         UiLocale::De => format!("Unerwartetes Token nach Zeichenkette in Anführungszeichen in {filename}: {rest}"),
+        UiLocale::Es => format!("Token inesperado tras cadena entre comillas en {filename}: {rest}"),
+        UiLocale::PtBr => format!("Token inesperado após string entre aspas em {filename}: {rest}"),
+        UiLocale::Fr => format!("Jeton inattendu après la chaîne entre guillemets dans {filename}: {rest}"),
     }
 }
 
@@ -7052,6 +9196,9 @@ pub fn format_ocr_dict_unclosed_single_quote(
         UiLocale::Ko => format!("{filename}에 닫히지 않은 작은따옴표 문자열이 있습니다: {raw_val}"),
         UiLocale::Ru => format!("Незакрытая строка в одинарных кавычках в {filename}: {raw_val}"),
         UiLocale::De => format!("Nicht geschlossene Zeichenkette in einfachen Anführungszeichen in {filename}: {raw_val}"),
+        UiLocale::Es => format!("Cadena entre comillas simples sin cerrar en {filename}: {raw_val}"),
+        UiLocale::PtBr => format!("String entre aspas simples não fechada em {filename}: {raw_val}"),
+        UiLocale::Fr => format!("Chaîne entre guillemets simples non fermée dans {filename}: {raw_val}"),
     }
 }
 
@@ -7063,6 +9210,9 @@ pub fn format_ocr_dict_short_hex_escape(filename: &str, locale: UiLocale) -> Str
         UiLocale::Ko => format!("{filename}의 유니코드/16진수 이스케이프 시퀀스가 불완전합니다."),
         UiLocale::Ru => format!("Неполная шестнадцатеричная/Unicode escape-последовательность в {filename}."),
         UiLocale::De => format!("Unvollständige Unicode-/Hex-Escape-Sequenz in {filename}."),
+        UiLocale::Es => format!("Secuencia de escape Unicode/hexadecimal incompleta en {filename}."),
+        UiLocale::PtBr => format!("Sequência de escape Unicode/hexadecimal incompleta em {filename}."),
+        UiLocale::Fr => format!("Séquence d'échappement Unicode/hexadécimale incomplète dans {filename}."),
     }
 }
 
@@ -7080,6 +9230,9 @@ pub fn format_ocr_dict_invalid_hex_char(
         UiLocale::Ko => format!("{filename}의 16진수 이스케이프에 잘못된 문자 `{ch}`가 포함되어 있습니다."),
         UiLocale::Ru => format!("Недопустимый символ `{ch}` в шестнадцатеричной escape-последовательности в {filename}."),
         UiLocale::De => format!("Ungültiges Zeichen `{ch}` in Hex-Escape-Sequenz in {filename}."),
+        UiLocale::Es => format!("Carácter no válido `{ch}` en secuencia hexadecimal en {filename}."),
+        UiLocale::PtBr => format!("Caractere inválido `{ch}` em escape hexadecimal em {filename}."),
+        UiLocale::Fr => format!("Caractère invalide `{ch}` dans l'échappement hexadécimal de {filename}."),
     }
 }
 
@@ -7098,6 +9251,9 @@ pub fn format_ocr_dict_incomplete_double_quote_escape(
         UiLocale::Ko => format!("{filename}의 큰따옴표 문자열 끝에 불완전한 이스케이프가 있습니다."),
         UiLocale::Ru => format!("Незавершённая escape-последовательность в конце строки в двойных кавычках в {filename}."),
         UiLocale::De => format!("Unvollständige Escape-Sequenz am Ende einer Zeichenkette in doppelten Anführungszeichen in {filename}."),
+        UiLocale::Es => format!("Secuencia de escape incompleta al final de cadena con comillas dobles en {filename}."),
+        UiLocale::PtBr => format!("Sequência de escape incompleta no fim de string entre aspas duplas em {filename}."),
+        UiLocale::Fr => format!("Séquence d'échappement incomplète en fin de chaîne entre guillemets doubles dans {filename}."),
     }
 }
 
@@ -7113,6 +9269,9 @@ pub fn format_ocr_dict_invalid_hex_byte(
         UiLocale::Ko => format!("{filename}의 \\x{code:02X}은(는) 유효하지 않은 문자 코드입니다."),
         UiLocale::Ru => format!("Недопустимый код символа \\x{code:02X} в {filename}."),
         UiLocale::De => format!("Ungültiger Zeichencode \\x{code:02X} in {filename}."),
+        UiLocale::Es => format!("Código de carácter no válido \\x{code:02X} en {filename}."),
+        UiLocale::PtBr => format!("Código de caractere inválido \\x{code:02X} em {filename}."),
+        UiLocale::Fr => format!("Code de caractère invalide \\x{code:02X} dans {filename}."),
     }
 }
 
@@ -7130,6 +9289,9 @@ pub fn format_ocr_dict_lone_high_surrogate(
         UiLocale::Ko => format!("{filename}에 단독 UTF-16 상위 서로게이트 \\u{cu1:04X}가 포함되어 있습니다."),
         UiLocale::Ru => format!("Одиночная старшая суррогатная пара UTF-16 \\u{cu1:04X} в {filename}."),
         UiLocale::De => format!("Isoliertes oberes UTF-16-Surrogat \\u{cu1:04X} in {filename}."),
+        UiLocale::Es => format!("Sustituto alto UTF-16 aislado \\u{cu1:04X} en {filename}."),
+        UiLocale::PtBr => format!("Substituto alto UTF-16 isolado \\u{cu1:04X} em {filename}."),
+        UiLocale::Fr => format!("Substitut haut UTF-16 isolé \\u{cu1:04X} dans {filename}."),
     }
 }
 
@@ -7147,6 +9309,9 @@ pub fn format_ocr_dict_invalid_low_surrogate(
         UiLocale::Ko => format!("{filename}의 UTF-16 하위 서로게이트 \\u{cu2:04X}가 올바르지 않습니다."),
         UiLocale::Ru => format!("Недопустимая младшая суррогатная единица UTF-16 \\u{cu2:04X} в {filename}."),
         UiLocale::De => format!("Ungültiges unteres UTF-16-Surrogat \\u{cu2:04X} in {filename}."),
+        UiLocale::Es => format!("Sustituto bajo UTF-16 no válido \\u{cu2:04X} en {filename}."),
+        UiLocale::PtBr => format!("Substituto baixo UTF-16 inválido \\u{cu2:04X} em {filename}."),
+        UiLocale::Fr => format!("Substitut bas UTF-16 invalide \\u{cu2:04X} dans {filename}."),
     }
 }
 
@@ -7162,6 +9327,9 @@ pub fn format_ocr_dict_invalid_surrogate_pair(
         UiLocale::Ko => format!("{filename}의 서로게이트 쌍 U+{scalar:04X}가 올바르지 않습니다."),
         UiLocale::Ru => format!("Недопустимая суррогатная пара U+{scalar:04X} в {filename}."),
         UiLocale::De => format!("Ungültiges Surrogatpaar U+{scalar:04X} in {filename}."),
+        UiLocale::Es => format!("Par sustituto no válido U+{scalar:04X} en {filename}."),
+        UiLocale::PtBr => format!("Par substituto inválido U+{scalar:04X} em {filename}."),
+        UiLocale::Fr => format!("Paire de substituts invalide U+{scalar:04X} dans {filename}."),
     }
 }
 
@@ -7179,6 +9347,9 @@ pub fn format_ocr_dict_lone_low_surrogate(
         UiLocale::Ko => format!("{filename}에 단독 UTF-16 하위 서로게이트 \\u{cu1:04X}가 포함되어 있습니다."),
         UiLocale::Ru => format!("Одиночная младшая суррогатная единица UTF-16 \\u{cu1:04X} в {filename}."),
         UiLocale::De => format!("Isoliertes unteres UTF-16-Surrogat \\u{cu1:04X} in {filename}."),
+        UiLocale::Es => format!("Sustituto bajo UTF-16 aislado \\u{cu1:04X} en {filename}."),
+        UiLocale::PtBr => format!("Substituto baixo UTF-16 isolado \\u{cu1:04X} em {filename}."),
+        UiLocale::Fr => format!("Substitut bas UTF-16 isolé \\u{cu1:04X} dans {filename}."),
     }
 }
 
@@ -7194,6 +9365,9 @@ pub fn format_ocr_dict_invalid_u16_scalar(
         UiLocale::Ko => format!("{filename}의 \\u{cu1:04X}은(는) 유효하지 않은 유니코드 값입니다."),
         UiLocale::Ru => format!("Недопустимое значение Unicode \\u{cu1:04X} в {filename}."),
         UiLocale::De => format!("Ungültiger Unicode-Wert \\u{cu1:04X} in {filename}."),
+        UiLocale::Es => format!("Valor Unicode no válido \\u{cu1:04X} en {filename}."),
+        UiLocale::PtBr => format!("Valor Unicode inválido \\u{cu1:04X} em {filename}."),
+        UiLocale::Fr => format!("Valeur Unicode invalide \\u{cu1:04X} dans {filename}."),
     }
 }
 
@@ -7209,6 +9383,9 @@ pub fn format_ocr_dict_invalid_u32_scalar(
         UiLocale::Ko => format!("{filename}의 \\U{scalar:08X}은(는) 유효하지 않은 유니코드 스칼라 값입니다."),
         UiLocale::Ru => format!("Недопустимое скалярное значение Unicode \\U{scalar:08X} в {filename}."),
         UiLocale::De => format!("Ungültiger Unicode-Skalarwert \\U{scalar:08X} in {filename}."),
+        UiLocale::Es => format!("Valor escalar Unicode no válido \\U{scalar:08X} en {filename}."),
+        UiLocale::PtBr => format!("Valor escalar Unicode inválido \\U{scalar:08X} em {filename}."),
+        UiLocale::Fr => format!("Valeur scalaire Unicode invalide \\U{scalar:08X} dans {filename}."),
     }
 }
 
@@ -7226,6 +9403,9 @@ pub fn format_ocr_dict_unsupported_yaml_escape(
         UiLocale::Ko => format!("{filename}에 지원되지 않는 YAML 이스케이프 시퀀스 `\\{other}`가 있습니다."),
         UiLocale::Ru => format!("Неподдерживаемая escape-последовательность YAML `\\{other}` в {filename}."),
         UiLocale::De => format!("Nicht unterstützte YAML-Escape-Sequenz `\\{other}` in {filename}."),
+        UiLocale::Es => format!("Secuencia de escape YAML no compatible `\\{other}` en {filename}."),
+        UiLocale::PtBr => format!("Sequência de escape YAML não suportada `\\{other}` em {filename}."),
+        UiLocale::Fr => format!("Séquence d'échappement YAML non prise en charge `\\{other}` dans {filename}."),
     }
 }
 
@@ -7237,6 +9417,9 @@ pub fn format_ocr_dict_unclosed_double_quote(filename: &str, locale: UiLocale) -
         UiLocale::Ko => format!("{filename}에 닫히지 않은 큰따옴표 문자열이 있습니다."),
         UiLocale::Ru => format!("Незакрытая строка в двойных кавычках в {filename}."),
         UiLocale::De => format!("Nicht geschlossene Zeichenkette in doppelten Anführungszeichen in {filename}."),
+        UiLocale::Es => format!("Cadena entre comillas dobles sin cerrar en {filename}."),
+        UiLocale::PtBr => format!("String entre aspas duplas não fechada em {filename}."),
+        UiLocale::Fr => format!("Chaîne entre guillemets doubles non fermée dans {filename}."),
     }
 }
 
@@ -7248,6 +9431,9 @@ pub fn format_ocr_dict_empty_plain(filename: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("문자 사전 {filename}이(가) 비어 있습니다."),
         UiLocale::Ru => format!("Словарь символов {filename} пуст."),
         UiLocale::De => format!("Zeichenwörterbuch {filename} ist leer."),
+        UiLocale::Es => format!("El diccionario de caracteres {filename} está vacío."),
+        UiLocale::PtBr => format!("O dicionário de caracteres {filename} está vazio."),
+        UiLocale::Fr => format!("Le dictionnaire de caractères {filename} est vide."),
     }
 }
 
@@ -7261,6 +9447,9 @@ pub fn format_ocr_missing_det_onnx_def(model_id: &str, locale: UiLocale) -> Stri
         UiLocale::Ko => format!("모델 {model_id}에 검출용 ONNX 파일 정의가 없습니다."),
         UiLocale::Ru => format!("В модели {model_id} отсутствует определение ONNX-файла детекции."),
         UiLocale::De => format!("Modell {model_id} fehlt die Definition der Detektions-ONNX-Datei."),
+        UiLocale::Es => format!("Al modelo {model_id} le falta la definición del archivo ONNX de detección."),
+        UiLocale::PtBr => format!("Falta ao modelo {model_id} a definição do arquivo ONNX de detecção."),
+        UiLocale::Fr => format!("Il manque au modèle {model_id} la définition du fichier ONNX de détection."),
     }
 }
 
@@ -7272,6 +9461,9 @@ pub fn format_ocr_missing_rec_onnx_def(model_id: &str, locale: UiLocale) -> Stri
         UiLocale::Ko => format!("모델 {model_id}에 인식용 ONNX 파일 정의가 없습니다."),
         UiLocale::Ru => format!("В модели {model_id} отсутствует определение ONNX-файла распознавания."),
         UiLocale::De => format!("Modell {model_id} fehlt die Definition der Erkennungs-ONNX-Datei."),
+        UiLocale::Es => format!("Al modelo {model_id} le falta la definición del archivo ONNX de reconocimiento."),
+        UiLocale::PtBr => format!("Falta ao modelo {model_id} a definição do arquivo ONNX de reconhecimento."),
+        UiLocale::Fr => format!("Il manque au modèle {model_id} la définition du fichier ONNX de reconnaissance."),
     }
 }
 
@@ -7285,6 +9477,9 @@ pub fn format_ocr_missing_dict_def(model_id: &str, locale: UiLocale) -> String {
         UiLocale::Ko => format!("모델 {model_id}에 문자 사전 파일 정의가 없습니다."),
         UiLocale::Ru => format!("В модели {model_id} отсутствует определение файла словаря символов."),
         UiLocale::De => format!("Modell {model_id} fehlt die Definition der Zeichenwörterbuchdatei."),
+        UiLocale::Es => format!("Al modelo {model_id} le falta la definición del archivo de diccionario de caracteres."),
+        UiLocale::PtBr => format!("Falta ao modelo {model_id} a definição do arquivo de dicionário de caracteres."),
+        UiLocale::Fr => format!("Il manque au modèle {model_id} la définition du fichier de dictionnaire de caractères."),
     }
 }
 
@@ -7300,6 +9495,9 @@ pub fn format_ocr_det_onnx_init_err(
         UiLocale::Ko => format!("검출 ONNX 모델 ({path}) 초기화 실패: {err}"),
         UiLocale::Ru => format!("Не удалось инициализировать ONNX-модель детекции ({path}): {err}"),
         UiLocale::De => format!("Detektions-ONNX-Modell ({path}) konnte nicht initialisiert werden: {err}"),
+        UiLocale::Es => format!("Error al inicializar el modelo ONNX de detección ({path}): {err}"),
+        UiLocale::PtBr => format!("Falha ao inicializar o modelo ONNX de detecção ({path}): {err}"),
+        UiLocale::Fr => format!("Échec de l'initialisation du modèle ONNX de détection ({path}): {err}"),
     }
 }
 
@@ -7315,6 +9513,9 @@ pub fn format_ocr_rec_onnx_init_err(
         UiLocale::Ko => format!("인식 ONNX 모델 ({path}) 초기화 실패: {err}"),
         UiLocale::Ru => format!("Не удалось инициализировать ONNX-модель распознавания ({path}): {err}"),
         UiLocale::De => format!("Erkennungs-ONNX-Modell ({path}) konnte nicht initialisiert werden: {err}"),
+        UiLocale::Es => format!("Error al inicializar el modelo ONNX de reconocimiento ({path}): {err}"),
+        UiLocale::PtBr => format!("Falha ao inicializar o modelo ONNX de reconhecimento ({path}): {err}"),
+        UiLocale::Fr => format!("Échec de l'initialisation du modèle ONNX de reconnaissance ({path}): {err}"),
     }
 }
 
@@ -7326,6 +9527,9 @@ pub fn format_ocr_ocrs_engine_init_err(err: &dyn fmt::Display, locale: UiLocale)
         UiLocale::Ko => format!("OCR 엔진 초기화 실패: {err}"),
         UiLocale::Ru => format!("Не удалось инициализировать движок OCR: {err}"),
         UiLocale::De => format!("OCR-Engine konnte nicht initialisiert werden: {err}"),
+        UiLocale::Es => format!("Error al inicializar el motor OCR: {err}"),
+        UiLocale::PtBr => format!("Falha ao inicializar o mecanismo OCR: {err}"),
+        UiLocale::Fr => format!("Échec de l'initialisation du moteur OCR: {err}"),
     }
 }
 
@@ -7337,6 +9541,9 @@ pub fn format_ocr_ocrs_image_source_err(err: &dyn fmt::Display, locale: UiLocale
         UiLocale::Ko => format!("OCR 입력 이미지 변환 실패: {err}"),
         UiLocale::Ru => format!("Не удалось преобразовать входное изображение OCR: {err}"),
         UiLocale::De => format!("OCR-Eingabebild konnte nicht konvertiert werden: {err}"),
+        UiLocale::Es => format!("Error al convertir la imagen de entrada OCR: {err}"),
+        UiLocale::PtBr => format!("Falha ao converter a imagem de entrada OCR: {err}"),
+        UiLocale::Fr => format!("Échec de la conversion de l'image d'entrée OCR: {err}"),
     }
 }
 
@@ -7348,6 +9555,9 @@ pub fn format_ocr_ocrs_prepare_input_err(err: &dyn fmt::Display, locale: UiLocal
         UiLocale::Ko => format!("OCR 입력 텐서 준비 실패: {err}"),
         UiLocale::Ru => format!("Не удалось подготовить входной тензор OCR: {err}"),
         UiLocale::De => format!("OCR-Eingabetensor konnte nicht vorbereitet werden: {err}"),
+        UiLocale::Es => format!("Error al preparar el tensor de entrada OCR: {err}"),
+        UiLocale::PtBr => format!("Falha ao preparar o tensor de entrada OCR: {err}"),
+        UiLocale::Fr => format!("Échec de la préparation du tenseur d'entrée OCR: {err}"),
     }
 }
 
@@ -7359,6 +9569,9 @@ pub fn format_ocr_ocrs_detect_words_err(err: &dyn fmt::Display, locale: UiLocale
         UiLocale::Ko => format!("텍스트 영역 검출 실패: {err}"),
         UiLocale::Ru => format!("Не удалось обнаружить текстовые области: {err}"),
         UiLocale::De => format!("Textbereiche konnten nicht erkannt werden: {err}"),
+        UiLocale::Es => format!("Error al detectar regiones de texto: {err}"),
+        UiLocale::PtBr => format!("Falha ao detectar regiões de texto: {err}"),
+        UiLocale::Fr => format!("Échec de la détection des zones de texte: {err}"),
     }
 }
 
@@ -7370,6 +9583,9 @@ pub fn format_ocr_ocrs_recognize_text_err(err: &dyn fmt::Display, locale: UiLoca
         UiLocale::Ko => format!("OCR 텍스트 인식 실패: {err}"),
         UiLocale::Ru => format!("Ошибка распознавания текста OCR: {err}"),
         UiLocale::De => format!("OCR-Texterkennung fehlgeschlagen: {err}"),
+        UiLocale::Es => format!("Error al reconocer el texto OCR: {err}"),
+        UiLocale::PtBr => format!("Falha ao reconhecer o texto OCR: {err}"),
+        UiLocale::Fr => format!("Échec de la reconnaissance du texte OCR: {err}"),
     }
 }
 
@@ -7383,6 +9599,9 @@ pub fn format_ocr_paddle_empty_dict(path: &dyn fmt::Display, locale: UiLocale) -
         UiLocale::Ko => format!("문자 사전 ({path})에 항목이 없습니다."),
         UiLocale::Ru => format!("Словарь символов ({path}) не содержит записей."),
         UiLocale::De => format!("Zeichenwörterbuch ({path}) enthält keine Einträge."),
+        UiLocale::Es => format!("El diccionario de caracteres ({path}) no contiene entradas."),
+        UiLocale::PtBr => format!("O dicionário de caracteres ({path}) não contém entradas."),
+        UiLocale::Fr => format!("Le dictionnaire de caractères ({path}) ne contient aucune entrée."),
     }
 }
 
@@ -7394,6 +9613,9 @@ pub const fn ocr_detection_model_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "검출 모델",
         UiLocale::Ru => "Модель детекции",
         UiLocale::De => "Detektionsmodell",
+        UiLocale::Es => "Modelo de detección",
+        UiLocale::PtBr => "Modelo de detecção",
+        UiLocale::Fr => "Modèle de détection",
     }
 }
 
@@ -7405,6 +9627,9 @@ pub const fn ocr_recognition_model_label(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "인식 모델",
         UiLocale::Ru => "Модель распознавания",
         UiLocale::De => "Erkennungsmodell",
+        UiLocale::Es => "Modelo de reconocimiento",
+        UiLocale::PtBr => "Modelo de reconhecimento",
+        UiLocale::Fr => "Modèle de reconnaissance",
     }
 }
 
@@ -7420,6 +9645,9 @@ pub fn format_ocr_paddle_input_node_not_found(
         UiLocale::Ko => format!("{model_label}에서 입력 노드 `{name}`을(를) 찾을 수 없습니다."),
         UiLocale::Ru => format!("Входной узел `{name}` не найден в модели ({model_label})."),
         UiLocale::De => format!("Eingabeknoten `{name}` in {model_label} nicht gefunden."),
+        UiLocale::Es => format!("No se encontró el nodo de entrada `{name}` en {model_label}."),
+        UiLocale::PtBr => format!("Nó de entrada `{name}` não encontrado em {model_label}."),
+        UiLocale::Fr => format!("Nœud d'entrée `{name}` introuvable dans {model_label}."),
     }
 }
 
@@ -7431,6 +9659,9 @@ pub fn format_ocr_paddle_no_input_nodes(model_label: &str, locale: UiLocale) -> 
         UiLocale::Ko => format!("{model_label}에 입력 노드가 없습니다."),
         UiLocale::Ru => format!("{model_label} не содержит входных узлов."),
         UiLocale::De => format!("{model_label} hat keine Eingabeknoten."),
+        UiLocale::Es => format!("{model_label} no tiene nodos de entrada."),
+        UiLocale::PtBr => format!("{model_label} não possui nós de entrada."),
+        UiLocale::Fr => format!("{model_label} ne possède aucun nœud d'entrée."),
     }
 }
 
@@ -7442,6 +9673,9 @@ pub fn format_ocr_paddle_det_output_node_not_found(name: &str, locale: UiLocale)
         UiLocale::Ko => format!("검출 모델에서 출력 노드 `{name}`을(를) 찾을 수 없습니다."),
         UiLocale::Ru => format!("Выходной узел `{name}` не найден в модели детекции."),
         UiLocale::De => format!("Ausgabeknoten `{name}` im Detektionsmodell nicht gefunden."),
+        UiLocale::Es => format!("No se encontró el nodo de salida `{name}` en el modelo de detección."),
+        UiLocale::PtBr => format!("Nó de saída `{name}` não encontrado no modelo de detecção."),
+        UiLocale::Fr => format!("Nœud de sortie `{name}` introuvable dans le modèle de détection."),
     }
 }
 
@@ -7453,6 +9687,9 @@ pub const fn ocr_paddle_det_no_output_nodes(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "검출 모델에 출력 노드가 없습니다.",
         UiLocale::Ru => "В модели детекции нет выходных узлов.",
         UiLocale::De => "Das Detektionsmodell hat keine Ausgabeknoten.",
+        UiLocale::Es => "El modelo de detección no tiene nodos de salida.",
+        UiLocale::PtBr => "O modelo de detecção não possui nós de saída.",
+        UiLocale::Fr => "Le modèle de détection ne possède aucun nœud de sortie.",
     }
 }
 
@@ -7464,6 +9701,9 @@ pub fn format_ocr_paddle_rec_output_node_not_found(name: &str, locale: UiLocale)
         UiLocale::Ko => format!("인식 모델에서 출력 노드 `{name}`을(를) 찾을 수 없습니다."),
         UiLocale::Ru => format!("Выходной узел `{name}` не найден в модели распознавания."),
         UiLocale::De => format!("Ausgabeknoten `{name}` im Erkennungsmodell nicht gefunden."),
+        UiLocale::Es => format!("No se encontró el nodo de salida `{name}` en el modelo de reconocimiento."),
+        UiLocale::PtBr => format!("Nó de saída `{name}` não encontrado no modelo de reconhecimento."),
+        UiLocale::Fr => format!("Nœud de sortie `{name}` introuvable dans le modèle de reconnaissance."),
     }
 }
 
@@ -7475,6 +9715,9 @@ pub const fn ocr_paddle_rec_no_output_nodes(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "인식 모델에 출력 노드가 없습니다.",
         UiLocale::Ru => "В модели распознавания нет выходных узлов.",
         UiLocale::De => "Das Erkennungsmodell hat keine Ausgabeknoten.",
+        UiLocale::Es => "El modelo de reconocimiento no tiene nodos de salida.",
+        UiLocale::PtBr => "O modelo de reconhecimento não possui nós de saída.",
+        UiLocale::Fr => "Le modèle de reconnaissance ne possède aucun nœud de sortie.",
     }
 }
 
@@ -7486,6 +9729,9 @@ pub fn format_ocr_paddle_dbnet_input_err(err: &dyn fmt::Display, locale: UiLocal
         UiLocale::Ko => format!("DBNet 입력 텐서 구성 실패: {err}"),
         UiLocale::Ru => format!("Не удалось сформировать входной тензор DBNet: {err}"),
         UiLocale::De => format!("DBNet-Eingabetensor konnte nicht erstellt werden: {err}"),
+        UiLocale::Es => format!("Error al construir el tensor de entrada DBNet: {err}"),
+        UiLocale::PtBr => format!("Falha ao construir o tensor de entrada DBNet: {err}"),
+        UiLocale::Fr => format!("Échec de la construction du tenseur d'entrée DBNet: {err}"),
     }
 }
 
@@ -7497,6 +9743,9 @@ pub fn format_ocr_paddle_dbnet_run_err(err: &dyn fmt::Display, locale: UiLocale)
         UiLocale::Ko => format!("DBNet 텍스트 검출 추론 실패: {err}"),
         UiLocale::Ru => format!("Ошибка инференса детекции текста DBNet: {err}"),
         UiLocale::De => format!("DBNet-Textdetektions-Inferenz fehlgeschlagen: {err}"),
+        UiLocale::Es => format!("Falló la inferencia de detección de texto DBNet: {err}"),
+        UiLocale::PtBr => format!("Falha na inferência de detecção de texto DBNet: {err}"),
+        UiLocale::Fr => format!("Échec de l'inférence de détection de texte DBNet: {err}"),
     }
 }
 
@@ -7508,6 +9757,9 @@ pub fn format_ocr_paddle_ctc_input_err(err: &dyn fmt::Display, locale: UiLocale)
         UiLocale::Ko => format!("CTC 인식 입력 텐서 구성 실패: {err}"),
         UiLocale::Ru => format!("Не удалось сформировать входной тензор распознавания CTC: {err}"),
         UiLocale::De => format!("CTC-Erkennungs-Eingabetensor konnte nicht erstellt werden: {err}"),
+        UiLocale::Es => format!("Error al construir el tensor de entrada de reconocimiento CTC: {err}"),
+        UiLocale::PtBr => format!("Falha ao construir o tensor de entrada de reconhecimento CTC: {err}"),
+        UiLocale::Fr => format!("Échec de la construction du tenseur d'entrée de reconnaissance CTC: {err}"),
     }
 }
 
@@ -7519,6 +9771,9 @@ pub fn format_ocr_paddle_ctc_run_err(err: &dyn fmt::Display, locale: UiLocale) -
         UiLocale::Ko => format!("CTC 텍스트 인식 추론 실패: {err}"),
         UiLocale::Ru => format!("Ошибка инференса распознавания текста CTC: {err}"),
         UiLocale::De => format!("CTC-Texterkennungs-Inferenz fehlgeschlagen: {err}"),
+        UiLocale::Es => format!("Falló la inferencia de reconocimiento de texto CTC: {err}"),
+        UiLocale::PtBr => format!("Falha na inferência de reconhecimento de texto CTC: {err}"),
+        UiLocale::Fr => format!("Échec de l'inférence de reconnaissance de texte CTC: {err}"),
     }
 }
 
@@ -7533,6 +9788,9 @@ pub fn format_ocr_paddle_ctc_output_shape_err(
         UiLocale::Ko => format!("CTC 인식 출력 텐서 형상 언패킹 실패: {err}"),
         UiLocale::Ru => format!("Не удалось разобрать форму выходного тензора CTC: {err}"),
         UiLocale::De => format!("Form des CTC-Ausgabetensors konnte nicht entpackt werden: {err}"),
+        UiLocale::Es => format!("Error al desempaquetar la forma del tensor de salida CTC: {err}"),
+        UiLocale::PtBr => format!("Falha ao desempacotar o formato do tensor de saída CTC: {err}"),
+        UiLocale::Fr => format!("Échec de l'extraction de la forme du tenseur de sortie CTC: {err}"),
     }
 }
 
@@ -7561,6 +9819,15 @@ pub fn format_ocr_paddle_ctc_invalid_batch(
         UiLocale::De => format!(
             "Ungültige Batch-Dimension im CTC-Erkennungs-Ausgabetensor: [{d0}, {d1}, {num_classes}]"
         ),
+        UiLocale::Es => format!(
+            "Dimensión de lote no válida en el tensor de salida CTC: [{d0}, {d1}, {num_classes}]"
+        ),
+        UiLocale::PtBr => format!(
+            "Dimensão de lote inválida no tensor de saída CTC: [{d0}, {d1}, {num_classes}]"
+        ),
+        UiLocale::Fr => format!(
+            "Dimension de lot invalide dans le tenseur de sortie CTC: [{d0}, {d1}, {num_classes}]"
+        ),
     }
 }
 
@@ -7575,6 +9842,9 @@ pub fn format_ocr_paddle_dbnet_4d_unpack_err(
         UiLocale::Ko => format!("DBNet 4D 출력 텐서 언패킹 실패: {err}"),
         UiLocale::Ru => format!("Не удалось распаковать 4D выходной тензор DBNet: {err}"),
         UiLocale::De => format!("DBNet-4D-Ausgabetensor konnte nicht entpackt werden: {err}"),
+        UiLocale::Es => format!("Error al desempaquetar el tensor de salida 4D de DBNet: {err}"),
+        UiLocale::PtBr => format!("Falha ao desempacotar o tensor de saída 4D do DBNet: {err}"),
+        UiLocale::Fr => format!("Échec de l'extraction du tenseur de sortie 4D DBNet: {err}"),
     }
 }
 
@@ -7592,6 +9862,9 @@ pub fn format_ocr_paddle_dbnet_4d_empty(
         UiLocale::Ko => format!("DBNet 출력 텐서 형상이 비어 있습니다: [{b}, {c}, {map_h}, {map_w}]"),
         UiLocale::Ru => format!("Пустая форма выходного тензора DBNet: [{b}, {c}, {map_h}, {map_w}]"),
         UiLocale::De => format!("Form des DBNet-Ausgabetensors ist leer: [{b}, {c}, {map_h}, {map_w}]"),
+        UiLocale::Es => format!("La forma del tensor de salida DBNet está vacía: [{b}, {c}, {map_h}, {map_w}]"),
+        UiLocale::PtBr => format!("O formato do tensor de saída DBNet está vazio: [{b}, {c}, {map_h}, {map_w}]"),
+        UiLocale::Fr => format!("La forme du tenseur de sortie DBNet est vide: [{b}, {c}, {map_h}, {map_w}]"),
     }
 }
 
@@ -7606,6 +9879,9 @@ pub fn format_ocr_paddle_dbnet_3d_unpack_err(
         UiLocale::Ko => format!("DBNet 3D 출력 텐서 언패킹 실패: {err}"),
         UiLocale::Ru => format!("Не удалось распаковать 3D выходной тензор DBNet: {err}"),
         UiLocale::De => format!("DBNet-3D-Ausgabetensor konnte nicht entpackt werden: {err}"),
+        UiLocale::Es => format!("Error al desempaquetar el tensor de salida 3D de DBNet: {err}"),
+        UiLocale::PtBr => format!("Falha ao desempacotar o tensor de saída 3D do DBNet: {err}"),
+        UiLocale::Fr => format!("Échec de l'extraction du tenseur de sortie 3D DBNet: {err}"),
     }
 }
 
@@ -7622,6 +9898,9 @@ pub fn format_ocr_paddle_dbnet_3d_empty(
         UiLocale::Ko => format!("DBNet 출력 텐서 형상이 비어 있습니다: [{b}, {map_h}, {map_w}]"),
         UiLocale::Ru => format!("Пустая форма выходного тензора DBNet: [{b}, {map_h}, {map_w}]"),
         UiLocale::De => format!("Form des DBNet-Ausgabetensors ist leer: [{b}, {map_h}, {map_w}]"),
+        UiLocale::Es => format!("La forma del tensor de salida DBNet está vacía: [{b}, {map_h}, {map_w}]"),
+        UiLocale::PtBr => format!("O formato do tensor de saída DBNet está vazio: [{b}, {map_h}, {map_w}]"),
+        UiLocale::Fr => format!("La forme du tenseur de sortie DBNet est vide: [{b}, {map_h}, {map_w}]"),
     }
 }
 
@@ -7635,6 +9914,9 @@ pub const fn ocr_manga_vocab_empty_err(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "어휘 데이터(vocab.txt)가 비어 있습니다.",
         UiLocale::Ru => "Данные словаря (vocab.txt) пусты.",
         UiLocale::De => "Vokabulardaten (vocab.txt) sind leer.",
+        UiLocale::Es => "Los datos de vocabulario (vocab.txt) están vacíos.",
+        UiLocale::PtBr => "Os dados de vocabulário (vocab.txt) estão vazios.",
+        UiLocale::Fr => "Les données de vocabulaire (vocab.txt) sont vides.",
     }
 }
 
@@ -7658,6 +9940,15 @@ pub fn format_ocr_manga_vocab_too_few_entries(count: usize, locale: UiLocale) ->
         UiLocale::De => {
             format!("Vokabulardaten (vocab.txt) enthalten zu wenige Einträge ({count} < Minimum 10)")
         }
+        UiLocale::Es => {
+            format!("Los datos de vocabulario (vocab.txt) tienen muy pocas entradas ({count} < mínimo 10)")
+        }
+        UiLocale::PtBr => {
+            format!("Os dados de vocabulário (vocab.txt) têm poucas entradas ({count} < mínimo 10)")
+        }
+        UiLocale::Fr => {
+            format!("Les données de vocabulaire (vocab.txt) contiennent trop peu d'entrées ({count} < minimum 10)")
+        }
     }
 }
 
@@ -7669,6 +9960,9 @@ pub fn format_ocr_manga_missing_encoder_def(model_id: &str, locale: UiLocale) ->
         UiLocale::Ko => format!("모델 {model_id}에 인코더 ONNX 파일 정의가 없습니다."),
         UiLocale::Ru => format!("В модели {model_id} отсутствует определение ONNX-файла энкодера."),
         UiLocale::De => format!("Modell {model_id} fehlt die Definition der Encoder-ONNX-Datei."),
+        UiLocale::Es => format!("Al modelo {model_id} le falta la definición del archivo ONNX del codificador."),
+        UiLocale::PtBr => format!("Falta ao modelo {model_id} a definição do arquivo ONNX do codificador."),
+        UiLocale::Fr => format!("Il manque au modèle {model_id} la définition du fichier ONNX de l'encodeur."),
     }
 }
 
@@ -7680,6 +9974,9 @@ pub fn format_ocr_manga_missing_decoder_def(model_id: &str, locale: UiLocale) ->
         UiLocale::Ko => format!("모델 {model_id}에 디코더 ONNX 파일 정의가 없습니다."),
         UiLocale::Ru => format!("В модели {model_id} отсутствует определение ONNX-файла декодера."),
         UiLocale::De => format!("Modell {model_id} fehlt die Definition der Decoder-ONNX-Datei."),
+        UiLocale::Es => format!("Al modelo {model_id} le falta la definición del archivo ONNX del decodificador."),
+        UiLocale::PtBr => format!("Falta ao modelo {model_id} a definição do arquivo ONNX do decodificador."),
+        UiLocale::Fr => format!("Il manque au modèle {model_id} la définition du fichier ONNX du décodeur."),
     }
 }
 
@@ -7695,6 +9992,9 @@ pub fn format_ocr_manga_missing_vocab_def(model_id: &str, locale: UiLocale) -> S
         UiLocale::Ko => format!("모델 {model_id}에 어휘 파일(vocab.txt) 정의가 없습니다."),
         UiLocale::Ru => format!("В модели {model_id} отсутствует определение файла словаря (vocab.txt)."),
         UiLocale::De => format!("Modell {model_id} fehlt die Definition der Vokabulardatei (vocab.txt)."),
+        UiLocale::Es => format!("Al modelo {model_id} le falta la definición del archivo de vocabulario (vocab.txt)."),
+        UiLocale::PtBr => format!("Falta ao modelo {model_id} a definição do arquivo de vocabulário (vocab.txt)."),
+        UiLocale::Fr => format!("Il manque au modèle {model_id} la définition du fichier de vocabulaire (vocab.txt)."),
     }
 }
 
@@ -7710,6 +10010,9 @@ pub fn format_ocr_manga_encoder_init_err(
         UiLocale::Ko => format!("인코더 ONNX 모델 ({path}) 초기화 실패: {err}"),
         UiLocale::Ru => format!("Не удалось инициализировать ONNX-модель энкодера ({path}): {err}"),
         UiLocale::De => format!("Encoder-ONNX-Modell ({path}) konnte nicht initialisiert werden: {err}"),
+        UiLocale::Es => format!("Error al inicializar el modelo ONNX del codificador ({path}): {err}"),
+        UiLocale::PtBr => format!("Falha ao inicializar o modelo ONNX do codificador ({path}): {err}"),
+        UiLocale::Fr => format!("Échec de l'initialisation du modèle ONNX de l'encodeur ({path}): {err}"),
     }
 }
 
@@ -7725,6 +10028,9 @@ pub fn format_ocr_manga_decoder_init_err(
         UiLocale::Ko => format!("디코더 ONNX 모델 ({path}) 초기화 실패: {err}"),
         UiLocale::Ru => format!("Не удалось инициализировать ONNX-модель декодера ({path}): {err}"),
         UiLocale::De => format!("Decoder-ONNX-Modell ({path}) konnte nicht initialisiert werden: {err}"),
+        UiLocale::Es => format!("Error al inicializar el modelo ONNX del decodificador ({path}): {err}"),
+        UiLocale::PtBr => format!("Falha ao inicializar o modelo ONNX do decodificador ({path}): {err}"),
+        UiLocale::Fr => format!("Échec de l'initialisation du modèle ONNX du décodeur ({path}): {err}"),
     }
 }
 
@@ -7740,6 +10046,9 @@ pub fn format_ocr_manga_vocab_read_err(
         UiLocale::Ko => format!("어휘 파일 ({path}) 읽기 실패: {err}"),
         UiLocale::Ru => format!("Не удалось прочитать файл словаря ({path}): {err}"),
         UiLocale::De => format!("Vokabulardatei ({path}) konnte nicht gelesen werden: {err}"),
+        UiLocale::Es => format!("Error al leer el archivo de vocabulario ({path}): {err}"),
+        UiLocale::PtBr => format!("Falha ao ler o arquivo de vocabulário ({path}): {err}"),
+        UiLocale::Fr => format!("Échec de la lecture du fichier de vocabulaire ({path}): {err}"),
     }
 }
 
@@ -7751,6 +10060,9 @@ pub const fn ocr_manga_encoder_no_input_node(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "인코더 모델에 입력 노드가 없습니다.",
         UiLocale::Ru => "В модели энкодера нет входных узлов.",
         UiLocale::De => "Das Encoder-Modell hat keine Eingabeknoten.",
+        UiLocale::Es => "El modelo codificador no tiene nodos de entrada.",
+        UiLocale::PtBr => "O modelo codificador não possui nós de entrada.",
+        UiLocale::Fr => "Le modèle encodeur ne possède aucun nœud d'entrée.",
     }
 }
 
@@ -7762,6 +10074,9 @@ pub const fn ocr_manga_encoder_no_output_node(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "인코더 모델에 출력 노드가 없습니다.",
         UiLocale::Ru => "В модели энкодера нет выходных узлов.",
         UiLocale::De => "Das Encoder-Modell hat keine Ausgabeknoten.",
+        UiLocale::Es => "El modelo codificador no tiene nodos de salida.",
+        UiLocale::PtBr => "O modelo codificador não possui nós de saída.",
+        UiLocale::Fr => "Le modèle encodeur ne possède aucun nœud de sortie.",
     }
 }
 
@@ -7773,6 +10088,9 @@ pub const fn ocr_manga_decoder_no_input_ids_node(locale: UiLocale) -> &'static s
         UiLocale::Ko => "디코더 모델에 input_ids 입력 노드가 없습니다.",
         UiLocale::Ru => "В модели декодера отсутствует входной узел input_ids.",
         UiLocale::De => "Dem Decoder-Modell fehlt der Eingabeknoten input_ids.",
+        UiLocale::Es => "El modelo decodificador no tiene el nodo de entrada input_ids.",
+        UiLocale::PtBr => "O modelo decodificador não possui o nó de entrada input_ids.",
+        UiLocale::Fr => "Le modèle décodeur ne possède pas de nœud d'entrée input_ids.",
     }
 }
 
@@ -7784,6 +10102,9 @@ pub const fn ocr_manga_decoder_no_enc_hidden_node(locale: UiLocale) -> &'static 
         UiLocale::Ko => "디코더 모델에 encoder_hidden_states 입력 노드가 없습니다.",
         UiLocale::Ru => "В модели декодера отсутствует входной узел encoder_hidden_states.",
         UiLocale::De => "Dem Decoder-Modell fehlt der Eingabeknoten encoder_hidden_states.",
+        UiLocale::Es => "El modelo decodificador no tiene el nodo de entrada encoder_hidden_states.",
+        UiLocale::PtBr => "O modelo decodificador não possui o nó de entrada encoder_hidden_states.",
+        UiLocale::Fr => "Le modèle décodeur ne possède pas de nœud d'entrée encoder_hidden_states.",
     }
 }
 
@@ -7795,6 +10116,9 @@ pub const fn ocr_manga_decoder_no_logits_node(locale: UiLocale) -> &'static str 
         UiLocale::Ko => "디코더 모델에 출력 logits 노드가 없습니다.",
         UiLocale::Ru => "В модели декодера отсутствует выходной узел logits.",
         UiLocale::De => "Dem Decoder-Modell fehlt der Ausgabeknoten logits.",
+        UiLocale::Es => "El modelo decodificador no tiene el nodo de salida logits.",
+        UiLocale::PtBr => "O modelo decodificador não possui o nó de saída logits.",
+        UiLocale::Fr => "Le modèle décodeur ne possède pas de nœud de sortie logits.",
     }
 }
 
@@ -7806,6 +10130,9 @@ pub fn format_ocr_manga_vit_input_err(err: &dyn fmt::Display, locale: UiLocale) 
         UiLocale::Ko => format!("ViT 입력 텐서 구성 실패: {err}"),
         UiLocale::Ru => format!("Не удалось сформировать входной тензор ViT: {err}"),
         UiLocale::De => format!("ViT-Eingabetensor konnte nicht erstellt werden: {err}"),
+        UiLocale::Es => format!("Error al construir el tensor de entrada ViT: {err}"),
+        UiLocale::PtBr => format!("Falha ao construir o tensor de entrada ViT: {err}"),
+        UiLocale::Fr => format!("Échec de la construction du tenseur d'entrée ViT: {err}"),
     }
 }
 
@@ -7817,6 +10144,9 @@ pub fn format_ocr_manga_vit_run_err(err: &dyn fmt::Display, locale: UiLocale) ->
         UiLocale::Ko => format!("ViT 인코더 추론 실패: {err}"),
         UiLocale::Ru => format!("Ошибка инференса энкодера ViT: {err}"),
         UiLocale::De => format!("ViT-Encoder-Inferenz fehlgeschlagen: {err}"),
+        UiLocale::Es => format!("Falló la inferencia del codificador ViT: {err}"),
+        UiLocale::PtBr => format!("Falha na inferência do codificador ViT: {err}"),
+        UiLocale::Fr => format!("Échec de l'inférence de l'encodeur ViT: {err}"),
     }
 }
 
@@ -7828,6 +10158,9 @@ pub fn format_ocr_manga_dec_input_ids_err(err: &dyn fmt::Display, locale: UiLoca
         UiLocale::Ko => format!("디코더 input_ids 텐서 구성 실패: {err}"),
         UiLocale::Ru => format!("Не удалось сформировать тензор input_ids декодера: {err}"),
         UiLocale::De => format!("Decoder-input_ids-Tensor konnte nicht erstellt werden: {err}"),
+        UiLocale::Es => format!("Error al construir el tensor input_ids del decodificador: {err}"),
+        UiLocale::PtBr => format!("Falha ao construir o tensor input_ids do decodificador: {err}"),
+        UiLocale::Fr => format!("Échec de la construction du tenseur input_ids du décodeur: {err}"),
     }
 }
 
@@ -7839,6 +10172,9 @@ pub fn format_ocr_manga_dec_attn_mask_err(err: &dyn fmt::Display, locale: UiLoca
         UiLocale::Ko => format!("디코더 attention_mask 텐서 구성 실패: {err}"),
         UiLocale::Ru => format!("Не удалось сформировать тензор attention_mask декодера: {err}"),
         UiLocale::De => format!("Decoder-attention_mask-Tensor konnte nicht erstellt werden: {err}"),
+        UiLocale::Es => format!("Error al construir el tensor attention_mask del decodificador: {err}"),
+        UiLocale::PtBr => format!("Falha ao construir o tensor attention_mask do decodificador: {err}"),
+        UiLocale::Fr => format!("Échec de la construction du tenseur attention_mask du décodeur: {err}"),
     }
 }
 
@@ -7850,6 +10186,9 @@ pub fn format_ocr_manga_bert_run_err(err: &dyn fmt::Display, locale: UiLocale) -
         UiLocale::Ko => format!("BERT 디코더 추론 실패: {err}"),
         UiLocale::Ru => format!("Ошибка инференса декодера BERT: {err}"),
         UiLocale::De => format!("BERT-Decoder-Inferenz fehlgeschlagen: {err}"),
+        UiLocale::Es => format!("Falló la inferencia del decodificador BERT: {err}"),
+        UiLocale::PtBr => format!("Falha na inferência do decodificador BERT: {err}"),
+        UiLocale::Fr => format!("Échec de l'inférence du décodeur BERT: {err}"),
     }
 }
 
@@ -7861,6 +10200,9 @@ pub const fn ocr_manga_bert_no_logits_err(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "BERT 디코더가 logits 출력을 반환하지 않았습니다.",
         UiLocale::Ru => "Декодер BERT не вернул выходные данные logits.",
         UiLocale::De => "BERT-Decoder lieferte keine logits-Ausgabe.",
+        UiLocale::Es => "El decodificador BERT no devolvió la salida logits.",
+        UiLocale::PtBr => "O decodificador BERT não retornou a saída logits.",
+        UiLocale::Fr => "Le décodeur BERT n'a renvoyé aucune sortie logits.",
     }
 }
 
@@ -7872,6 +10214,9 @@ pub fn format_ocr_manga_logits_unpack_err(err: &dyn fmt::Display, locale: UiLoca
         UiLocale::Ko => format!("BERT 디코더 logits 텐서 형상 언패킹 실패: {err}"),
         UiLocale::Ru => format!("Не удалось разобрать форму тензора logits декодера BERT: {err}"),
         UiLocale::De => format!("Form des BERT-Decoder-logits-Tensors konnte nicht entpackt werden: {err}"),
+        UiLocale::Es => format!("Error al desempaquetar la forma del tensor logits del decodificador BERT: {err}"),
+        UiLocale::PtBr => format!("Falha ao desempacotar o formato do tensor logits do decodificador BERT: {err}"),
+        UiLocale::Fr => format!("Échec de l'extraction de la forme du tenseur logits du décodeur BERT: {err}"),
     }
 }
 
@@ -7900,6 +10245,15 @@ pub fn format_ocr_manga_logits_invalid_shape(
         UiLocale::De => {
             format!("Ungültige Form des BERT-Decoder-logits-Tensors: [{batch}, {seq_out}, {vocab_dim}]")
         }
+        UiLocale::Es => {
+            format!("Forma no válida del tensor logits del decodificador BERT: [{batch}, {seq_out}, {vocab_dim}]")
+        }
+        UiLocale::PtBr => {
+            format!("Formato inválido do tensor logits do decodificador BERT: [{batch}, {seq_out}, {vocab_dim}]")
+        }
+        UiLocale::Fr => {
+            format!("Forme invalide du tenseur logits du décodeur BERT: [{batch}, {seq_out}, {vocab_dim}]")
+        }
     }
 }
 
@@ -7911,6 +10265,9 @@ pub const fn ocr_manga_token_id_out_of_range(locale: UiLocale) -> &'static str {
         UiLocale::Ko => "디코더 출력 토큰 ID가 범위를 벗어났습니다.",
         UiLocale::Ru => "Выходной ID токена декодера вне допустимого диапазона.",
         UiLocale::De => "Token-ID der Decoder-Ausgabe liegt außerhalb des gültigen Bereichs.",
+        UiLocale::Es => "El ID de token de salida del decodificador está fuera de rango.",
+        UiLocale::PtBr => "O ID do token de saída do decodificador está fora do intervalo.",
+        UiLocale::Fr => "L'identifiant de jeton de sortie du décodeur est hors limites.",
     }
 }
 
@@ -7930,6 +10287,9 @@ mod tests {
                 UiLocale::Ko,
                 UiLocale::Ru,
                 UiLocale::De,
+                UiLocale::Es,
+                UiLocale::PtBr,
+                UiLocale::Fr,
             ]
         );
         assert_eq!(UiLocale::Ja.code(), "ja");
@@ -7938,12 +10298,18 @@ mod tests {
         assert_eq!(UiLocale::Ko.code(), "ko");
         assert_eq!(UiLocale::Ru.code(), "ru");
         assert_eq!(UiLocale::De.code(), "de");
+        assert_eq!(UiLocale::Es.code(), "es");
+        assert_eq!(UiLocale::PtBr.code(), "pt");
+        assert_eq!(UiLocale::Fr.code(), "fr");
         assert_eq!(UiLocale::Ja.endonym(), "日本語");
         assert_eq!(UiLocale::En.endonym(), "English");
         assert_eq!(UiLocale::ZhHans.endonym(), "简体中文");
         assert_eq!(UiLocale::Ko.endonym(), "한국어");
         assert_eq!(UiLocale::Ru.endonym(), "Русский");
         assert_eq!(UiLocale::De.endonym(), "Deutsch");
+        assert_eq!(UiLocale::Es.endonym(), "Español");
+        assert_eq!(UiLocale::PtBr.endonym(), "Português (Brasil)");
+        assert_eq!(UiLocale::Fr.endonym(), "Français");
 
         assert_eq!(serde_json::to_string(&UiLocale::Ja).unwrap(), "\"ja\"");
         assert_eq!(serde_json::to_string(&UiLocale::En).unwrap(), "\"en\"");
@@ -7954,6 +10320,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&UiLocale::Ko).unwrap(), "\"ko\"");
         assert_eq!(serde_json::to_string(&UiLocale::Ru).unwrap(), "\"ru\"");
         assert_eq!(serde_json::to_string(&UiLocale::De).unwrap(), "\"de\"");
+        assert_eq!(serde_json::to_string(&UiLocale::Es).unwrap(), "\"es\"");
+        assert_eq!(serde_json::to_string(&UiLocale::PtBr).unwrap(), "\"pt\"");
+        assert_eq!(serde_json::to_string(&UiLocale::Fr).unwrap(), "\"fr\"");
 
         for en_raw in ["\"en\"", "\"EN\"", "\" en-US \"", "\"en_GB\"", "\"En-ca\""] {
             let parsed: UiLocale = serde_json::from_str(en_raw).unwrap();
@@ -7996,6 +10365,42 @@ mod tests {
             assert_eq!(parsed, UiLocale::De, "Expected De for {de_raw}");
         }
 
+        for es_raw in [
+            "\"es\"",
+            "\"ES\"",
+            "\"es-ES\"",
+            "\"es-MX\"",
+            "\"es_419\"",
+            "\"  es-AR  \"",
+        ] {
+            let parsed: UiLocale = serde_json::from_str(es_raw).unwrap();
+            assert_eq!(parsed, UiLocale::Es, "Expected Es for {es_raw}");
+        }
+
+        for pt_raw in [
+            "\"pt\"",
+            "\"PT\"",
+            "\"pt-BR\"",
+            "\"pt_br\"",
+            "\"pt-PT\"",
+            "\"  pt_BR  \"",
+        ] {
+            let parsed: UiLocale = serde_json::from_str(pt_raw).unwrap();
+            assert_eq!(parsed, UiLocale::PtBr, "Expected PtBr for {pt_raw}");
+        }
+
+        for fr_raw in [
+            "\"fr\"",
+            "\"FR\"",
+            "\"fr-FR\"",
+            "\"fr-CA\"",
+            "\"fr_CH\"",
+            "\"  fr-BE  \"",
+        ] {
+            let parsed: UiLocale = serde_json::from_str(fr_raw).unwrap();
+            assert_eq!(parsed, UiLocale::Fr, "Expected Fr for {fr_raw}");
+        }
+
         for ja_or_unknown in [
             "\"ja\"",
             "\"JA\"",
@@ -8004,9 +10409,9 @@ mod tests {
             "\"\"",
             "\"   \"",
             "\"unknown\"",
-            "\"fr-FR\"",
-            "\"es-ES\"",
-            "\"pt-BR\"",
+            "\"it-IT\"",
+            "\"pl-PL\"",
+            "\"tr-TR\"",
             "\"english\"",
             "\"zh-TW\"",
             "\"zh-HK\"",
@@ -8069,6 +10474,30 @@ mod tests {
             font_family_display_name("AUTO", UiLocale::De),
             "Auto (UI-Sprache)"
         );
+        assert_eq!(
+            font_family_display_name("auto", UiLocale::Es),
+            "Auto (idioma UI)"
+        );
+        assert_eq!(
+            font_family_display_name("AUTO", UiLocale::Es),
+            "Auto (idioma UI)"
+        );
+        assert_eq!(
+            font_family_display_name("auto", UiLocale::PtBr),
+            "Auto (idioma da UI)"
+        );
+        assert_eq!(
+            font_family_display_name("AUTO", UiLocale::PtBr),
+            "Auto (idioma da UI)"
+        );
+        assert_eq!(
+            font_family_display_name("auto", UiLocale::Fr),
+            "Auto (langue UI)"
+        );
+        assert_eq!(
+            font_family_display_name("AUTO", UiLocale::Fr),
+            "Auto (langue UI)"
+        );
         for &locale in UiLocale::ALL {
             assert_eq!(font_family_display_name("Segoe UI", locale), "Segoe UI");
             assert_eq!(
@@ -8076,7 +10505,16 @@ mod tests {
                 "Custom Font"
             );
         }
-        for locale in [UiLocale::Ja, UiLocale::En, UiLocale::Ko, UiLocale::Ru, UiLocale::De] {
+        for locale in [
+            UiLocale::Ja,
+            UiLocale::En,
+            UiLocale::Ko,
+            UiLocale::Ru,
+            UiLocale::De,
+            UiLocale::Es,
+            UiLocale::PtBr,
+            UiLocale::Fr,
+        ] {
             assert_eq!(
                 font_family_display_name("Microsoft YaHei", locale),
                 "Microsoft YaHei"
@@ -8092,6 +10530,9 @@ mod tests {
             UiLocale::ZhHans,
             UiLocale::Ru,
             UiLocale::De,
+            UiLocale::Es,
+            UiLocale::PtBr,
+            UiLocale::Fr,
         ] {
             assert_eq!(
                 font_family_display_name("Malgun Gothic", locale),
@@ -8109,6 +10550,9 @@ mod tests {
             UiLocale::Ko,
             UiLocale::Ru,
             UiLocale::De,
+            UiLocale::Es,
+            UiLocale::PtBr,
+            UiLocale::Fr,
         ] {
             assert_eq!(font_family_display_name("メイリオ", locale), "Meiryo");
             assert_eq!(
@@ -8131,12 +10575,18 @@ mod tests {
         assert_eq!(settings_cjk_font_label(UiLocale::Ko), "표시 글꼴");
         assert_eq!(settings_cjk_font_label(UiLocale::Ru), "Шрифт UI");
         assert_eq!(settings_cjk_font_label(UiLocale::De), "UI-Schriftart");
+        assert_eq!(settings_cjk_font_label(UiLocale::Es), "Fuente de UI");
+        assert_eq!(settings_cjk_font_label(UiLocale::PtBr), "Fonte da UI");
+        assert_eq!(settings_cjk_font_label(UiLocale::Fr), "Police de l'UI");
         assert!(settings_ui_font_tooltip(UiLocale::Ja).contains("「自動」"));
         assert!(settings_ui_font_tooltip(UiLocale::En).contains("\"Auto\""));
         assert!(settings_ui_font_tooltip(UiLocale::ZhHans).contains("“自动”"));
         assert!(settings_ui_font_tooltip(UiLocale::Ko).contains("\"자동\""));
         assert!(settings_ui_font_tooltip(UiLocale::Ru).contains("«Авто»"));
         assert!(settings_ui_font_tooltip(UiLocale::De).contains("„Auto“"));
+        assert!(settings_ui_font_tooltip(UiLocale::Es).contains("«Auto»"));
+        assert!(settings_ui_font_tooltip(UiLocale::PtBr).contains("«Auto»"));
+        assert!(settings_ui_font_tooltip(UiLocale::Fr).contains("«Auto»"));
         assert_eq!(UiLocale::Ja.primary_font_script(), LocaleFontScript::Japanese);
         assert_eq!(
             UiLocale::En.primary_font_script(),
@@ -8155,8 +10605,20 @@ mod tests {
             UiLocale::De.primary_font_script(),
             LocaleFontScript::LatinCyrillic
         );
+        assert_eq!(
+            UiLocale::Es.primary_font_script(),
+            LocaleFontScript::LatinCyrillic
+        );
+        assert_eq!(
+            UiLocale::PtBr.primary_font_script(),
+            LocaleFontScript::LatinCyrillic
+        );
+        assert_eq!(
+            UiLocale::Fr.primary_font_script(),
+            LocaleFontScript::LatinCyrillic
+        );
 
-        // OcrSourceKind conversion & 6-locale labels.
+        // OcrSourceKind conversion & 9-locale labels.
         assert_eq!(
             OcrSourceKind::from(OcrTriggerSource::TrayMenu),
             OcrSourceKind::TrayMenu
@@ -8175,6 +10637,18 @@ mod tests {
         assert_eq!(OcrSourceKind::TrayMenu.label(UiLocale::Ko), "트레이 메뉴");
         assert_eq!(OcrSourceKind::TrayMenu.label(UiLocale::Ru), "Меню трея");
         assert_eq!(OcrSourceKind::TrayMenu.label(UiLocale::De), "Tray-Menü");
+        assert_eq!(
+            OcrSourceKind::TrayMenu.label(UiLocale::Es),
+            "Menú de bandeja"
+        );
+        assert_eq!(
+            OcrSourceKind::TrayMenu.label(UiLocale::PtBr),
+            "Menu da bandeja"
+        );
+        assert_eq!(
+            OcrSourceKind::TrayMenu.label(UiLocale::Fr),
+            "Menu de notification"
+        );
         assert_eq!(
             OcrSourceKind::ClipboardImage.label(UiLocale::Ja),
             "クリップボード画像"
@@ -8199,6 +10673,18 @@ mod tests {
             OcrSourceKind::ClipboardImage.label(UiLocale::De),
             "Zwischenablagebild"
         );
+        assert_eq!(
+            OcrSourceKind::ClipboardImage.label(UiLocale::Es),
+            "Imagen del portapapeles"
+        );
+        assert_eq!(
+            OcrSourceKind::ClipboardImage.label(UiLocale::PtBr),
+            "Imagem da área de transf."
+        );
+        assert_eq!(
+            OcrSourceKind::ClipboardImage.label(UiLocale::Fr),
+            "Image du presse-papiers"
+        );
         assert_eq!(OcrSourceKind::ManualEdit.label(UiLocale::Ja), "手動編集");
         assert_eq!(OcrSourceKind::ManualEdit.label(UiLocale::En), "Manual Edit");
         assert_eq!(OcrSourceKind::ManualEdit.label(UiLocale::ZhHans), "手动编辑");
@@ -8207,6 +10693,18 @@ mod tests {
         assert_eq!(
             OcrSourceKind::ManualEdit.label(UiLocale::De),
             "Manuell bearbeitet"
+        );
+        assert_eq!(
+            OcrSourceKind::ManualEdit.label(UiLocale::Es),
+            "Edición manual"
+        );
+        assert_eq!(
+            OcrSourceKind::ManualEdit.label(UiLocale::PtBr),
+            "Edição manual"
+        );
+        assert_eq!(
+            OcrSourceKind::ManualEdit.label(UiLocale::Fr),
+            "Modification manuelle"
         );
 
         // System tray menu & live countdown tooltip helpers.
@@ -8242,6 +10740,30 @@ mod tests {
             "Fenster anzeigen"
         );
         assert_eq!(
+            tray_toggle_visibility_label(true, UiLocale::Es),
+            "Ocultar en la bandeja"
+        );
+        assert_eq!(
+            tray_toggle_visibility_label(false, UiLocale::Es),
+            "Mostrar ventana"
+        );
+        assert_eq!(
+            tray_toggle_visibility_label(true, UiLocale::PtBr),
+            "Ocultar na bandeja"
+        );
+        assert_eq!(
+            tray_toggle_visibility_label(false, UiLocale::PtBr),
+            "Mostrar janela"
+        );
+        assert_eq!(
+            tray_toggle_visibility_label(true, UiLocale::Fr),
+            "Réduire dans la zone de notif."
+        );
+        assert_eq!(
+            tray_toggle_visibility_label(false, UiLocale::Fr),
+            "Afficher la fenêtre"
+        );
+        assert_eq!(
             format_tray_cancel_countdown(7, UiLocale::En),
             "Cancel Capture (7s left)"
         );
@@ -8260,6 +10782,18 @@ mod tests {
         assert_eq!(
             format_tray_cancel_countdown(7, UiLocale::De),
             "Erfassung abbrechen (noch 7 s)"
+        );
+        assert_eq!(
+            format_tray_cancel_countdown(7, UiLocale::Es),
+            "Cancelar captura (quedan 7 s)"
+        );
+        assert_eq!(
+            format_tray_cancel_countdown(7, UiLocale::PtBr),
+            "Cancelar captura (restam 7 s)"
+        );
+        assert_eq!(
+            format_tray_cancel_countdown(7, UiLocale::Fr),
+            "Annuler la capture (7 s restantes)"
         );
         assert_eq!(
             format_tray_countdown_tooltip("Azure Translator Tool", 4, UiLocale::En),
@@ -8284,6 +10818,18 @@ mod tests {
         assert_eq!(
             format_tray_countdown_tooltip("Azure Translator Tool", 4, UiLocale::De),
             "Azure Translator Tool — Erfassung in 4 s (Esc zum Abbrechen)"
+        );
+        assert_eq!(
+            format_tray_countdown_tooltip("Azure Translator Tool", 4, UiLocale::Es),
+            "Azure Translator Tool — Capturando en 4 s (Esc para cancelar)"
+        );
+        assert_eq!(
+            format_tray_countdown_tooltip("Azure Translator Tool", 4, UiLocale::PtBr),
+            "Azure Translator Tool — Capturando em 4 s (Esc para cancelar)"
+        );
+        assert_eq!(
+            format_tray_countdown_tooltip("Azure Translator Tool", 4, UiLocale::Fr),
+            "Azure Translator Tool — Capture dans 4 s (Échap pour annuler)"
         );
     }
 
@@ -8314,6 +10860,18 @@ mod tests {
             "Bereits durch eine andere App belegt"
         );
         assert_eq!(
+            HotkeyFailReason::AlreadyInUse.message(UiLocale::Es),
+            "Ya está en uso por otra aplicación"
+        );
+        assert_eq!(
+            HotkeyFailReason::AlreadyInUse.message(UiLocale::PtBr),
+            "Já está em uso por outro aplicativo"
+        );
+        assert_eq!(
+            HotkeyFailReason::AlreadyInUse.message(UiLocale::Fr),
+            "Déjà utilisé par une autre application"
+        );
+        assert_eq!(
             HotkeyFailReason::DuplicateToggleHotkey.message(UiLocale::Ja),
             "表示切替ホットキーと重複しています"
         );
@@ -8338,6 +10896,18 @@ mod tests {
             "Identisch mit dem Fenster-Hotkey"
         );
         assert_eq!(
+            HotkeyFailReason::DuplicateToggleHotkey.message(UiLocale::Es),
+            "Coincide con el atajo de ventana"
+        );
+        assert_eq!(
+            HotkeyFailReason::DuplicateToggleHotkey.message(UiLocale::PtBr),
+            "Duplica o atalho de alternar janela"
+        );
+        assert_eq!(
+            HotkeyFailReason::DuplicateToggleHotkey.message(UiLocale::Fr),
+            "Identique au raccourci de fenêtre"
+        );
+        assert_eq!(
             HotkeyFailReason::Win32Error(1409).message(UiLocale::Ja),
             "登録失敗 (Win32 error 1409)"
         );
@@ -8360,6 +10930,18 @@ mod tests {
         assert_eq!(
             HotkeyFailReason::Win32Error(1409).message(UiLocale::De),
             "Registrierung fehlgeschlagen (Win32 error 1409)"
+        );
+        assert_eq!(
+            HotkeyFailReason::Win32Error(1409).message(UiLocale::Es),
+            "Error de registro (Win32 error 1409)"
+        );
+        assert_eq!(
+            HotkeyFailReason::Win32Error(1409).message(UiLocale::PtBr),
+            "Falha no registro (Win32 error 1409)"
+        );
+        assert_eq!(
+            HotkeyFailReason::Win32Error(1409).message(UiLocale::Fr),
+            "Échec de l'enregistrement (Win32 error 1409)"
         );
 
         assert_eq!(
@@ -8386,6 +10968,15 @@ mod tests {
             format_worker_connection_test_ok("en", 1.0, UiLocale::De),
             "Verbindungstest erfolgreich (HTTP 200 / detect=\"en\", score=1.00, 0 Zeich. berechnet)"
         );
+        for locale in [UiLocale::Es, UiLocale::PtBr, UiLocale::Fr] {
+            let conn_ok = format_worker_connection_test_ok("en", 1.0, locale);
+            assert!(
+                conn_ok.contains("HTTP 200")
+                    && conn_ok.contains("detect=\"en\"")
+                    && conn_ok.contains("score=1.00")
+                    && conn_ok.contains("0")
+            );
+        }
 
         assert_eq!(
             format_worker_err_quota_blocked(2_000_000, UiLocale::Ja),
@@ -8403,12 +10994,15 @@ mod tests {
             format_worker_err_quota_blocked(2_000_000, UiLocale::Ko),
             "로컬 쿼터 보호에 의해 차단되었습니다 (월간 2,000,000자 한도 초과)."
         );
-        assert!(
-            format_worker_err_quota_blocked(2_000_000, UiLocale::Ru).contains("2,000,000")
-        );
-        assert!(
-            format_worker_err_quota_blocked(2_000_000, UiLocale::De).contains("2,000,000")
-        );
+        for locale in [
+            UiLocale::Ru,
+            UiLocale::De,
+            UiLocale::Es,
+            UiLocale::PtBr,
+            UiLocale::Fr,
+        ] {
+            assert!(format_worker_err_quota_blocked(2_000_000, locale).contains("2,000,000"));
+        }
 
         assert_eq!(
             format_worker_err_dict_unsupported_pair("iu-Latn", "en", UiLocale::Ja),
@@ -8426,16 +11020,27 @@ mod tests {
             format_worker_err_dict_unsupported_pair("iu-Latn", "en", UiLocale::Ru);
         let de_unsupported =
             format_worker_err_dict_unsupported_pair("iu-Latn", "en", UiLocale::De);
+        let es_unsupported =
+            format_worker_err_dict_unsupported_pair("iu-Latn", "en", UiLocale::Es);
+        let pt_unsupported =
+            format_worker_err_dict_unsupported_pair("iu-Latn", "en", UiLocale::PtBr);
+        let fr_unsupported =
+            format_worker_err_dict_unsupported_pair("iu-Latn", "en", UiLocale::Fr);
         for msg in [
             &zh_unsupported,
             &ko_unsupported,
             &ru_unsupported,
             &de_unsupported,
+            &es_unsupported,
+            &pt_unsupported,
+            &fr_unsupported,
         ] {
             assert!(msg.contains("iu-Latn → en") && msg.contains("Azure"));
         }
         assert_ne!(zh_unsupported, ko_unsupported);
         assert_ne!(ru_unsupported, de_unsupported);
+        assert_ne!(es_unsupported, pt_unsupported);
+        assert_ne!(pt_unsupported, fr_unsupported);
 
         assert_eq!(
             format_worker_err_fallback_quota_blocked(2_000_000, UiLocale::Ja),
@@ -8450,6 +11055,9 @@ mod tests {
             UiLocale::Ko,
             UiLocale::Ru,
             UiLocale::De,
+            UiLocale::Es,
+            UiLocale::PtBr,
+            UiLocale::Fr,
         ] {
             assert!(
                 format_worker_err_fallback_quota_blocked(2_000_000, locale).contains("2,000,000")
@@ -8462,7 +11070,7 @@ mod tests {
             );
         }
 
-        // Width-constrained UI budgets for ZhHans, Ko, Ru, and De (Section 3.2).
+        // Width-constrained UI budgets for ZhHans, Ko, Ru, De, Es, PtBr, and Fr (Section 3.2).
         assert_eq!(copy_all_translations_badge_label(UiLocale::ZhHans), "全部");
         assert_eq!(copy_bulk_badge_label(UiLocale::ZhHans), "全部");
         assert_eq!(copy_all_translations_badge_label(UiLocale::Ko), "전체");
@@ -8471,6 +11079,12 @@ mod tests {
         assert_eq!(copy_bulk_badge_label(UiLocale::Ru), "Всё");
         assert_eq!(copy_all_translations_badge_label(UiLocale::De), "Alle");
         assert_eq!(copy_bulk_badge_label(UiLocale::De), "Alle");
+        assert_eq!(copy_all_translations_badge_label(UiLocale::Es), "Todo");
+        assert_eq!(copy_bulk_badge_label(UiLocale::Es), "Todo");
+        assert_eq!(copy_all_translations_badge_label(UiLocale::PtBr), "Tudo");
+        assert_eq!(copy_bulk_badge_label(UiLocale::PtBr), "Tudo");
+        assert_eq!(copy_all_translations_badge_label(UiLocale::Fr), "Tout");
+        assert_eq!(copy_bulk_badge_label(UiLocale::Fr), "Tout");
 
         assert_eq!(settings_tab_appearance_label(UiLocale::ZhHans), "外观与托盘");
         assert_eq!(settings_tab_languages_label(UiLocale::ZhHans), "翻译与语言");
@@ -8490,10 +11104,29 @@ mod tests {
         assert_eq!(settings_tab_ocr_label(UiLocale::De), "OCR");
         assert_eq!(settings_tab_api_quota_label(UiLocale::De), "API & Limit");
 
+        assert_eq!(settings_tab_appearance_label(UiLocale::Es), "Apariencia");
+        assert_eq!(settings_tab_languages_label(UiLocale::Es), "Idiomas");
+        assert_eq!(settings_tab_ocr_label(UiLocale::Es), "OCR");
+        assert_eq!(settings_tab_api_quota_label(UiLocale::Es), "API y cuota");
+        assert_eq!(settings_tab_appearance_label(UiLocale::PtBr), "Aparência");
+        assert_eq!(settings_tab_languages_label(UiLocale::PtBr), "Idiomas");
+        assert_eq!(settings_tab_ocr_label(UiLocale::PtBr), "OCR");
+        assert_eq!(settings_tab_api_quota_label(UiLocale::PtBr), "API e cota");
+        assert_eq!(settings_tab_appearance_label(UiLocale::Fr), "Apparence");
+        assert_eq!(settings_tab_languages_label(UiLocale::Fr), "Langues");
+        assert_eq!(settings_tab_ocr_label(UiLocale::Fr), "OCR");
+        assert_eq!(settings_tab_api_quota_label(UiLocale::Fr), "API & quota");
+
         assert_eq!(hotkey_recording_prompt(UiLocale::Ru), "Нажмите... (Esc)");
         assert_eq!(hotkey_recording_prompt(UiLocale::De), "Drücken... (Esc)");
+        assert_eq!(hotkey_recording_prompt(UiLocale::Es), "Presione... (Esc)");
+        assert_eq!(hotkey_recording_prompt(UiLocale::PtBr), "Pressione... (Esc)");
+        assert_eq!(hotkey_recording_prompt(UiLocale::Fr), "Appuyez... (Esc)");
         assert_eq!(unassigned_hotkey_label(UiLocale::Ru), "Не задано");
         assert_eq!(unassigned_hotkey_label(UiLocale::De), "Nicht belegt");
+        assert_eq!(unassigned_hotkey_label(UiLocale::Es), "Sin asignar");
+        assert_eq!(unassigned_hotkey_label(UiLocale::PtBr), "Não definido");
+        assert_eq!(unassigned_hotkey_label(UiLocale::Fr), "Non défini");
         assert_eq!(
             settings_portal_override_placeholder(UiLocale::Ru),
             "пр. 42000"
@@ -8501,6 +11134,18 @@ mod tests {
         assert_eq!(
             settings_portal_override_placeholder(UiLocale::De),
             "z.B. 42000"
+        );
+        assert_eq!(
+            settings_portal_override_placeholder(UiLocale::Es),
+            "ej. 42000"
+        );
+        assert_eq!(
+            settings_portal_override_placeholder(UiLocale::PtBr),
+            "ex. 42000"
+        );
+        assert_eq!(
+            settings_portal_override_placeholder(UiLocale::Fr),
+            "ex. 42000"
         );
 
         for locale in [UiLocale::ZhHans, UiLocale::Ko] {
@@ -8512,7 +11157,13 @@ mod tests {
             assert!(settings_tab_api_quota_label(locale).chars().count() <= 6);
             assert!(settings_portal_override_placeholder(locale).chars().count() <= 10);
         }
-        for locale in [UiLocale::Ru, UiLocale::De] {
+        for locale in [
+            UiLocale::Ru,
+            UiLocale::De,
+            UiLocale::Es,
+            UiLocale::PtBr,
+            UiLocale::Fr,
+        ] {
             assert!(copy_all_translations_badge_label(locale).chars().count() <= 4);
             assert!(copy_bulk_badge_label(locale).chars().count() <= 4);
             assert!(settings_tab_appearance_label(locale).chars().count() <= 11);
@@ -8584,13 +11235,45 @@ mod tests {
             );
         }
 
+        for es_tag in ["es", "es-ES", "es-MX", "es-419", "es_AR", "  ES-es  "] {
+            assert_eq!(
+                resolve_os_locale_tag(es_tag),
+                UiLocale::Es,
+                "Expected UiLocale::Es for OS tag {es_tag:?}"
+            );
+        }
+
+        for pt_tag in ["pt", "pt-BR", "pt_BR", "pt-PT", "pt-AO", "  PT_br  "] {
+            assert_eq!(
+                resolve_os_locale_tag(pt_tag),
+                UiLocale::PtBr,
+                "Expected UiLocale::PtBr for OS tag {pt_tag:?}"
+            );
+        }
+
+        for fr_tag in [
+            "fr",
+            "fr-FR",
+            "fr-CA",
+            "fr-BE",
+            "fr-CH",
+            "  FR_ca  ",
+        ] {
+            assert_eq!(
+                resolve_os_locale_tag(fr_tag),
+                UiLocale::Fr,
+                "Expected UiLocale::Fr for OS tag {fr_tag:?}"
+            );
+        }
+
         for en_or_fallback_tag in [
             "en",
             "en-US",
             "en-GB",
-            "es-ES",
-            "fr-FR",
-            "pt-BR",
+            "it-IT",
+            "pl-PL",
+            "nl-NL",
+            "tr-TR",
             "zh-TW",
             "zh-HK",
             "zh-MO",

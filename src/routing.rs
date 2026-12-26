@@ -55,6 +55,21 @@ impl QueryMode {
                 Self::SentenceOnly => "Nur Satzübersetzung",
                 Self::DictionaryOnly => "Nur Wörterbuchsuche",
             },
+            UiLocale::Es => match self {
+                Self::Auto => "Auto (Diccionario / Traducir)",
+                Self::SentenceOnly => "Solo traducción de frases",
+                Self::DictionaryOnly => "Solo búsqueda en diccionario",
+            },
+            UiLocale::PtBr => match self {
+                Self::Auto => "Auto (Dicionário / Traduzir)",
+                Self::SentenceOnly => "Somente tradução de frases",
+                Self::DictionaryOnly => "Somente consulta ao dicionário",
+            },
+            UiLocale::Fr => match self {
+                Self::Auto => "Auto (Dictionnaire / Traduire)",
+                Self::SentenceOnly => "Traduction de phrases seule",
+                Self::DictionaryOnly => "Recherche dictionnaire seule",
+            },
         }
     }
 
@@ -124,6 +139,39 @@ impl QueryMode {
                 }
                 Self::DictionaryOnly => {
                     "Nur-Wörterbuch-Modus: Durchsucht das zweisprachige Wörterbuch für Sprachpaare mit Englisch (en) ohne automatischen Fallback."
+                }
+            },
+            UiLocale::Es => match self {
+                Self::Auto => {
+                    "Modo automático: busca palabras sueltas y expresiones breves en el diccionario bilingüe (con paso automático a traducción si no hay resultados) y traduce oraciones completas."
+                }
+                Self::SentenceOnly => {
+                    "Modo solo traducción: ejecuta siempre la traducción por oraciones sin consultar el diccionario."
+                }
+                Self::DictionaryOnly => {
+                    "Modo solo diccionario: consulta el diccionario bilingüe para pares de idiomas que incluyan inglés (en) sin paso automático a traducción."
+                }
+            },
+            UiLocale::PtBr => match self {
+                Self::Auto => {
+                    "Modo automático: consulta palavras isoladas e expressões curtas no dicionário bilíngue (com retorno automático à tradução se não houver resultado) e traduz frases completas."
+                }
+                Self::SentenceOnly => {
+                    "Modo somente tradução: executa sempre a tradução por frases sem consultar o dicionário."
+                }
+                Self::DictionaryOnly => {
+                    "Modo somente dicionário: pesquisa no dicionário bilíngue para pares de idiomas que incluam inglês (en) sem retorno automático à tradução."
+                }
+            },
+            UiLocale::Fr => match self {
+                Self::Auto => {
+                    "Mode automatique: recherche les mots isolés et expressions courtes dans le dictionnaire bilingue (avec repli automatique vers la traduction) et traduit les phrases complètes."
+                }
+                Self::SentenceOnly => {
+                    "Mode traduction seule: exécute toujours la traduction par phrases sans consulter le dictionnaire."
+                }
+                Self::DictionaryOnly => {
+                    "Mode dictionnaire seul: interroge le dictionnaire bilingue pour les paires de langues incluant l'anglais (en) sans repli automatique."
                 }
             },
         }
@@ -1083,8 +1131,16 @@ mod tests {
         assert!(det_err.contains("detected source language matches the target language"));
         assert!(det_err.contains("(⇄)"));
 
-        // 9. ZhHans, Ko, Ru, and De mode labels/tooltips and routing error token parity
-        for locale in [UiLocale::ZhHans, UiLocale::Ko, UiLocale::Ru, UiLocale::De] {
+        // 9. ZhHans, Ko, Ru, De, Es, PtBr, and Fr mode labels/tooltips and routing error token parity
+        for locale in [
+            UiLocale::ZhHans,
+            UiLocale::Ko,
+            UiLocale::Ru,
+            UiLocale::De,
+            UiLocale::Es,
+            UiLocale::PtBr,
+            UiLocale::Fr,
+        ] {
             for mode in QueryMode::ALL {
                 let lbl = mode.label_locale(locale);
                 let tip = mode.tooltip_locale(locale);

@@ -2,7 +2,10 @@
 name = "azure-translator-tool"
 version = "0.1.0"
 edition = "2024"
-description = "Lightweight native Windows 11 desktop translation and bilingual dictionary utility for Azure Translator v3.0"
+rust-version = "1.94"
+description = "Lightweight native Windows desktop translation, bilingual dictionary, and local ONNX screen OCR utility for Azure Translator v3.0"
+repository = "https://github.com/solid-latch/azure-translator-tool"
+license = "MIT"
 
 [dependencies]
 eframe = "0.31"

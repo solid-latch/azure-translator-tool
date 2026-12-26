@@ -13,7 +13,8 @@ use crate::languages::{
 use crate::ocr::{DEFAULT_OCR_MODEL_ID, is_safe_model_id};
 
 pub const DEFAULT_AZURE_ENDPOINT: &str = "https://api.cognitive.microsofttranslator.com";
-pub const DEFAULT_FONT_FAMILY: &str = "メイリオ";
+pub const AUTO_FONT_FAMILY: &str = "auto";
+pub const DEFAULT_FONT_FAMILY: &str = AUTO_FONT_FAMILY;
 pub const MIN_WINDOW_WIDTH: f32 = 520.0;
 pub const MIN_WINDOW_HEIGHT: f32 = 360.0;
 pub const SETTINGS_MIN_WINDOW_WIDTH: f32 = 520.0;
@@ -131,6 +132,9 @@ impl HotkeyBinding {
 }
 
 pub const FONT_CANDIDATES: &[(&str, &str)] = &[
+    ("Segoe UI", "segoeui.ttf"),
+    ("Microsoft YaHei", "msyh.ttc"),
+    ("Malgun Gothic", "malgun.ttf"),
     ("メイリオ", "meiryo.ttc"),
     ("BIZ UDゴシック", "BIZ-UDGothicR.ttc"),
     ("游ゴシック Medium", "YuGothM.ttc"),
@@ -266,6 +270,16 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn default_for_locale(locale: UiLocale) -> Self {
+        let mut cfg = Self {
+            app_language: locale,
+            ui_language: locale.code().to_string(),
+            ..Self::default()
+        };
+        cfg.sanitize();
+        cfg
+    }
+
     pub fn sanitized(mut self) -> Self {
         self.sanitize();
         self
@@ -343,8 +357,8 @@ impl AppConfig {
         );
 
         let trimmed_font = self.font_family.trim();
-        if trimmed_font.is_empty() {
-            self.font_family = DEFAULT_FONT_FAMILY.to_string();
+        if trimmed_font.is_empty() || trimmed_font.eq_ignore_ascii_case(AUTO_FONT_FAMILY) {
+            self.font_family = AUTO_FONT_FAMILY.to_string();
         } else {
             self.font_family = trimmed_font.to_string();
         }
@@ -458,6 +472,7 @@ pub struct ConfigStore {
 }
 
 impl ConfigStore {
+    #[allow(dead_code)]
     pub fn new_default() -> Result<Self, String> {
         Self::new_default_locale(UiLocale::Ja)
     }
@@ -486,6 +501,7 @@ impl ConfigStore {
         self.dir.join("config.json")
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn load(&self) -> Result<AppConfig, String> {
         self.load_locale(UiLocale::Ja)
     }
@@ -500,6 +516,14 @@ impl ConfigStore {
         let cfg: AppConfig = serde_json::from_str(&raw)
             .map_err(|e| i18n::format_storage_parse_config_err(&path.display(), &e, locale))?;
         Ok(cfg.sanitized())
+    }
+
+    pub fn load_or_init_for_locale(&self, initial_locale: UiLocale) -> Result<AppConfig, String> {
+        let path = self.config_path();
+        if !path.exists() {
+            return Ok(AppConfig::default_for_locale(initial_locale));
+        }
+        self.load_locale(initial_locale)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -599,11 +623,20 @@ mod tests {
         assert_eq!(loaded.azure_endpoint, DEFAULT_AZURE_ENDPOINT);
         assert_eq!(loaded.lr_split_ratio, 0.50);
         assert_eq!(loaded.tb_split_ratio, 0.42);
-        assert_eq!(loaded.font_family, "メイリオ");
+        assert_eq!(loaded.font_family, AUTO_FONT_FAMILY);
         assert_eq!(loaded.font_size, 15.0);
         assert!(loaded.unify_latin_font);
         assert!(loaded.enter_to_submit);
         assert!(loaded.local_quota_hard_guard);
+
+        // Existing config.json explicitly specifying `"font_family": "メイリオ"` retains `"メイリオ"`.
+        fs::write(
+            store.config_path(),
+            r#"{"dark_mode": true, "font_family": "メイリオ"}"#,
+        )
+        .unwrap();
+        let explicit_meiryo = store.load().unwrap();
+        assert_eq!(explicit_meiryo.font_family, "メイリオ");
 
         // Legacy "language_direction" values ("Auto", "AutoMulti", etc.) in old config.json deserialize cleanly without failure
         for legacy_dir in ["Auto", "AutoMulti", "ForeignToJa", "JaToEn", "EnToJa"] {
@@ -1098,5 +1131,48 @@ mod tests {
         }
         .sanitized();
         assert_eq!(non_finite.saved_settings_size, DEFAULT_SETTINGS_WINDOW_SIZE);
+    }
+
+    #[test]
+    fn first_launch_load_or_init_for_locale_applies_os_locale_without_touching_existing_files() {
+        let tmp = TempTestDir::new("first_launch_os_locale");
+        let store = ConfigStore::with_dir(tmp.0.clone()).unwrap();
+        assert!(!store.config_path().exists());
+
+        // 1. Missing config.json initializes English defaults lazily without creating config.json on disk.
+        let init_en = store.load_or_init_for_locale(UiLocale::En).unwrap();
+        assert!(!store.config_path().exists());
+        assert_eq!(init_en.app_language, UiLocale::En);
+        assert_eq!(init_en.ui_language, "en");
+        assert_eq!(init_en.fallback_target_lang, "ja");
+        assert_eq!(init_en.source_lang, "auto");
+        assert_eq!(init_en.target_lang, "en");
+        assert_eq!(init_en.font_family, AUTO_FONT_FAMILY);
+
+        let init_ja = store.load_or_init_for_locale(UiLocale::Ja).unwrap();
+        assert!(!store.config_path().exists());
+        assert_eq!(init_ja.app_language, UiLocale::Ja);
+        assert_eq!(init_ja.ui_language, "ja");
+        assert_eq!(init_ja.fallback_target_lang, "en");
+        assert_eq!(init_ja.target_lang, "ja");
+        assert_eq!(init_ja.font_family, AUTO_FONT_FAMILY);
+
+        // 2. Existing legacy config.json without `"app_language"` preserves `UiLocale::Ja`
+        //    even when launched on an English OS (`load_or_init_for_locale(UiLocale::En)`).
+        fs::write(store.config_path(), r#"{"dark_mode": true}"#).unwrap();
+        let existing_legacy = store.load_or_init_for_locale(UiLocale::En).unwrap();
+        assert_eq!(existing_legacy.app_language, UiLocale::Ja);
+        assert_eq!(existing_legacy.ui_language, "ja");
+        assert_eq!(existing_legacy.target_lang, "ja");
+        assert_eq!(existing_legacy.font_family, AUTO_FONT_FAMILY);
+
+        // 3. Case-insensitive `" AUTO "` normalizes to canonical `"auto"`, while empty resets to `"auto"`.
+        fs::write(
+            store.config_path(),
+            r#"{"font_family": " AUTO ", "dark_mode": false}"#,
+        )
+        .unwrap();
+        let auto_upper = store.load_or_init_for_locale(UiLocale::En).unwrap();
+        assert_eq!(auto_upper.font_family, "auto");
     }
 }

@@ -6,8 +6,8 @@ use eframe::egui::{
 };
 
 use crate::config::{
-    FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, HotkeyBinding, OCR_DELAY_SECS_MAX,
-    OCR_DELAY_SECS_MIN, SETTINGS_MIN_WINDOW_HEIGHT, SETTINGS_MIN_WINDOW_WIDTH,
+    AUTO_FONT_FAMILY, FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, HotkeyBinding,
+    OCR_DELAY_SECS_MAX, OCR_DELAY_SECS_MIN, SETTINGS_MIN_WINDOW_HEIGHT, SETTINGS_MIN_WINDOW_WIDTH,
     font_family_display_name,
 };
 use crate::i18n::{self, UiLocale};
@@ -636,6 +636,7 @@ impl TranslatorApp {
                                                 "settings_app_language",
                                             )
                                             .width(165.0)
+                                            .truncate()
                                             .selected_text(next_locale.endonym())
                                             .show_ui(ui, |ui| {
                                                 for &cand in UiLocale::ALL {
@@ -667,28 +668,70 @@ impl TranslatorApp {
                                             secondary_reading_fg,
                                         );
                                         ui.horizontal_wrapped(|ui| {
-                                            egui::ComboBox::from_id_salt("settings_font_family")
-                                                .width(165.0)
-                                                .selected_text(font_family_display_name(
-                                                    &self.config.font_family,
-                                                    locale,
-                                                ))
-                                                .show_ui(ui, |ui| {
-                                                    for (label, _) in FONT_CANDIDATES {
-                                                        if ui
-                                                            .selectable_value(
-                                                                &mut self.config.font_family,
-                                                                (*label).to_string(),
-                                                                font_family_display_name(
-                                                                    label, locale,
-                                                                ),
-                                                            )
-                                                            .changed()
-                                                        {
-                                                            self.save_config();
-                                                        }
+                                            let mut font_changed = false;
+                                            let font_combo = egui::ComboBox::from_id_salt(
+                                                "settings_font_family",
+                                            )
+                                            .width(165.0)
+                                            .truncate()
+                                            .selected_text(font_family_display_name(
+                                                &self.config.font_family,
+                                                locale,
+                                            ))
+                                            .show_ui(ui, |ui| {
+                                                #[cfg(test)]
+                                                metrics
+                                                    .font_family_popup_keys
+                                                    .push(AUTO_FONT_FAMILY.to_string());
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut self.config.font_family,
+                                                        AUTO_FONT_FAMILY.to_string(),
+                                                        font_family_display_name(
+                                                            AUTO_FONT_FAMILY,
+                                                            locale,
+                                                        ),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    font_changed = true;
+                                                }
+                                                for &(font_key, _) in FONT_CANDIDATES {
+                                                    if !self
+                                                        .loaded_system_fonts
+                                                        .contains_key(font_key)
+                                                    {
+                                                        continue;
                                                     }
-                                                });
+                                                    #[cfg(test)]
+                                                    metrics
+                                                        .font_family_popup_keys
+                                                        .push(font_key.to_string());
+                                                    if ui
+                                                        .selectable_value(
+                                                            &mut self.config.font_family,
+                                                            font_key.to_string(),
+                                                            font_family_display_name(
+                                                                font_key, locale,
+                                                            ),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        font_changed = true;
+                                                    }
+                                                }
+                                            });
+                                            #[cfg(test)]
+                                            {
+                                                metrics.font_family_combo_rect =
+                                                    font_combo.response.rect;
+                                            }
+                                            font_combo.response.on_hover_text(
+                                                i18n::settings_ui_font_tooltip(locale),
+                                            );
+                                            if font_changed {
+                                                self.save_config();
+                                            }
                                             if ui
                                                 .checkbox(
                                                     &mut self.config.unify_latin_font,
@@ -2736,6 +2779,10 @@ pub(super) struct SettingsModalLayoutMetrics {
     #[cfg(test)]
     pub(super) app_language_combo_rect: Rect,
     #[cfg(test)]
+    pub(super) font_family_combo_rect: Rect,
+    #[cfg(test)]
+    pub(super) font_family_popup_keys: Vec<String>,
+    #[cfg(test)]
     pub(super) ocr_catalog_url_rect: Rect,
     #[cfg(test)]
     pub(super) ocr_catalog_check_btn_rect: Rect,
@@ -2782,6 +2829,10 @@ impl Default for SettingsModalLayoutMetrics {
             always_on_top_checkbox_rect: Rect::NOTHING,
             #[cfg(test)]
             app_language_combo_rect: Rect::NOTHING,
+            #[cfg(test)]
+            font_family_combo_rect: Rect::NOTHING,
+            #[cfg(test)]
+            font_family_popup_keys: Vec::new(),
             #[cfg(test)]
             ocr_catalog_url_rect: Rect::NOTHING,
             #[cfg(test)]

@@ -513,7 +513,7 @@ fn settings_modal_five_section_cards_align_columns_cleanly() {
                 cred_store,
                 loaded_system_fonts: HashMap::new(),
                 loaded_cjk_fallback_fonts: Vec::new(),
-                applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+                applied_font_key: Some(("Yu Gothic UI".to_string(), false, UiLocale::Ja)),
                 applied_theme_key: None,
                 source_lang: AUTO_LANG_CODE.to_string(),
                 target_lang: "ja".to_string(),
@@ -964,7 +964,7 @@ fn ocr_result_replaces_input_text_and_respects_ocr_auto_translate_flag() {
         cred_store,
         loaded_system_fonts: HashMap::new(),
         loaded_cjk_fallback_fonts: Vec::new(),
-        applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+        applied_font_key: Some(("Yu Gothic UI".to_string(), false, UiLocale::Ja)),
         applied_theme_key: None,
         source_lang: AUTO_LANG_CODE.to_string(),
         target_lang: "ja".to_string(),
@@ -1188,7 +1188,7 @@ fn ocr_auto_copy_and_ocr_only_mode_populate_clipboard_and_history_without_azure_
         cred_store,
         loaded_system_fonts: HashMap::new(),
         loaded_cjk_fallback_fonts: Vec::new(),
-        applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+        applied_font_key: Some(("Yu Gothic UI".to_string(), false, UiLocale::Ja)),
         applied_theme_key: None,
         source_lang: AUTO_LANG_CODE.to_string(),
         target_lang: "ja".to_string(),
@@ -1746,7 +1746,7 @@ fn list_edit_mode_delete_and_in_place_redo_via_ocr_only_and_re_ocr() {
         cred_store,
         loaded_system_fonts: HashMap::new(),
         loaded_cjk_fallback_fonts: Vec::new(),
-        applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+        applied_font_key: Some(("Yu Gothic UI".to_string(), false, UiLocale::Ja)),
         applied_theme_key: None,
         source_lang: AUTO_LANG_CODE.to_string(),
         target_lang: "ja".to_string(),
@@ -1993,7 +1993,7 @@ fn list_edit_mode_in_place_redo_via_azure_translation_and_error_recovery() {
         cred_store,
         loaded_system_fonts: HashMap::new(),
         loaded_cjk_fallback_fonts: Vec::new(),
-        applied_font_key: Some(("Yu Gothic UI".to_string(), false)),
+        applied_font_key: Some(("Yu Gothic UI".to_string(), false, UiLocale::Ja)),
         applied_theme_key: None,
         source_lang: AUTO_LANG_CODE.to_string(),
         target_lang: "ja".to_string(),
@@ -6734,5 +6734,477 @@ fn standalone_settings_viewport_hotkey_recording_close_interception_always_on_to
     assert!(
         app.last_deleted_entry.is_none() && app.history_log.len() == 1,
         "Main-window Ctrl+Z must restore deleted row when !ctx.embed_viewports()"
+    );
+}
+
+#[test]
+fn sfnt_validation_and_script_aware_font_definitions_order_and_deduplicate_across_all_four_scripts()
+{
+    use std::sync::atomic::AtomicU64;
+
+    // 1. SFNT & TTC header validation
+    assert!(is_valid_sfnt_font_bytes(&[
+        0x00, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0
+    ]));
+    assert!(is_valid_sfnt_font_bytes(b"OTTO\x00\x01\x00\x00\x00\x00\x00\x00"));
+    assert!(is_valid_sfnt_font_bytes(b"true\x00\x01\x00\x00\x00\x00\x00\x00"));
+    assert!(is_valid_sfnt_font_bytes(b"ttcf\x00\x02\x00\x00\x00\x00\x00\x01"));
+    assert!(is_valid_sfnt_font_bytes(b"ttcf\x00\x02\x00\x00\x00\x00\x00\x04"));
+
+    assert!(!is_valid_sfnt_font_bytes(&[]));
+    assert!(!is_valid_sfnt_font_bytes(&[0x00, 0x01, 0x00, 0x00, 0, 0, 0]));
+    assert!(!is_valid_sfnt_font_bytes(b"not-an-sfnt-font-header"));
+    assert!(!is_valid_sfnt_font_bytes(b"ttcf\x00\x02\x00\x00\x00\x00\x00\x00"));
+
+    // 2. Single-pass loader & simulated overseas Windows font set:
+    //    `Segoe UI`, `Yu Gothic Medium`, `Microsoft YaHei`, `Malgun Gothic` present;
+    //    `Meiryo` absent, `BIZ UDGothic` corrupted (0-face TTC -> rejected).
+    static FONT_DIR_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = FONT_DIR_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_font_chain_test_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    fs::write(
+        temp_dir.join("segoeui.ttf"),
+        [0x00, 0x01, 0x00, 0x00, 1, 2, 3, 4, 5, 6, 7, 8],
+    )
+    .unwrap();
+    fs::write(
+        temp_dir.join("YuGothM.ttc"),
+        b"ttcf\x00\x02\x00\x00\x00\x00\x00\x02",
+    )
+    .unwrap();
+    fs::write(
+        temp_dir.join("msyh.ttc"),
+        b"ttcf\x00\x02\x00\x00\x00\x00\x00\x03",
+    )
+    .unwrap();
+    fs::write(
+        temp_dir.join("malgun.ttf"),
+        [0x00, 0x01, 0x00, 0x00, 9, 9, 9, 9, 0, 0, 0, 1],
+    )
+    .unwrap();
+    fs::write(
+        temp_dir.join("BIZ-UDGothicR.ttc"),
+        b"ttcf\x00\x02\x00\x00\x00\x00\x00\x00",
+    )
+    .unwrap();
+
+    let (loaded_system, loaded_fallbacks) = load_fonts_from_dir_single_pass(&temp_dir);
+    assert_eq!(loaded_system.len(), 4);
+    assert!(loaded_system.contains_key("Segoe UI"));
+    assert!(loaded_system.contains_key("游ゴシック Medium"));
+    assert!(loaded_system.contains_key("Microsoft YaHei"));
+    assert!(loaded_system.contains_key("Malgun Gothic"));
+    assert!(!loaded_system.contains_key("メイリオ"));
+    assert!(!loaded_system.contains_key("BIZ UDゴシック"));
+
+    let fallback_map: HashMap<&str, &Arc<FontData>> = loaded_fallbacks
+        .iter()
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    assert!(Arc::ptr_eq(&loaded_system["Segoe UI"], fallback_map["fallback_latin"]));
+    assert!(Arc::ptr_eq(
+        &loaded_system["游ゴシック Medium"],
+        fallback_map["fallback_ja"]
+    ));
+    assert!(Arc::ptr_eq(
+        &loaded_system["Microsoft YaHei"],
+        fallback_map["fallback_zh_hans"]
+    ));
+    assert!(Arc::ptr_eq(
+        &loaded_system["Malgun Gothic"],
+        fallback_map["fallback_ko"]
+    ));
+
+    // 3. "auto" + LatinCyrillic
+    for unify in [true, false] {
+        let defs = build_font_definitions_for_script(
+            "auto",
+            unify,
+            LocaleFontScript::LatinCyrillic,
+            &loaded_system,
+            &loaded_fallbacks,
+        );
+        assert_eq!(
+            defs.families[&FontFamily::Proportional],
+            vec![
+                "fallback_latin",
+                "Ubuntu-Light",
+                "fallback_ja",
+                "fallback_zh_hans",
+                "fallback_ko",
+                "NotoEmoji-Regular",
+                "emoji-icon-font",
+            ]
+        );
+        assert_eq!(
+            defs.families[&FontFamily::Monospace],
+            vec![
+                "Hack",
+                "Ubuntu-Light",
+                "fallback_latin",
+                "fallback_ja",
+                "fallback_zh_hans",
+                "fallback_ko",
+                "NotoEmoji-Regular",
+                "emoji-icon-font",
+            ]
+        );
+    }
+
+    // 4. "auto" + SimplifiedChinese (Chinese Hanzi `fallback_zh_hans` strictly ahead of Japanese Kanji `fallback_ja`)
+    let defs_zh_unify = build_font_definitions_for_script(
+        "auto",
+        true,
+        LocaleFontScript::SimplifiedChinese,
+        &loaded_system,
+        &loaded_fallbacks,
+    );
+    assert_eq!(
+        defs_zh_unify.families[&FontFamily::Proportional],
+        vec![
+            "fallback_zh_hans",
+            "fallback_latin",
+            "Ubuntu-Light",
+            "fallback_ja",
+            "fallback_ko",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]
+    );
+    let defs_zh_split = build_font_definitions_for_script(
+        "auto",
+        false,
+        LocaleFontScript::SimplifiedChinese,
+        &loaded_system,
+        &loaded_fallbacks,
+    );
+    assert_eq!(
+        defs_zh_split.families[&FontFamily::Proportional],
+        vec![
+            "fallback_latin",
+            "Ubuntu-Light",
+            "fallback_zh_hans",
+            "fallback_ja",
+            "fallback_ko",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]
+    );
+
+    // 5. "auto" + Korean (`Malgun Gothic` ahead of `Yu Gothic Medium` and `Microsoft YaHei`)
+    let defs_ko_unify = build_font_definitions_for_script(
+        "auto",
+        true,
+        LocaleFontScript::Korean,
+        &loaded_system,
+        &loaded_fallbacks,
+    );
+    assert_eq!(
+        defs_ko_unify.families[&FontFamily::Proportional],
+        vec![
+            "fallback_ko",
+            "fallback_latin",
+            "Ubuntu-Light",
+            "fallback_ja",
+            "fallback_zh_hans",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]
+    );
+    let defs_ko_split = build_font_definitions_for_script(
+        "auto",
+        false,
+        LocaleFontScript::Korean,
+        &loaded_system,
+        &loaded_fallbacks,
+    );
+    assert_eq!(
+        defs_ko_split.families[&FontFamily::Proportional],
+        vec![
+            "fallback_latin",
+            "Ubuntu-Light",
+            "fallback_ko",
+            "fallback_ja",
+            "fallback_zh_hans",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]
+    );
+
+    // 6. "auto" + Japanese uses `Yu Gothic Medium` (`fallback_ja`) when `Meiryo` is missing,
+    //    and a legacy `"メイリオ"` config on that machine deterministically matches `"auto"` Japanese ordering.
+    let defs_ja_auto = build_font_definitions_for_script(
+        "auto",
+        true,
+        LocaleFontScript::Japanese,
+        &loaded_system,
+        &loaded_fallbacks,
+    );
+    let defs_ja_missing_meiryo = build_font_definitions_for_script(
+        "メイリオ",
+        true,
+        LocaleFontScript::Japanese,
+        &loaded_system,
+        &loaded_fallbacks,
+    );
+    assert_eq!(
+        defs_ja_auto.families[&FontFamily::Proportional],
+        vec![
+            "fallback_ja",
+            "fallback_latin",
+            "Ubuntu-Light",
+            "fallback_zh_hans",
+            "fallback_ko",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]
+    );
+    assert_eq!(
+        defs_ja_missing_meiryo.families[&FontFamily::Proportional],
+        defs_ja_auto.families[&FontFamily::Proportional]
+    );
+
+    // 7. `Arc::ptr_eq` deduplication on manual `"Microsoft YaHei"` and `"Segoe UI"` selections
+    let yahei_arc = Arc::clone(&loaded_system["Microsoft YaHei"]);
+    let defs_manual_yahei = build_font_definitions_for_script(
+        "Microsoft YaHei",
+        true,
+        LocaleFontScript::Japanese,
+        &loaded_system,
+        &loaded_fallbacks,
+    );
+    let yahei_count = defs_manual_yahei
+        .font_data
+        .values()
+        .filter(|d| Arc::ptr_eq(d, &yahei_arc))
+        .count();
+    assert_eq!(
+        yahei_count, 1,
+        "Expected msyh.ttc Arc<FontData> to be registered once in defs.font_data"
+    );
+    assert!(!defs_manual_yahei.font_data.contains_key("fallback_zh_hans"));
+    assert_eq!(
+        defs_manual_yahei.families[&FontFamily::Proportional],
+        vec![
+            "selected_manual_font",
+            "fallback_latin",
+            "Ubuntu-Light",
+            "fallback_ja",
+            "fallback_ko",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]
+    );
+
+    let segoe_arc = Arc::clone(&loaded_system["Segoe UI"]);
+    let defs_manual_segoe = build_font_definitions_for_script(
+        "Segoe UI",
+        false,
+        LocaleFontScript::Japanese,
+        &loaded_system,
+        &loaded_fallbacks,
+    );
+    let segoe_count = defs_manual_segoe
+        .font_data
+        .values()
+        .filter(|d| Arc::ptr_eq(d, &segoe_arc))
+        .count();
+    assert_eq!(segoe_count, 1);
+    assert!(!defs_manual_segoe.font_data.contains_key("fallback_latin"));
+    assert_eq!(
+        defs_manual_segoe.families[&FontFamily::Proportional],
+        vec![
+            "selected_manual_font",
+            "Ubuntu-Light",
+            "fallback_ja",
+            "fallback_zh_hans",
+            "fallback_ko",
+            "NotoEmoji-Regular",
+            "emoji-icon-font",
+        ]
+    );
+}
+
+#[test]
+fn applied_font_key_reapplies_fonts_when_app_language_switches_under_auto_font() {
+    use super::settings_modal::SETTINGS_MODAL_WINDOW_ID;
+
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig::default(),
+        None,
+        None,
+        cred_store,
+        None,
+        None,
+    );
+
+    // 1. Default `"auto"` font records 3-tuple `(font_family, unify_latin_font, app_language)`
+    //    and updates 3rd element when switching between `UiLocale::Ja` and `UiLocale::En`.
+    assert_eq!(
+        app.applied_font_key,
+        Some((AUTO_FONT_FAMILY.to_string(), true, UiLocale::Ja))
+    );
+
+    app.apply_app_language_change(UiLocale::En);
+    app.sync_fonts_and_visuals(&ctx);
+    assert_eq!(
+        app.applied_font_key,
+        Some((AUTO_FONT_FAMILY.to_string(), true, UiLocale::En))
+    );
+
+    app.apply_app_language_change(UiLocale::Ja);
+    app.sync_fonts_and_visuals(&ctx);
+    assert_eq!(
+        app.applied_font_key,
+        Some((AUTO_FONT_FAMILY.to_string(), true, UiLocale::Ja))
+    );
+
+    // 2. Simulate an overseas PC with only `"Segoe UI"` and `"游ゴシック Medium"` installed in `loaded_system_fonts`.
+    let dummy_ttf = Arc::new(FontData::from_static(&[
+        0x00, 0x01, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]));
+    // Keep real font data if loaded from host Windows, else use synthetic valid FontData from default fonts
+    let default_defs = FontDefinitions::default();
+    let valid_arc = Arc::clone(&default_defs.font_data["Ubuntu-Light"]);
+    let _ = dummy_ttf;
+    app.loaded_system_fonts.clear();
+    app.loaded_system_fonts
+        .insert("Segoe UI".to_string(), Arc::clone(&valid_arc));
+    app.loaded_system_fonts
+        .insert("游ゴシック Medium".to_string(), Arc::clone(&valid_arc));
+
+    app.show_settings_modal = true;
+    app.active_settings_tab = SettingsTab::AppearanceTray;
+
+    // 3. Verify Settings viewport at minimum 520.0 px window width maintains constant 520.0 px width
+    //    (0.0 px card/window drift across Ja/En and popup open) and `"settings_font_family"` lists
+    //    `"auto"` first followed only by disk-installed `FONT_CANDIDATES`.
+    let vp_520_rect = Rect::from_min_size(
+        Pos2::ZERO,
+        egui::vec2(SETTINGS_MIN_WINDOW_WIDTH, 580.0),
+    );
+    let vp_ctx = egui::Context::default();
+    vp_ctx.options_mut(|o| o.warn_on_id_clash = true);
+    app.open_settings_modal(Some(SettingsTab::AppearanceTray));
+    app.pending_focus_settings_viewport = false;
+    app.applied_font_key = None;
+    app.applied_theme_key = None;
+    app.sync_fonts_and_visuals(&vp_ctx);
+
+    let run_vp_520 = |app: &mut TranslatorApp, events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(vp_520_rect),
+            events,
+            ..Default::default()
+        };
+        let vp_info = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        vp_info.inner_rect = Some(vp_520_rect);
+        vp_info.minimized = Some(false);
+        let _ = vp_ctx.run(raw, |ctx| {
+            app.render_settings_viewport_root(ctx);
+        });
+        read_test_settings_viewport_metrics(&vp_ctx)
+    };
+
+    let _ = run_vp_520(&mut app, Vec::new());
+    let m_settled = run_vp_520(&mut app, Vec::new());
+    assert_eq!(app.config.saved_settings_size[0], 520.0);
+    let baseline_card_w = m_settled.card_rects[0].width();
+    assert!(
+        m_settled.card_rects[0].max.x <= 520.0 - 13.5,
+        "Appearance card overflowed 520.0 px Settings window: {:?}",
+        m_settled.card_rects[0]
+    );
+    assert!(
+        m_settled.font_family_combo_rect.width() >= 160.0,
+        "Expected settings_font_family combo width ~165.0, got {:?}",
+        m_settled.font_family_combo_rect
+    );
+
+    // Click open `"settings_font_family"` inside the 520.0 px Settings viewport
+    let combo_center = m_settled.font_family_combo_rect.center();
+    for pressed in [true, false] {
+        let _ = run_vp_520(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(combo_center),
+                egui::Event::PointerButton {
+                    pos: combo_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    let m_open_ja = run_vp_520(&mut app, Vec::new());
+    assert_eq!(app.config.saved_settings_size[0], 520.0);
+    assert_eq!((m_open_ja.card_rects[0].width() - baseline_card_w).abs(), 0.0);
+    assert_eq!(
+        m_open_ja.font_family_popup_keys,
+        vec![
+            "auto".to_string(),
+            "Segoe UI".to_string(),
+            "游ゴシック Medium".to_string(),
+        ],
+        "settings_font_family must list \"auto\" first followed only by disk-installed FONT_CANDIDATES"
+    );
+
+    // Switch language to English while at 520.0 px Settings width and verify 0.0 px width drift
+    app.apply_app_language_change(UiLocale::En);
+    app.sync_fonts_and_visuals(&vp_ctx);
+    let m_en = run_vp_520(&mut app, Vec::new());
+    assert_eq!(
+        app.applied_font_key,
+        Some((AUTO_FONT_FAMILY.to_string(), true, UiLocale::En))
+    );
+    assert_eq!(app.config.saved_settings_size[0], 520.0);
+    assert_eq!((m_en.card_rects[0].width() - baseline_card_w).abs(), 0.0);
+
+    // Also verify embedded `egui::Window` Settings fallback keeps constant width across frames
+    let embed_screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(960.0, 760.0));
+    let win_ctx = egui::Context::default();
+    win_ctx.options_mut(|o| o.warn_on_id_clash = true);
+    app.applied_font_key = None;
+    app.applied_theme_key = None;
+    app.sync_fonts_and_visuals(&win_ctx);
+    let mut embed_widths = Vec::new();
+    for _ in 0..4 {
+        let _ = win_ctx.run(
+            egui::RawInput {
+                screen_rect: Some(embed_screen),
+                ..Default::default()
+            },
+            |ctx| {
+                app.render_settings_modal(ctx);
+            },
+        );
+        let win_rect = win_ctx
+            .memory(|m| m.area_rect(Id::new(SETTINGS_MODAL_WINDOW_ID)))
+            .expect("Expected Settings window rect");
+        embed_widths.push(win_rect.width());
+    }
+    assert!(
+        embed_widths[2] >= 520.0 && (embed_widths[3] - embed_widths[2]).abs() == 0.0,
+        "Expected constant embedded Settings window width >= 520.0 px, got {embed_widths:?}"
     );
 }

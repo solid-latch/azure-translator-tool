@@ -27,13 +27,13 @@ use crate::alignment::SentenceCard;
 use crate::azure::{DictionaryExample, DictionaryLookupItem};
 use crate::capture::{CaptureController, CaptureOutcomeEvent};
 use crate::config::{
-    AppConfig, ConfigStore, FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN, MIN_WINDOW_HEIGHT,
-    MIN_WINDOW_WIDTH, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, SplitOrientation,
+    AUTO_FONT_FAMILY, AppConfig, ConfigStore, FONT_CANDIDATES, FONT_SIZE_MAX, FONT_SIZE_MIN,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, SplitOrientation,
     default_swap_partner_for_ui,
 };
 use crate::credentials::CredentialStore;
 use crate::history::{DeletedHistoryEntry, HistoryEntryId, HistoryLog};
-use crate::i18n::{self, OcrSourceKind, UiLocale};
+use crate::i18n::{self, LocaleFontScript, OcrSourceKind, UiLocale};
 use crate::languages::{
     AUTO_LANG_CODE, DEFAULT_PRIORITY_LANGS, build_source_dropdown_groups_locale,
     canonical_lang_code, language_display_name_locale, matches_language_search,
@@ -101,10 +101,27 @@ pub(crate) fn settings_viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of(SETTINGS_VIEWPORT_ID_STR)
 }
 
-const CJK_FALLBACK_FONT_GROUPS: &[(&str, &[&str])] = &[
-    ("fallback_zh_cn", &["msyh.ttc", "simsun.ttc"]),
-    ("fallback_zh_tw", &["msjh.ttc", "mingliu.ttc"]),
-    ("fallback_ko_kr", &["malgun.ttf"]),
+const FALLBACK_SLOT_LATIN: (&str, &[&str]) = ("fallback_latin", &["segoeui.ttf"]);
+const FALLBACK_SLOT_JA: (&str, &[&str]) = (
+    "fallback_ja",
+    &[
+        "meiryo.ttc",
+        "YuGothM.ttc",
+        "YuGothR.ttc",
+        "BIZ-UDGothicR.ttc",
+        "msgothic.ttc",
+    ],
+);
+const FALLBACK_SLOT_ZH_HANS: (&str, &[&str]) = ("fallback_zh_hans", &["msyh.ttc", "simsun.ttc"]);
+const FALLBACK_SLOT_ZH_HANT: (&str, &[&str]) = ("fallback_zh_hant", &["msjh.ttc", "mingliu.ttc"]);
+const FALLBACK_SLOT_KO: (&str, &[&str]) = ("fallback_ko", &["malgun.ttf"]);
+
+const FALLBACK_FONT_SLOTS: &[(&str, &[&str])] = &[
+    FALLBACK_SLOT_LATIN,
+    FALLBACK_SLOT_JA,
+    FALLBACK_SLOT_ZH_HANS,
+    FALLBACK_SLOT_ZH_HANT,
+    FALLBACK_SLOT_KO,
 ];
 
 pub fn reading_palette(dark_mode: bool) -> (Color32, Color32, Color32) {
@@ -244,7 +261,7 @@ pub struct TranslatorApp {
 
     loaded_system_fonts: HashMap<String, Arc<FontData>>,
     loaded_cjk_fallback_fonts: Vec<(String, Arc<FontData>)>,
-    applied_font_key: Option<(String, bool)>,
+    applied_font_key: Option<(String, bool, UiLocale)>,
     applied_theme_key: Option<(bool, i32)>,
 
     source_lang: String,
@@ -327,8 +344,7 @@ impl TranslatorApp {
         startup_warning: Option<String>,
         tray_handle: Option<TrayHandle>,
     ) -> Self {
-        let loaded_system_fonts = load_windows_candidate_fonts();
-        let loaded_cjk_fallback_fonts = load_windows_cjk_fallback_fonts();
+        let (loaded_system_fonts, loaded_cjk_fallback_fonts) = load_windows_fonts_single_pass();
         let window_hidden = Arc::new(AtomicBool::new(false));
         let (worker_tx, worker_rx) = spawn_azure_worker(Arc::clone(&window_hidden));
         let (ocr_tx, ocr_evt_tx, ocr_rx) = spawn_ocr_worker(Arc::clone(&window_hidden));
@@ -849,44 +865,16 @@ impl TranslatorApp {
         let desired_font_key = (
             self.config.font_family.clone(),
             self.config.unify_latin_font,
+            self.config.app_language,
         );
         if self.applied_font_key.as_ref() != Some(&desired_font_key) {
-            let mut defs = FontDefinitions::default();
-            if let Some(font_data) = self
-                .loaded_system_fonts
-                .get(&self.config.font_family)
-                .or_else(|| self.loaded_system_fonts.values().next())
-            {
-                let font_key_name = "selected_jp_font".to_string();
-                defs.font_data
-                    .insert(font_key_name.clone(), Arc::clone(font_data));
-
-                if let Some(prop_list) = defs.families.get_mut(&FontFamily::Proportional) {
-                    if self.config.unify_latin_font {
-                        prop_list.insert(0, font_key_name.clone());
-                    } else {
-                        let insert_pos = usize::from(!prop_list.is_empty());
-                        prop_list.insert(insert_pos, font_key_name.clone());
-                    }
-                }
-                if let Some(mono_list) = defs.families.get_mut(&FontFamily::Monospace) {
-                    mono_list.push(font_key_name);
-                }
-            }
-
-            // Append optional Windows CJK fallback fonts (Simplified Chinese, Traditional Chinese, Korean)
-            // strictly AFTER `"selected_jp_font"` so primary UI typography metrics never shift.
-            for (fallback_key, fallback_data) in &self.loaded_cjk_fallback_fonts {
-                defs.font_data
-                    .insert(fallback_key.clone(), Arc::clone(fallback_data));
-                if let Some(prop_list) = defs.families.get_mut(&FontFamily::Proportional) {
-                    prop_list.push(fallback_key.clone());
-                }
-                if let Some(mono_list) = defs.families.get_mut(&FontFamily::Monospace) {
-                    mono_list.push(fallback_key.clone());
-                }
-            }
-
+            let defs = build_font_definitions_for_script(
+                &self.config.font_family,
+                self.config.unify_latin_font,
+                self.config.app_language.primary_font_script(),
+                &self.loaded_system_fonts,
+                &self.loaded_cjk_fallback_fonts,
+            );
             ctx.set_fonts(defs);
             self.applied_font_key = Some(desired_font_key);
         }
@@ -1296,40 +1284,279 @@ fn paint_subtle_card_divider(ui: &mut Ui, dark: bool) {
 }
 
 
-fn load_windows_candidate_fonts() -> HashMap<String, Arc<FontData>> {
-    let fonts_dir = std::env::var_os("WINDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join("Fonts");
-
-    let mut loaded = HashMap::new();
-    for (family_label, filename) in FONT_CANDIDATES {
-        let full_path = fonts_dir.join(filename);
-        if let Ok(bytes) = fs::read(&full_path) {
-            loaded.insert(
-                (*family_label).to_string(),
-                Arc::new(FontData::from_owned(bytes)),
-            );
-        }
+pub(crate) fn is_valid_sfnt_font_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 {
+        return false;
     }
-    loaded
+    match &bytes[0..4] {
+        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" => true,
+        b"ttcf" => u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) >= 1,
+        _ => false,
+    }
 }
 
-fn load_windows_cjk_fallback_fonts() -> Vec<(String, Arc<FontData>)> {
-    let fonts_dir = std::env::var_os("WINDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join("Fonts");
+pub(crate) type LoadedSystemFonts = HashMap<String, Arc<FontData>>;
+pub(crate) type LoadedFallbackFonts = Vec<(String, Arc<FontData>)>;
 
-    let mut loaded = Vec::with_capacity(CJK_FALLBACK_FONT_GROUPS.len());
-    for (key, candidates) in CJK_FALLBACK_FONT_GROUPS {
-        for filename in *candidates {
-            let full_path = fonts_dir.join(filename);
-            if let Ok(bytes) = fs::read(&full_path) {
-                loaded.push(((*key).to_string(), Arc::new(FontData::from_owned(bytes))));
+pub(crate) fn load_fonts_from_dir_single_pass(
+    fonts_dir: &std::path::Path,
+) -> (LoadedSystemFonts, LoadedFallbackFonts) {
+    let mut file_cache: HashMap<String, Option<Arc<FontData>>> = HashMap::new();
+
+    let mut load_cached = |filename: &str| -> Option<Arc<FontData>> {
+        let cache_key = filename.to_ascii_lowercase();
+        if let Some(cached) = file_cache.get(&cache_key) {
+            return cached.clone();
+        }
+        let full_path = fonts_dir.join(filename);
+        let parsed = fs::read(&full_path).ok().and_then(|bytes| {
+            if is_valid_sfnt_font_bytes(&bytes) {
+                Some(Arc::new(FontData::from_owned(bytes)))
+            } else {
+                None
+            }
+        });
+        file_cache.insert(cache_key, parsed.clone());
+        parsed
+    };
+
+    let mut loaded_system_fonts = HashMap::with_capacity(FONT_CANDIDATES.len());
+    for &(family_label, filename) in FONT_CANDIDATES {
+        if let Some(data) = load_cached(filename) {
+            loaded_system_fonts.insert(family_label.to_string(), data);
+        }
+    }
+
+    let mut loaded_fallback_fonts = Vec::with_capacity(FALLBACK_FONT_SLOTS.len());
+    for &(slot_key, candidates) in FALLBACK_FONT_SLOTS {
+        for &filename in candidates {
+            if let Some(data) = load_cached(filename) {
+                loaded_fallback_fonts.push((slot_key.to_string(), data));
                 break;
             }
         }
     }
-    loaded
+
+    (loaded_system_fonts, loaded_fallback_fonts)
+}
+
+fn load_windows_fonts_single_pass() -> (LoadedSystemFonts, LoadedFallbackFonts) {
+    let fonts_dir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts");
+    load_fonts_from_dir_single_pass(&fonts_dir)
+}
+
+pub(crate) fn build_font_definitions_for_script(
+    font_family: &str,
+    unify_latin_font: bool,
+    script: LocaleFontScript,
+    loaded_system_fonts: &HashMap<String, Arc<FontData>>,
+    loaded_fallback_fonts: &[(String, Arc<FontData>)],
+) -> FontDefinitions {
+    fn insert_font_dedup(
+        defs: &mut FontDefinitions,
+        preferred_key: &str,
+        data: &Arc<FontData>,
+    ) -> String {
+        for (existing_key, existing_data) in &defs.font_data {
+            if Arc::ptr_eq(existing_data, data) {
+                return existing_key.clone();
+            }
+        }
+        let key = preferred_key.to_string();
+        defs.font_data.insert(key.clone(), Arc::clone(data));
+        key
+    }
+
+    fn push_unique(list: &mut Vec<String>, name: &str) {
+        if !list.iter().any(|existing| existing == name) {
+            list.push(name.to_string());
+        }
+    }
+
+    let mut defs = FontDefinitions::default();
+
+    let find_fallback_slot = |slot_name: &str| -> Option<&Arc<FontData>> {
+        loaded_fallback_fonts
+            .iter()
+            .find(|(k, _)| k == slot_name)
+            .map(|(_, data)| data)
+    };
+
+    let cjk_slot_order: [&str; 4] = match script {
+        LocaleFontScript::Japanese | LocaleFontScript::LatinCyrillic => [
+            "fallback_ja",
+            "fallback_zh_hans",
+            "fallback_zh_hant",
+            "fallback_ko",
+        ],
+        LocaleFontScript::SimplifiedChinese => [
+            "fallback_zh_hans",
+            "fallback_ja",
+            "fallback_zh_hant",
+            "fallback_ko",
+        ],
+        LocaleFontScript::Korean => [
+            "fallback_ko",
+            "fallback_ja",
+            "fallback_zh_hans",
+            "fallback_zh_hant",
+        ],
+    };
+
+    let trimmed_family = font_family.trim();
+    let manual_selection = if !trimmed_family.is_empty()
+        && !trimmed_family.eq_ignore_ascii_case(AUTO_FONT_FAMILY)
+    {
+        loaded_system_fonts
+            .get(font_family)
+            .or_else(|| loaded_system_fonts.get(trimmed_family))
+    } else {
+        None
+    };
+
+    let mut prop_prefix: Vec<String> = Vec::new();
+
+    if let Some(manual_data) = manual_selection {
+        let manual_key = insert_font_dedup(&mut defs, "selected_manual_font", manual_data);
+        let latin_key =
+            find_fallback_slot("fallback_latin").map(|d| insert_font_dedup(&mut defs, "fallback_latin", d));
+
+        let mut resolved_cjk_keys = Vec::with_capacity(cjk_slot_order.len());
+        for slot_name in cjk_slot_order {
+            if let Some(slot_data) = find_fallback_slot(slot_name) {
+                let key = insert_font_dedup(&mut defs, slot_name, slot_data);
+                push_unique(&mut resolved_cjk_keys, &key);
+            }
+        }
+
+        if trimmed_family == "Segoe UI" {
+            push_unique(&mut prop_prefix, &manual_key);
+            if defs.font_data.contains_key("Ubuntu-Light") {
+                push_unique(&mut prop_prefix, "Ubuntu-Light");
+            }
+            for key in &resolved_cjk_keys {
+                push_unique(&mut prop_prefix, key);
+            }
+        } else if unify_latin_font {
+            push_unique(&mut prop_prefix, &manual_key);
+            if let Some(ref lk) = latin_key {
+                push_unique(&mut prop_prefix, lk);
+            }
+            if defs.font_data.contains_key("Ubuntu-Light") {
+                push_unique(&mut prop_prefix, "Ubuntu-Light");
+            }
+            for key in &resolved_cjk_keys {
+                push_unique(&mut prop_prefix, key);
+            }
+        } else {
+            if let Some(ref lk) = latin_key {
+                push_unique(&mut prop_prefix, lk);
+            }
+            if defs.font_data.contains_key("Ubuntu-Light") {
+                push_unique(&mut prop_prefix, "Ubuntu-Light");
+            }
+            push_unique(&mut prop_prefix, &manual_key);
+            for key in &resolved_cjk_keys {
+                push_unique(&mut prop_prefix, key);
+            }
+        }
+    } else {
+        let latin_key =
+            find_fallback_slot("fallback_latin").map(|d| insert_font_dedup(&mut defs, "fallback_latin", d));
+
+        let mut resolved_cjk_keys = Vec::with_capacity(cjk_slot_order.len());
+        for slot_name in cjk_slot_order {
+            if let Some(slot_data) = find_fallback_slot(slot_name) {
+                let key = insert_font_dedup(&mut defs, slot_name, slot_data);
+                push_unique(&mut resolved_cjk_keys, &key);
+            }
+        }
+
+        if script == LocaleFontScript::LatinCyrillic {
+            if let Some(ref lk) = latin_key {
+                push_unique(&mut prop_prefix, lk);
+            }
+            if defs.font_data.contains_key("Ubuntu-Light") {
+                push_unique(&mut prop_prefix, "Ubuntu-Light");
+            }
+            for key in &resolved_cjk_keys {
+                push_unique(&mut prop_prefix, key);
+            }
+        } else {
+            let primary_cjk = resolved_cjk_keys.first();
+            let rest_cjk = if resolved_cjk_keys.len() > 1 {
+                &resolved_cjk_keys[1..]
+            } else {
+                &[]
+            };
+
+            if unify_latin_font {
+                if let Some(pk) = primary_cjk {
+                    push_unique(&mut prop_prefix, pk);
+                }
+                if let Some(ref lk) = latin_key {
+                    push_unique(&mut prop_prefix, lk);
+                }
+                if defs.font_data.contains_key("Ubuntu-Light") {
+                    push_unique(&mut prop_prefix, "Ubuntu-Light");
+                }
+                for key in rest_cjk {
+                    push_unique(&mut prop_prefix, key);
+                }
+            } else {
+                if let Some(ref lk) = latin_key {
+                    push_unique(&mut prop_prefix, lk);
+                }
+                if defs.font_data.contains_key("Ubuntu-Light") {
+                    push_unique(&mut prop_prefix, "Ubuntu-Light");
+                }
+                if let Some(pk) = primary_cjk {
+                    push_unique(&mut prop_prefix, pk);
+                }
+                for key in rest_cjk {
+                    push_unique(&mut prop_prefix, key);
+                }
+            }
+        }
+    }
+
+    let custom_keys_in_prop_order: Vec<String> = prop_prefix
+        .iter()
+        .filter(|name| {
+            !matches!(
+                name.as_str(),
+                "Ubuntu-Light" | "Hack" | "NotoEmoji-Regular" | "emoji-icon-font"
+            )
+        })
+        .cloned()
+        .collect();
+
+    let mut prop_final = prop_prefix;
+    for emoji_name in ["NotoEmoji-Regular", "emoji-icon-font"] {
+        if defs.font_data.contains_key(emoji_name) {
+            push_unique(&mut prop_final, emoji_name);
+        }
+    }
+    defs.families.insert(FontFamily::Proportional, prop_final);
+
+    let mut mono_final = Vec::new();
+    for builtin_mono in ["Hack", "Ubuntu-Light"] {
+        if defs.font_data.contains_key(builtin_mono) {
+            push_unique(&mut mono_final, builtin_mono);
+        }
+    }
+    for custom_key in &custom_keys_in_prop_order {
+        push_unique(&mut mono_final, custom_key);
+    }
+    for emoji_name in ["NotoEmoji-Regular", "emoji-icon-font"] {
+        if defs.font_data.contains_key(emoji_name) {
+            push_unique(&mut mono_final, emoji_name);
+        }
+    }
+    defs.families.insert(FontFamily::Monospace, mono_final);
+
+    defs
 }

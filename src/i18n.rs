@@ -19,6 +19,18 @@ pub enum UiLocale {
     En,
 }
 
+/// Primary script priority mode governing CJK Han-unification and Hangul/Latin
+/// fallback ordering in `egui::FontDefinitions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocaleFontScript {
+    LatinCyrillic,
+    Japanese,
+    #[cfg_attr(not(test), allow(dead_code))]
+    SimplifiedChinese,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Korean,
+}
+
 impl UiLocale {
     pub const ALL: &'static [UiLocale] = &[UiLocale::Ja, UiLocale::En];
 
@@ -26,6 +38,13 @@ impl UiLocale {
         match self {
             Self::Ja => "ja",
             Self::En => "en",
+        }
+    }
+
+    pub const fn primary_font_script(self) -> LocaleFontScript {
+        match self {
+            Self::Ja => LocaleFontScript::Japanese,
+            Self::En => LocaleFontScript::LatinCyrillic,
         }
     }
 
@@ -138,9 +157,113 @@ impl OcrSourceKind {
     }
 }
 
-/// Maps persisted `FONT_CANDIDATES` Japanese keys to localized display names without
+/// Pure BCP-47 / Windows locale tag resolver used for first-launch OS display language
+/// initialization (`config.json` absent on disk).
+pub fn resolve_os_locale_tag(raw: &str) -> UiLocale {
+    let trimmed = raw.trim_ascii();
+    if trimmed.is_empty() {
+        return UiLocale::En;
+    }
+    let mut subtags = trimmed.split(['-', '_']);
+    let Some(primary) = subtags.next() else {
+        return UiLocale::En;
+    };
+    if primary.eq_ignore_ascii_case("ja") {
+        return UiLocale::Ja;
+    }
+    if primary.eq_ignore_ascii_case("zh") {
+        let is_traditional = subtags.any(|sub| {
+            sub.eq_ignore_ascii_case("TW")
+                || sub.eq_ignore_ascii_case("HK")
+                || sub.eq_ignore_ascii_case("MO")
+                || sub.eq_ignore_ascii_case("Hant")
+                || sub.eq_ignore_ascii_case("CHT")
+        });
+        if is_traditional {
+            return UiLocale::En;
+        }
+        // Step 1-2 will map Simplified Chinese tags (`zh`, `zh-CN`, `zh-SG`, `zh-Hans`, etc.)
+        // to `UiLocale::ZhHans` while keeping Traditional Chinese mapped to `UiLocale::En`.
+        return UiLocale::En;
+    }
+    UiLocale::En
+}
+
+/// Detects the active Windows user preferred UI display language on first launch.
+pub fn detect_os_ui_locale() -> UiLocale {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::{
+            GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
+        };
+
+        let mut num_langs: u32 = 0;
+        let mut cch_buf: u32 = 0;
+        // SAFETY: Passing null buffer pointer with 0 length queries required UTF-16 buffer length.
+        let res = unsafe {
+            GetUserPreferredUILanguages(
+                MUI_LANGUAGE_NAME,
+                &mut num_langs,
+                std::ptr::null_mut(),
+                &mut cch_buf,
+            )
+        };
+        if res != 0 && cch_buf > 0 && cch_buf <= 4096 {
+            let mut buf = vec![0u16; cch_buf as usize];
+            let mut fetched_langs: u32 = 0;
+            let mut fetched_cch: u32 = cch_buf;
+            // SAFETY: `buf` is allocated with `fetched_cch` writable `u16` elements.
+            let res2 = unsafe {
+                GetUserPreferredUILanguages(
+                    MUI_LANGUAGE_NAME,
+                    &mut fetched_langs,
+                    buf.as_mut_ptr(),
+                    &mut fetched_cch,
+                )
+            };
+            if res2 != 0 && fetched_langs > 0 {
+                let usable_len = (fetched_cch as usize).min(buf.len());
+                let slice = &buf[..usable_len];
+                let first_nul = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                let first_tag = String::from_utf16_lossy(&slice[..first_nul]);
+                if !first_tag.trim_ascii().is_empty() {
+                    return resolve_os_locale_tag(&first_tag);
+                }
+            }
+        }
+
+        let mut locale_buf = [0u16; 85];
+        // SAFETY: `locale_buf` provides 85 writable `u16` elements (`LOCALE_NAME_MAX_LENGTH`).
+        let len = unsafe {
+            GetUserDefaultLocaleName(locale_buf.as_mut_ptr(), locale_buf.len() as i32)
+        };
+        if len > 0 {
+            let max_len = (len as usize).min(locale_buf.len());
+            let slice = &locale_buf[..max_len];
+            let first_nul = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+            let tag = String::from_utf16_lossy(&slice[..first_nul]);
+            if !tag.trim_ascii().is_empty() {
+                return resolve_os_locale_tag(&tag);
+            }
+        }
+
+        UiLocale::En
+    }
+    #[cfg(not(windows))]
+    {
+        UiLocale::En
+    }
+}
+
+/// Maps persisted `FONT_CANDIDATES` keys (and `"auto"`) to localized display names without
 /// mutating the canonical `AppConfig::font_family` key stored in `config.json`.
 pub fn font_family_display_name(font_key: &str, locale: UiLocale) -> &str {
+    if font_key.eq_ignore_ascii_case("auto") {
+        return match locale {
+            UiLocale::Ja => "自動 (表示言語)",
+            UiLocale::En => "Auto (UI Language)",
+        };
+    }
     match locale {
         UiLocale::Ja => font_key,
         UiLocale::En => match font_key {
@@ -1293,8 +1416,19 @@ pub const fn settings_appearance_card_title(locale: UiLocale) -> &'static str {
 
 pub const fn settings_cjk_font_label(locale: UiLocale) -> &'static str {
     match locale {
-        UiLocale::Ja => "日本語フォント",
-        UiLocale::En => "CJK / UI Font",
+        UiLocale::Ja => "表示フォント",
+        UiLocale::En => "UI Font",
+    }
+}
+
+pub const fn settings_ui_font_tooltip(locale: UiLocale) -> &'static str {
+    match locale {
+        UiLocale::Ja => {
+            "「自動」は表示言語に合わせてWindows標準フォントを自動選択します。一覧にはこのPCにインストール済みのフォントのみ表示されます。"
+        }
+        UiLocale::En => {
+            "\"Auto\" selects the standard Windows font matching the display language. Only fonts installed on this PC are listed."
+        }
     }
 }
 
@@ -4680,6 +4814,46 @@ mod tests {
         }
 
         // Font display names map to English without mutating canonical FONT_CANDIDATES keys.
+        assert_eq!(
+            font_family_display_name("auto", UiLocale::Ja),
+            "自動 (表示言語)"
+        );
+        assert_eq!(
+            font_family_display_name("AUTO", UiLocale::Ja),
+            "自動 (表示言語)"
+        );
+        assert_eq!(
+            font_family_display_name("auto", UiLocale::En),
+            "Auto (UI Language)"
+        );
+        assert_eq!(
+            font_family_display_name("AUTO", UiLocale::En),
+            "Auto (UI Language)"
+        );
+        assert_eq!(
+            font_family_display_name("Segoe UI", UiLocale::Ja),
+            "Segoe UI"
+        );
+        assert_eq!(
+            font_family_display_name("Segoe UI", UiLocale::En),
+            "Segoe UI"
+        );
+        assert_eq!(
+            font_family_display_name("Microsoft YaHei", UiLocale::Ja),
+            "Microsoft YaHei"
+        );
+        assert_eq!(
+            font_family_display_name("Microsoft YaHei", UiLocale::En),
+            "Microsoft YaHei"
+        );
+        assert_eq!(
+            font_family_display_name("Malgun Gothic", UiLocale::Ja),
+            "Malgun Gothic"
+        );
+        assert_eq!(
+            font_family_display_name("Malgun Gothic", UiLocale::En),
+            "Malgun Gothic"
+        );
         assert_eq!(font_family_display_name("メイリオ", UiLocale::Ja), "メイリオ");
         assert_eq!(font_family_display_name("メイリオ", UiLocale::En), "Meiryo");
         assert_eq!(
@@ -4697,6 +4871,15 @@ mod tests {
         assert_eq!(
             font_family_display_name("Custom Font", UiLocale::En),
             "Custom Font"
+        );
+        assert_eq!(settings_cjk_font_label(UiLocale::Ja), "表示フォント");
+        assert_eq!(settings_cjk_font_label(UiLocale::En), "UI Font");
+        assert!(settings_ui_font_tooltip(UiLocale::Ja).contains("「自動」"));
+        assert!(settings_ui_font_tooltip(UiLocale::En).contains("\"Auto\""));
+        assert_eq!(UiLocale::Ja.primary_font_script(), LocaleFontScript::Japanese);
+        assert_eq!(
+            UiLocale::En.primary_font_script(),
+            LocaleFontScript::LatinCyrillic
         );
 
         // OcrSourceKind conversion & bilingual labels.
@@ -4804,5 +4987,40 @@ mod tests {
             format_worker_err_fallback_quota_blocked(2_000_000, UiLocale::En),
             "Stopped fallback translation after empty dictionary result because it would exceed the local quota limit (2,000,000 chars)."
         );
+    }
+
+    #[test]
+    fn os_locale_tag_resolution_handles_ja_en_traditional_chinese_fallback_and_unknown_tags() {
+        for ja_tag in ["ja", "ja-JP", "ja_JP", "JA-jp", "  ja-JP  "] {
+            assert_eq!(
+                resolve_os_locale_tag(ja_tag),
+                UiLocale::Ja,
+                "Expected UiLocale::Ja for OS tag {ja_tag:?}"
+            );
+        }
+
+        for en_or_fallback_tag in [
+            "en",
+            "en-US",
+            "en-GB",
+            "zh-TW",
+            "zh-HK",
+            "zh-MO",
+            "zh-Hant",
+            "zh-Hant-TW",
+            "zh-CHT",
+            "zh-CN",
+            "ko-KR",
+            "de-DE",
+            "ru-RU",
+            "",
+            "   ",
+        ] {
+            assert_eq!(
+                resolve_os_locale_tag(en_or_fallback_tag),
+                UiLocale::En,
+                "Expected UiLocale::En for OS tag {en_or_fallback_tag:?}"
+            );
+        }
     }
 }

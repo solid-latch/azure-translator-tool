@@ -34,9 +34,10 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     };
 
+    let os_locale = i18n::detect_os_ui_locale();
     let mut startup_warning: Option<String> = None;
 
-    let config_store = match ConfigStore::new_default() {
+    let config_store = match ConfigStore::new_default_locale(os_locale) {
         Ok(store) => Some(store),
         Err(err) => {
             startup_warning = Some(err);
@@ -45,14 +46,14 @@ fn main() -> eframe::Result<()> {
     };
 
     let config = match &config_store {
-        Some(store) => match store.load() {
+        Some(store) => match store.load_or_init_for_locale(os_locale) {
             Ok(cfg) => cfg,
             Err(err) => {
                 startup_warning = Some(err);
-                AppConfig::default()
+                AppConfig::default_for_locale(os_locale)
             }
         },
-        None => AppConfig::default(),
+        None => AppConfig::default_for_locale(os_locale),
     };
 
     let quota_store = match QuotaStore::new_default_locale(config.app_language) {

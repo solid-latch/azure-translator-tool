@@ -1223,5 +1223,29 @@ mod tests {
         }
 
         srv.shutdown();
+
+        // 3. ZhHans and Ko incompatible `min_app_version` interpolate localized built-in display names and v9.9.0.
+        for (locale, expected_name) in [
+            (UiLocale::ZhHans, "英语 OCR (高抗噪·复杂背景)"),
+            (UiLocale::Ko, "영어 OCR (고내성·복잡한 배경)"),
+        ] {
+            let mut future_loc = crate::ocr::manifest::builtin_en_ocrs_entry();
+            future_loc.min_app_version = "9.9.0".to_string();
+            match download_and_install_model_sync_locale(
+                future_loc,
+                &models_dir,
+                &AtomicBool::new(false),
+                locale,
+                |_| {},
+            ) {
+                DownloadOutcome::Failed(msg) => {
+                    assert!(
+                        msg.contains(expected_name) && msg.contains("v9.9.0"),
+                        "Expected {expected_name} and v9.9.0 in {locale:?}, got: {msg}"
+                    );
+                }
+                other => panic!("Expected Failed in {locale:?}, got {other:?}"),
+            }
+        }
     }
 }

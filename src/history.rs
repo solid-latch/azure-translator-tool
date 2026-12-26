@@ -580,10 +580,20 @@ mod tests {
             format_entry_ghost_preview_text_locale(entry, UiLocale::En),
             "(Empty row)"
         );
+        assert_eq!(
+            format_entry_ghost_preview_text_locale(entry, UiLocale::ZhHans),
+            "(空记录行)"
+        );
+        assert_eq!(
+            format_entry_ghost_preview_text_locale(entry, UiLocale::Ko),
+            "(빈 행)"
+        );
         match &entry.kind {
             HistoryEntryKind::OcrOnly { source, .. } => {
                 assert_eq!(source.label(UiLocale::Ja), "トレイメニュー");
                 assert_eq!(source.label(UiLocale::En), "Tray Menu");
+                assert_eq!(source.label(UiLocale::ZhHans), "托盘菜单");
+                assert_eq!(source.label(UiLocale::Ko), "트레이 메뉴");
             }
             _ => panic!("Expected OcrOnly entry"),
         }

@@ -6287,12 +6287,12 @@ fn standalone_settings_viewport_vertical_resize_dynamic_dual_list_status_bar_and
     );
 
     // 3. Verify 0.0 px layout drift and zero autonomous repaint requests across 10 consecutive frames
-    //    at pixels_per_point in [1.0, 1.25, 1.5, 2.0] for both UiLocale::Ja and UiLocale::En.
+    //    at pixels_per_point in [1.0, 1.25, 1.5, 2.0] across all UiLocale::ALL variants.
     app.ocr_manifest_fetch_in_flight = false;
     app.active_ocr_download = None;
     app.active_conn_test_id = None;
 
-    for locale in [UiLocale::Ja, UiLocale::En] {
+    for &locale in UiLocale::ALL {
         app.config.app_language = locale;
         app.config.ui_language = locale.code().to_string();
 
@@ -7207,4 +7207,353 @@ fn applied_font_key_reapplies_fonts_when_app_language_switches_under_auto_font()
         embed_widths[2] >= 520.0 && (embed_widths[3] - embed_widths[2]).abs() == 0.0,
         "Expected constant embedded Settings window width >= 520.0 px, got {embed_widths:?}"
     );
+}
+
+#[test]
+fn zh_hans_and_ko_ui_layout_at_520px_and_language_switch_sync() {
+    use crate::ocr::manifest::builtin_ppocr_v6_small_entry;
+    use crate::ocr::storage::{InstalledFileRecord, InstalledModelConfig, InstalledOcrModel};
+    use crate::tray::{HotkeyFailReason, TrayEvent, TraySharedSnapshot};
+    use super::settings_modal::SETTINGS_MODAL_WINDOW_ID;
+    use std::sync::atomic::AtomicU64;
+
+    static ZH_KO_LAYOUT_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let test_id = ZH_KO_LAYOUT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "azure_translator_tool_zh_ko_layout_520_{}_{}",
+        std::process::id(),
+        test_id
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    struct CleanupDir(PathBuf);
+    impl Drop for CleanupDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = CleanupDir(temp_dir.clone());
+
+    let store = ConfigStore::with_dir(temp_dir.clone()).unwrap();
+    let ctx = egui::Context::default();
+    ctx.options_mut(|o| o.warn_on_id_clash = true);
+    let cred_store: Arc<dyn CredentialStore> =
+        Arc::new(crate::credentials::InMemoryCredStore::with_key("dummy-key"));
+
+    let mut app = TranslatorApp::new(
+        &ctx,
+        AppConfig {
+            app_language: UiLocale::Ja,
+            split_orientation: SplitOrientation::TopBottom,
+            history_retain_mode: true,
+            ocr_only_mode: true,
+            font_size: 22.0,
+            toggle_window_hotkey: HotkeyBinding {
+                enabled: true,
+                ctrl: true,
+                alt: true,
+                shift: false,
+                win: false,
+                vk: Some(0x54),
+            },
+            ocr_capture_hotkey: HotkeyBinding {
+                enabled: true,
+                ctrl: true,
+                alt: false,
+                shift: true,
+                win: false,
+                vk: Some(0x4F),
+            },
+            active_ocr_model_id: "ppocr-v6-small".to_string(),
+            ..AppConfig::default()
+        },
+        Some(store.clone()),
+        None,
+        cred_store,
+        None,
+        None,
+    );
+    app.installed_ocr_models.push(InstalledOcrModel {
+        model_dir: temp_dir.join("models").join("ppocr-v6-small"),
+        config: InstalledModelConfig::from_catalog_entry(
+            &builtin_ppocr_v6_small_entry(),
+            Vec::<InstalledFileRecord>::new(),
+        ),
+        total_bytes: 31_251_000,
+    });
+
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.apply_ocr_inference_result(
+            ctx,
+            OcrSourceKind::TrayMenu,
+            Ok("CJK & Hangul OCR sample".to_string()),
+        );
+    });
+    app.handle_tray_event(
+        &ctx,
+        TrayEvent::HotkeyStatusUpdated {
+            toggle_status: HotkeyRegStatus::Failed(HotkeyFailReason::AlreadyInUse),
+            ocr_status: HotkeyRegStatus::Failed(HotkeyFailReason::Win32Error(1409)),
+        },
+    );
+    app.input_text = "Sample text for 520px header fit.".to_string();
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let min_main_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WINDOW_WIDTH, 360.0));
+    let min_settings_rect = Rect::from_min_size(
+        Pos2::ZERO,
+        egui::vec2(SETTINGS_MIN_WINDOW_WIDTH, 760.0),
+    );
+
+    for (
+        locale,
+        expected_code,
+        expected_switched_status,
+        expected_ocr_src_badge,
+        expected_hotkey_in_use,
+        expected_hotkey_win32,
+        expected_tray_hide,
+    ) in [
+        (
+            UiLocale::ZhHans,
+            "zh-Hans",
+            "已将显示语言切换为简体中文。",
+            "[托盘菜单]",
+            "▲ 已被其他程序占用，无法注册",
+            "▲ 注册失败 (Win32 error 1409)",
+            "隐藏到托盘",
+        ),
+        (
+            UiLocale::Ko,
+            "ko",
+            "표시 언어를 한국어로 전환했습니다.",
+            "[트레이 메뉴]",
+            "▲ 다른 앱에서 사용 중이므로 등록할 수 없음",
+            "▲ 등록 실패 (Win32 error 1409)",
+            "트레이로 숨기기",
+        ),
+    ] {
+        // Pre-seed colliding `fallback_target_lang` to verify sanitization resets it to `"en"`.
+        app.config.fallback_target_lang = expected_code.to_string();
+        app.apply_app_language_change(locale);
+
+        assert_eq!(app.config.app_language, locale);
+        assert_eq!(app.config.ui_language, expected_code);
+        assert_eq!(app.config.fallback_target_lang, "en");
+        assert_eq!(app.source_lang, "auto");
+        assert_eq!(app.target_lang, expected_code);
+        assert_eq!(app.status_message, expected_switched_status);
+
+        let persisted = store.load().unwrap();
+        assert_eq!(persisted.app_language, locale);
+        assert_eq!(persisted.ui_language, expected_code);
+        assert_eq!(persisted.fallback_target_lang, "en");
+
+        let snap = TraySharedSnapshot::from_config(&app.config);
+        assert_eq!(snap.app_language, locale);
+        assert_eq!(
+            i18n::tray_toggle_visibility_label(true, snap.app_language),
+            expected_tray_hide
+        );
+
+        // 1. Render 520.0 px main window across multiple frames: verify `applied_font_key` updates,
+        //    live `OcrSourceKind` relocalization, single-row non-overlapping Input header at 22px font,
+        //    exact 58.0x26.0 copy-all badge, and zero width creep.
+        let mut main_texts = Vec::new();
+        for pass in 0..4 {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(min_main_rect),
+                    ..Default::default()
+                },
+                |ctx| {
+                    eframe::App::update(&mut app, ctx, &mut frame);
+                },
+            );
+            if pass == 3 {
+                collect_painted_texts(&out.shapes, &mut main_texts);
+            }
+        }
+        assert_eq!(
+            app.applied_font_key,
+            Some((AUTO_FONT_FAMILY.to_string(), true, locale))
+        );
+        assert!(
+            main_texts.iter().any(|t| t == expected_ocr_src_badge),
+            "Expected {expected_ocr_src_badge} in rendered main window for {locale:?}, got {main_texts:?}"
+        );
+
+        let im: TestInputPaneMetrics = ctx
+            .data(|d| d.get_temp(Id::new("test_input_pane_metrics")))
+            .unwrap();
+        let input_ordered = [
+            ("input_label", im.input_label_rect),
+            ("char_count", im.char_count_rect),
+            ("ocr_only_pill", im.ocr_only_pill_rect),
+            ("play_btn", im.play_btn_rect),
+            ("enter_toggle", im.enter_toggle_rect),
+            ("ocr_model_combo", im.ocr_model_combo_rect),
+            ("ocr_viewfinder", im.ocr_viewfinder_rect),
+            ("trash_clear", im.trash_clear_rect),
+        ];
+        let ref_cy = im.ocr_viewfinder_rect.center().y;
+        for (name, r) in input_ordered {
+            assert!(
+                r.min.x >= 0.0 && r.max.x <= MIN_WINDOW_WIDTH,
+                "{locale:?} Input header widget {name} ({r:?}) overflowed 520px viewport"
+            );
+            assert!(
+                (r.center().y - ref_cy).abs() < 1.5,
+                "{locale:?} Input header widget {name} ({r:?}) wrapped off single row"
+            );
+        }
+        for pair in input_ordered.windows(2) {
+            assert!(
+                pair[0].1.max.x <= pair[1].1.min.x + 0.5,
+                "{locale:?} Input header widgets {} ({:?}) and {} ({:?}) overlapped at 520px",
+                pair[0].0,
+                pair[0].1,
+                pair[1].0,
+                pair[1].1
+            );
+        }
+
+        let rp = read_test_result_pane_metrics(&ctx);
+        assert!(rp.has_middle_language_bar);
+        assert!(
+            (rp.copy_all_rect.width() - 58.0).abs() < 1e-3
+                && (rp.copy_all_rect.height() - 26.0).abs() < 1e-3,
+            "{locale:?} 2-char output copy badge must preserve 58.0x26.0 footprint: {:?}",
+            rp.copy_all_rect
+        );
+        assert!(
+            rp.middle_source_combo_rect.width() >= 130.0
+                && rp.middle_target_combo_rect.width() >= 130.0,
+            "{locale:?} TopBottom middle dropdowns must stay >= 130.0px at 520px: {:?} / {:?}",
+            rp.middle_source_combo_rect,
+            rp.middle_target_combo_rect
+        );
+
+        // 2. Render all 4 tabs of the 520.0 px Settings window across multiple frames:
+        //    verify zero horizontal width creep, non-overlapping 4-tab strip, 7-card col2 alignment,
+        //    and live `HotkeyFailReason` relocalization on Tab 1.
+        let vp_ctx = egui::Context::default();
+        vp_ctx.options_mut(|o| o.warn_on_id_clash = true);
+        app.open_settings_modal(Some(SettingsTab::AppearanceTray));
+        app.pending_focus_settings_viewport = false;
+        app.applied_font_key = None;
+        app.applied_theme_key = None;
+        app.sync_fonts_and_visuals(&vp_ctx);
+        vp_ctx.all_styles_mut(|s| s.animation_time = 0.0);
+
+        let mut all_col2_x = Vec::new();
+        for tab in SettingsTab::ALL {
+            app.active_settings_tab = tab;
+            let mut baseline_card_widths: Option<Vec<f32>> = None;
+            let mut tab_texts = Vec::new();
+
+            for frame_idx in 0..6 {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(min_settings_rect),
+                    ..Default::default()
+                };
+                let vp_info = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+                vp_info.inner_rect = Some(min_settings_rect);
+                vp_info.minimized = Some(false);
+
+                let out = vp_ctx.run(raw, |ctx| {
+                    app.render_settings_viewport_root(ctx);
+                });
+                if frame_idx == 5 {
+                    collect_painted_texts(&out.shapes, &mut tab_texts);
+                }
+
+                let m = read_test_settings_viewport_metrics(&vp_ctx);
+                assert_eq!(app.config.saved_settings_size[0], 520.0);
+                assert_eq!(m.tab_rects.len(), 4);
+                assert!(
+                    m.tab_rects[3].right() <= 520.0 + 0.5,
+                    "Rightmost Settings tab overflowed 520px in {locale:?}: {:?}",
+                    m.tab_rects
+                );
+                for i in 0..3 {
+                    assert!(m.tab_rects[i].right() + 5.5 <= m.tab_rects[i + 1].left());
+                }
+                for cr in &m.card_rects {
+                    assert!(
+                        cr.max.x <= 520.0 - 13.5,
+                        "Card overflowed 520px Settings window in {locale:?} on {tab:?}: {cr:?}"
+                    );
+                }
+
+                let cur_widths: Vec<f32> = m.card_rects.iter().map(|r| r.width()).collect();
+                if frame_idx == 2 {
+                    baseline_card_widths = Some(cur_widths);
+                } else if frame_idx >= 3 {
+                    assert_eq!(
+                        &cur_widths,
+                        baseline_card_widths.as_ref().unwrap(),
+                        "Settings card width drifted at 520px on frame {frame_idx} for {locale:?} {tab:?}"
+                    );
+                }
+
+                if frame_idx == 5 {
+                    all_col2_x.extend_from_slice(&m.col2_left_x);
+                }
+            }
+
+            if tab == SettingsTab::AppearanceTray {
+                assert!(
+                    tab_texts.iter().any(|t| t == expected_hotkey_in_use),
+                    "Missing localized AlreadyInUse badge in {locale:?}: {tab_texts:?}"
+                );
+                assert!(
+                    tab_texts.iter().any(|t| t == expected_hotkey_win32),
+                    "Missing localized Win32Error(1409) badge in {locale:?}: {tab_texts:?}"
+                );
+            }
+        }
+
+        assert_eq!(all_col2_x.len(), 7);
+        for &x in &all_col2_x[1..] {
+            assert!(
+                (all_col2_x[0] - x).abs() < 1.0,
+                "Settings column 2 misaligned at 520px in {locale:?}: {all_col2_x:?}"
+            );
+        }
+
+        // Also verify embedded `egui::Window` Settings mode exhibits 0.0 px width creep across frames.
+        let win_ctx = egui::Context::default();
+        win_ctx.options_mut(|o| o.warn_on_id_clash = true);
+        app.applied_font_key = None;
+        app.applied_theme_key = None;
+        app.sync_fonts_and_visuals(&win_ctx);
+        win_ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let embed_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(960.0, 760.0));
+        let mut win_widths = [0.0_f32; 6];
+        for slot in &mut win_widths {
+            let _ = win_ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(embed_rect),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.render_settings_modal(ctx);
+                },
+            );
+            *slot = win_ctx
+                .memory(|m| m.area_rect(Id::new(SETTINGS_MODAL_WINDOW_ID)))
+                .unwrap()
+                .width();
+        }
+        for &w in &win_widths[3..] {
+            assert_eq!(
+                (w - win_widths[2]).abs(),
+                0.0,
+                "Embedded Settings window width drifted in {locale:?}: {win_widths:?}"
+            );
+        }
+
+        app.close_settings_modal();
+    }
 }

@@ -898,6 +898,72 @@ pub fn localized_builtin_ocr_meta(
             }),
             _ => None,
         },
+        UiLocale::ZhHans => match model_id {
+            "en-ocrs" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "英语 OCR (高抗噪·复杂背景)",
+                short_label: "英语(抗噪)",
+                description: "适用于复杂背景噪声与游戏界面的标准英语及拉丁字母识别模型",
+            }),
+            "ppocr-v6-tiny" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "极速多语种 49 语言 (PP-OCRv6 Tiny)",
+                short_label: "极速49语",
+                description: "超轻量高速模型，支持英语、欧洲语言及中文等 49 种语言（约 6.3 MB，不支持日语）",
+            }),
+            "ppocr-v6-small" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "标准多语种 50 语言 (PP-OCRv6 Small·含日语)",
+                short_label: "多语50语",
+                description: "支持日语、英语、欧洲语言及中文等 50 种语言的标准通用模型（约 31.3 MB）",
+            }),
+            "ppocr-v5-korean" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "韩语 + 英语 (PP-OCRv5 Korean)",
+                short_label: "韩语+英语",
+                description: "高精度识别韩语（谚文）与英文字母数字的专用模型（约 18.3 MB）",
+            }),
+            "ppocr-v5-eslav" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "俄语 + 英语 (PP-OCRv5 East Slavic)",
+                short_label: "俄语+英语",
+                description: "识别俄语、乌克兰语、白俄罗斯语（西里尔字母）及英文字母数字的专用模型（约 12.7 MB）",
+            }),
+            "manga-ocr-2025" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "日语竖排 / 漫画 (manga-ocr 2025)",
+                short_label: "日语(漫画)",
+                description: "擅长竖排文字、自动忽略振假名、漫画对话框与艺术字体的日语专用模型（适合按气泡或段落框选，约 140.4 MB）",
+            }),
+            _ => None,
+        },
+        UiLocale::Ko => match model_id {
+            "en-ocrs" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "영어 OCR (고내성·복잡한 배경)",
+                short_label: "영어(고내성)",
+                description: "배경 노이즈와 게임 UI에 강한 영어·라틴 문자용 표준 모델",
+            }),
+            "ppocr-v6-tiny" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "고속 다국어 49개 언어 (PP-OCRv6 Tiny)",
+                short_label: "고속 다국어",
+                description: "영어·유럽어·중국어 등 49개 언어를 지원하는 초경량 고속 모델 (약 6.3MB, 일본어 미지원)",
+            }),
+            "ppocr-v6-small" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "표준 다국어 50개 언어 (PP-OCRv6 Small·일본어 지원)",
+                short_label: "다국어 50",
+                description: "일본어·영어·유럽어·중국어 등 50개 언어를 통합 인식하는 표준 다국어 모델 (약 31.3MB)",
+            }),
+            "ppocr-v5-korean" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "한국어 + 영어 (PP-OCRv5 Korean)",
+                short_label: "한국어+영어",
+                description: "한국어(한글)와 영숫자를 고정밀도로 인식하는 전용 모델 (약 18.3MB)",
+            }),
+            "ppocr-v5-eslav" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "러시아어 + 영어 (PP-OCRv5 East Slavic)",
+                short_label: "러시아+영어",
+                description: "러시아어·우크라이나어·벨라루스어(키릴 문자)와 영숫자를 인식하는 전용 모델 (약 12.7MB)",
+            }),
+            "manga-ocr-2025" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "일본어 세로쓰기 / 만화 (manga-ocr 2025)",
+                short_label: "일본어(만화)",
+                description: "세로쓰기·루비 제외·만화 말풍선·디자인 폰트에 강한 일본어 특화 모델 (말풍선·단락 단위 캡처 권장, 약 140.4MB)",
+            }),
+            _ => None,
+        },
     }
 }
 
@@ -1406,42 +1472,49 @@ mod tests {
             assert_eq!(entry.localized_short_label(UiLocale::Ja), entry.short_label);
             assert_eq!(entry.localized_description(UiLocale::Ja), entry.description);
 
-            let en_meta = localized_builtin_ocr_meta(&entry.id, UiLocale::En)
-                .unwrap_or_else(|| panic!("Missing English OCR meta for {}", entry.id));
-            assert!(
-                en_meta.short_label.is_ascii(),
-                "English short_label `{}` for {} must be ASCII",
-                en_meta.short_label,
-                entry.id
-            );
-            assert!(
-                en_meta.short_label.chars().count() <= 9,
-                "English short_label `{}` for {} exceeds 9 ASCII chars",
-                en_meta.short_label,
-                entry.id
-            );
-            assert_ne!(en_meta.display_name, entry.display_name);
-            assert_ne!(en_meta.description, entry.description);
-
-            // InstalledModelConfig loaded from Japanese `model_config.json` resolves English dynamically.
             let installed = InstalledModelConfig::from_catalog_entry(entry, Vec::new());
-            assert_eq!(
-                installed.localized_short_label(UiLocale::En),
-                en_meta.short_label
-            );
-            assert_eq!(
-                installed.localized_display_name(UiLocale::En),
-                en_meta.display_name
-            );
-            assert_eq!(
-                installed.localized_description(UiLocale::En),
-                en_meta.description
-            );
+
+            for &locale in UiLocale::ALL {
+                let meta = localized_builtin_ocr_meta(&entry.id, locale).unwrap_or_else(|| {
+                    panic!("Missing localized OCR meta for {} in {locale:?}", entry.id)
+                });
+                assert!(!meta.display_name.trim().is_empty());
+                assert!(!meta.short_label.trim().is_empty());
+                assert!(!meta.description.trim().is_empty());
+                assert!(
+                    meta.short_label.chars().count() <= 10
+                        && meta.short_label.chars().count() <= 14,
+                    "short_label `{}` for {} in {locale:?} exceeds budget",
+                    meta.short_label,
+                    entry.id
+                );
+                if locale == UiLocale::En {
+                    assert!(
+                        meta.short_label.is_ascii(),
+                        "English short_label `{}` for {} must be ASCII",
+                        meta.short_label,
+                        entry.id
+                    );
+                    assert!(
+                        meta.short_label.chars().count() <= 9,
+                        "English short_label `{}` for {} exceeds 9 ASCII chars",
+                        meta.short_label,
+                        entry.id
+                    );
+                }
+                if locale != UiLocale::Ja {
+                    assert_ne!(meta.display_name, entry.display_name);
+                    assert_ne!(meta.description, entry.description);
+                }
+
+                // InstalledModelConfig loaded from Japanese `model_config.json` resolves all locales dynamically.
+                assert_eq!(installed.localized_short_label(locale), meta.short_label);
+                assert_eq!(installed.localized_display_name(locale), meta.display_name);
+                assert_eq!(installed.localized_description(locale), meta.description);
+            }
         }
 
-        // Custom external model IDs return None and fall back to stored struct strings.
-        assert!(localized_builtin_ocr_meta("custom-external-ocr", UiLocale::En).is_none());
-        assert!(localized_builtin_ocr_meta("custom-external-ocr", UiLocale::Ja).is_none());
+        // Custom external model IDs return None and fall back to stored struct strings across all locales.
         let custom_installed = InstalledModelConfig {
             id: "custom-external-ocr".to_string(),
             display_name: "Custom External OCR Model".to_string(),
@@ -1449,7 +1522,8 @@ mod tests {
             description: "User-supplied external catalog profile".to_string(),
             ..InstalledModelConfig::default()
         };
-        for locale in [UiLocale::Ja, UiLocale::En] {
+        for &locale in UiLocale::ALL {
+            assert!(localized_builtin_ocr_meta("custom-external-ocr", locale).is_none());
             assert_eq!(
                 custom_installed.localized_display_name(locale),
                 "Custom External OCR Model"

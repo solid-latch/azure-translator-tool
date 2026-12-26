@@ -47,6 +47,9 @@ pub struct LanguageInfo {
     pub name_ja: &'static str,
     pub sort_key_ja: &'static str,
     pub name_en: &'static str,
+    pub name_zh_hans: &'static str,
+    pub sort_key_zh_hans: &'static str,
+    pub name_ko: &'static str,
     #[cfg_attr(not(test), allow(dead_code))]
     pub script_group: ScriptGroup,
 }
@@ -57,6 +60,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "アフリカーンス語",
         sort_key_ja: "あふりかーんすご",
         name_en: "Afrikaans",
+        name_zh_hans: "南非荷兰语",
+        sort_key_zh_hans: "nanfeihelanyu",
+        name_ko: "아프리칸스어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -64,6 +70,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "アムハラ語",
         sort_key_ja: "あむはらご",
         name_en: "Amharic",
+        name_zh_hans: "阿姆哈拉语",
+        sort_key_zh_hans: "amuhalayu",
+        name_ko: "암하라어",
         script_group: ScriptGroup::Ethiopic,
     },
     LanguageInfo {
@@ -71,6 +80,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "アラビア語",
         sort_key_ja: "あらびあご",
         name_en: "Arabic",
+        name_zh_hans: "阿拉伯语",
+        sort_key_zh_hans: "alaboyu",
+        name_ko: "아랍어",
         script_group: ScriptGroup::Arabic,
     },
     LanguageInfo {
@@ -78,6 +90,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "アッサム語",
         sort_key_ja: "あっさむご",
         name_en: "Assamese",
+        name_zh_hans: "阿萨姆语",
+        sort_key_zh_hans: "asamuyu",
+        name_ko: "아삼어",
         script_group: ScriptGroup::Bengali,
     },
     LanguageInfo {
@@ -85,6 +100,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "アゼルバイジャン語",
         sort_key_ja: "あぜるばいじゃんご",
         name_en: "Azerbaijani",
+        name_zh_hans: "阿塞拜疆语",
+        sort_key_zh_hans: "asaibaijiangyu",
+        name_ko: "아제르바이잔어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -92,6 +110,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "バシキール語",
         sort_key_ja: "ばしきーるご",
         name_en: "Bashkir",
+        name_zh_hans: "巴什基尔语",
+        sort_key_zh_hans: "bashijieryu",
+        name_ko: "바시키르어",
         script_group: ScriptGroup::Cyrillic,
     },
     LanguageInfo {
@@ -99,6 +120,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ベラルーシ語",
         sort_key_ja: "べらるーしご",
         name_en: "Belarusian",
+        name_zh_hans: "白俄罗斯语",
+        sort_key_zh_hans: "baieluosiyu",
+        name_ko: "벨라루스어",
         script_group: ScriptGroup::Cyrillic,
     },
     LanguageInfo {
@@ -106,6 +130,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ブルガリア語",
         sort_key_ja: "ぶるがりあご",
         name_en: "Bulgarian",
+        name_zh_hans: "保加利亚语",
+        sort_key_zh_hans: "baojialiyayu",
+        name_ko: "불가리아어",
         script_group: ScriptGroup::Cyrillic,
     },
     LanguageInfo {
@@ -113,6 +140,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ベンガル語",
         sort_key_ja: "べんがるご",
         name_en: "Bengali",
+        name_zh_hans: "孟加拉语",
+        sort_key_zh_hans: "mengjialayu",
+        name_ko: "벵골어",
         script_group: ScriptGroup::Bengali,
     },
     LanguageInfo {
@@ -120,6 +150,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "チベット語",
         sort_key_ja: "ちべっとご",
         name_en: "Tibetan",
+        name_zh_hans: "藏语",
+        sort_key_zh_hans: "zangyu",
+        name_ko: "티베트어",
         script_group: ScriptGroup::Tibetan,
     },
     LanguageInfo {
@@ -127,6 +160,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ボド語",
         sort_key_ja: "ぼどご",
         name_en: "Bodo",
+        name_zh_hans: "博多语",
+        sort_key_zh_hans: "boduoyu",
+        name_ko: "보도어",
         script_group: ScriptGroup::Devanagari,
     },
     LanguageInfo {
@@ -134,6 +170,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ボスニア語",
         sort_key_ja: "ぼすにあご",
         name_en: "Bosnian",
+        name_zh_hans: "波斯尼亚语",
+        sort_key_zh_hans: "bosiniyayu",
+        name_ko: "보스니아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -141,6 +180,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "カタルーニャ語",
         sort_key_ja: "かたるーにゃご",
         name_en: "Catalan",
+        name_zh_hans: "加泰罗尼亚语",
+        sort_key_zh_hans: "jiatailuoniyayu",
+        name_ko: "카탈로니아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -148,6 +190,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "チェコ語",
         sort_key_ja: "ちぇこご",
         name_en: "Czech",
+        name_zh_hans: "捷克语",
+        sort_key_zh_hans: "jiekeyu",
+        name_ko: "체코어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -155,6 +200,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ウェールズ語",
         sort_key_ja: "うぇーるずご",
         name_en: "Welsh",
+        name_zh_hans: "威尔士语",
+        sort_key_zh_hans: "weiershiyu",
+        name_ko: "웨일스어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -162,6 +210,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "デンマーク語",
         sort_key_ja: "でんまーくご",
         name_en: "Danish",
+        name_zh_hans: "丹麦语",
+        sort_key_zh_hans: "danmaiyu",
+        name_ko: "덴마크어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -169,6 +220,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ドイツ語",
         sort_key_ja: "どいつご",
         name_en: "German",
+        name_zh_hans: "德语",
+        sort_key_zh_hans: "deyu",
+        name_ko: "독일어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -176,6 +230,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ドーグリー語",
         sort_key_ja: "どーぐりーご",
         name_en: "Dogri",
+        name_zh_hans: "多格拉语",
+        sort_key_zh_hans: "duogelayu",
+        name_ko: "도그리어",
         script_group: ScriptGroup::Devanagari,
     },
     LanguageInfo {
@@ -183,6 +240,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "低ソルブ語",
         sort_key_ja: "ていそるぶご",
         name_en: "Lower Sorbian",
+        name_zh_hans: "下索布语",
+        sort_key_zh_hans: "xiasuobuyu",
+        name_ko: "저지 소르비아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -190,6 +250,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ディベヒ語",
         sort_key_ja: "でぃべひご",
         name_en: "Divehi",
+        name_zh_hans: "迪维希语",
+        sort_key_zh_hans: "diweixiyu",
+        name_ko: "디베히어",
         script_group: ScriptGroup::Thaana,
     },
     LanguageInfo {
@@ -197,6 +260,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ギリシャ語",
         sort_key_ja: "ぎりしゃご",
         name_en: "Greek",
+        name_zh_hans: "希腊语",
+        sort_key_zh_hans: "xilayu",
+        name_ko: "그리스어",
         script_group: ScriptGroup::Greek,
     },
     LanguageInfo {
@@ -204,6 +270,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "英語",
         sort_key_ja: "えいご",
         name_en: "English",
+        name_zh_hans: "英语",
+        sort_key_zh_hans: "yingyu",
+        name_ko: "영어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -211,6 +280,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "スペイン語",
         sort_key_ja: "すぺいんご",
         name_en: "Spanish",
+        name_zh_hans: "西班牙语",
+        sort_key_zh_hans: "xibanyayu",
+        name_ko: "스페인어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -218,6 +290,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "エストニア語",
         sort_key_ja: "えすとにあご",
         name_en: "Estonian",
+        name_zh_hans: "爱沙尼亚语",
+        sort_key_zh_hans: "aishaniyayu",
+        name_ko: "에스토니아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -225,6 +300,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "バスク語",
         sort_key_ja: "ばすくご",
         name_en: "Basque",
+        name_zh_hans: "巴斯克语",
+        sort_key_zh_hans: "basikeyu",
+        name_ko: "바스크어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -232,6 +310,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ペルシア語",
         sort_key_ja: "ぺるしあご",
         name_en: "Persian",
+        name_zh_hans: "波斯语",
+        sort_key_zh_hans: "bosiyu",
+        name_ko: "페르시아어",
         script_group: ScriptGroup::Arabic,
     },
     LanguageInfo {
@@ -239,6 +320,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "フィンランド語",
         sort_key_ja: "ふぃんらんどご",
         name_en: "Finnish",
+        name_zh_hans: "芬兰语",
+        sort_key_zh_hans: "fenlanyu",
+        name_ko: "핀란드어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -246,6 +330,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "フィリピノ語",
         sort_key_ja: "ふぃりぴのご",
         name_en: "Filipino",
+        name_zh_hans: "菲律宾语",
+        sort_key_zh_hans: "feilubinyu",
+        name_ko: "필리핀어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -253,6 +340,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "フィジー語",
         sort_key_ja: "ふぃじーご",
         name_en: "Fijian",
+        name_zh_hans: "斐济语",
+        sort_key_zh_hans: "feijiyu",
+        name_ko: "피지어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -260,6 +350,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "フェロー語",
         sort_key_ja: "ふぇろーご",
         name_en: "Faroese",
+        name_zh_hans: "法罗语",
+        sort_key_zh_hans: "faluoyu",
+        name_ko: "페로어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -267,6 +360,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "フランス語",
         sort_key_ja: "ふらんすご",
         name_en: "French",
+        name_zh_hans: "法语",
+        sort_key_zh_hans: "fayu",
+        name_ko: "프랑스어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -274,6 +370,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "フランス語 (カナダ)",
         sort_key_ja: "ふらんすごかなだ",
         name_en: "French (Canada)",
+        name_zh_hans: "法语 (加拿大)",
+        sort_key_zh_hans: "fayujianada",
+        name_ko: "프랑스어 (캐나다)",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -281,6 +380,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "アイルランド語",
         sort_key_ja: "あいるらんどご",
         name_en: "Irish",
+        name_zh_hans: "爱尔兰语",
+        sort_key_zh_hans: "aierlanyu",
+        name_ko: "아일랜드어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -288,6 +390,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ガリシア語",
         sort_key_ja: "がりしあご",
         name_en: "Galician",
+        name_zh_hans: "加利西亚语",
+        sort_key_zh_hans: "jialixiyayu",
+        name_ko: "갈리시아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -295,6 +400,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "コンカニ語",
         sort_key_ja: "こんかにご",
         name_en: "Konkani",
+        name_zh_hans: "孔卡尼语",
+        sort_key_zh_hans: "kongkaniyu",
+        name_ko: "콩카니어",
         script_group: ScriptGroup::Devanagari,
     },
     LanguageInfo {
@@ -302,6 +410,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "グジャラート語",
         sort_key_ja: "ぐじゃらーとご",
         name_en: "Gujarati",
+        name_zh_hans: "古吉拉特语",
+        sort_key_zh_hans: "gujilateyu",
+        name_ko: "구자라트어",
         script_group: ScriptGroup::Gujarati,
     },
     LanguageInfo {
@@ -309,6 +420,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ハウサ語",
         sort_key_ja: "はうさご",
         name_en: "Hausa",
+        name_zh_hans: "豪萨语",
+        sort_key_zh_hans: "haosayu",
+        name_ko: "하우사어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -316,6 +430,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ヘブライ語",
         sort_key_ja: "へぶらいご",
         name_en: "Hebrew",
+        name_zh_hans: "希伯来语",
+        sort_key_zh_hans: "xibolaiyu",
+        name_ko: "히브리어",
         script_group: ScriptGroup::Hebrew,
     },
     LanguageInfo {
@@ -323,6 +440,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ヒンディー語",
         sort_key_ja: "ひんでぃーご",
         name_en: "Hindi",
+        name_zh_hans: "印地语",
+        sort_key_zh_hans: "yindiyu",
+        name_ko: "힌디어",
         script_group: ScriptGroup::Devanagari,
     },
     LanguageInfo {
@@ -330,6 +450,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "クロアチア語",
         sort_key_ja: "くろあちあご",
         name_en: "Croatian",
+        name_zh_hans: "克罗地亚语",
+        sort_key_zh_hans: "keluodiyayu",
+        name_ko: "크로아티아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -337,6 +460,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "高ソルブ語",
         sort_key_ja: "こうそるぶご",
         name_en: "Upper Sorbian",
+        name_zh_hans: "上索布语",
+        sort_key_zh_hans: "shangsuobuyu",
+        name_ko: "고지 소르비아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -344,6 +470,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ハイチ・クレオール語",
         sort_key_ja: "はいちくれおーるご",
         name_en: "Haitian Creole",
+        name_zh_hans: "海地克里奥尔语",
+        sort_key_zh_hans: "haidikeliaoeryu",
+        name_ko: "아이티 크리올어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -351,6 +480,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ハンガリー語",
         sort_key_ja: "はんがりーご",
         name_en: "Hungarian",
+        name_zh_hans: "匈牙利语",
+        sort_key_zh_hans: "xiongyaliyu",
+        name_ko: "헝가리어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -358,6 +490,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "アルメニア語",
         sort_key_ja: "あるめにあご",
         name_en: "Armenian",
+        name_zh_hans: "亚美尼亚语",
+        sort_key_zh_hans: "yameiniyayu",
+        name_ko: "아르메니아어",
         script_group: ScriptGroup::Armenian,
     },
     LanguageInfo {
@@ -365,6 +500,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "インドネシア語",
         sort_key_ja: "いんどねしあご",
         name_en: "Indonesian",
+        name_zh_hans: "印度尼西亚语",
+        sort_key_zh_hans: "yindunixiyayu",
+        name_ko: "인도네시아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -372,6 +510,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "イボ語",
         sort_key_ja: "いぼご",
         name_en: "Igbo",
+        name_zh_hans: "伊博语",
+        sort_key_zh_hans: "yiboyu",
+        name_ko: "이그보어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -379,6 +520,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "イヌイナクトゥン語",
         sort_key_ja: "いぬいなくとぅんご",
         name_en: "Inuinnaqtun",
+        name_zh_hans: "伊努伊纳克顿语",
+        sort_key_zh_hans: "yinuyinakedunyu",
+        name_ko: "이누이나크툰어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -386,6 +530,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "アイスランド語",
         sort_key_ja: "あいすらんどご",
         name_en: "Icelandic",
+        name_zh_hans: "冰岛语",
+        sort_key_zh_hans: "bingdaoyu",
+        name_ko: "아이슬란드어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -393,6 +540,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "イタリア語",
         sort_key_ja: "いたりあご",
         name_en: "Italian",
+        name_zh_hans: "意大利语",
+        sort_key_zh_hans: "yidaliyu",
+        name_ko: "이탈리아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -400,6 +550,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "イヌクティトゥット語",
         sort_key_ja: "いぬくてぃとぅっとご",
         name_en: "Inuktitut",
+        name_zh_hans: "因纽特语",
+        sort_key_zh_hans: "yinniuteyu",
+        name_ko: "이누크티투트어",
         script_group: ScriptGroup::Inuktitut,
     },
     LanguageInfo {
@@ -407,6 +560,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "イヌクティトゥット語 (ラテン文字)",
         sort_key_ja: "いぬくてぃとぅっとごらてんもじ",
         name_en: "Inuktitut (Latin)",
+        name_zh_hans: "因纽特语 (拉丁文)",
+        sort_key_zh_hans: "yinniuteyuladingwen",
+        name_ko: "이누크티투트어 (라틴 문자)",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -414,6 +570,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "日本語",
         sort_key_ja: "にほんご",
         name_en: "Japanese",
+        name_zh_hans: "日语",
+        sort_key_zh_hans: "riyu",
+        name_ko: "일본어",
         script_group: ScriptGroup::Japanese,
     },
     LanguageInfo {
@@ -421,6 +580,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ジョージア語",
         sort_key_ja: "じょーじあご",
         name_en: "Georgian",
+        name_zh_hans: "格鲁吉亚语",
+        sort_key_zh_hans: "gelujiyayu",
+        name_ko: "조지아어",
         script_group: ScriptGroup::Georgian,
     },
     LanguageInfo {
@@ -428,6 +590,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "カザフ語",
         sort_key_ja: "かざふご",
         name_en: "Kazakh",
+        name_zh_hans: "哈萨克语",
+        sort_key_zh_hans: "hasakeyu",
+        name_ko: "카자흐어",
         script_group: ScriptGroup::Cyrillic,
     },
     LanguageInfo {
@@ -435,6 +600,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "クメール語",
         sort_key_ja: "くめーるご",
         name_en: "Khmer",
+        name_zh_hans: "高棉语",
+        sort_key_zh_hans: "gaomianyu",
+        name_ko: "크메르어",
         script_group: ScriptGroup::Khmer,
     },
     LanguageInfo {
@@ -442,6 +610,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "クルド語 (北部)",
         sort_key_ja: "くるどごほくぶ",
         name_en: "Kurdish (Northern)",
+        name_zh_hans: "库尔德语 (北部)",
+        sort_key_zh_hans: "kuerdeyubeibu",
+        name_ko: "쿠르드어 (북부)",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -449,6 +620,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "カンナダ語",
         sort_key_ja: "かんなだご",
         name_en: "Kannada",
+        name_zh_hans: "卡纳达语",
+        sort_key_zh_hans: "kanadayu",
+        name_ko: "칸나다어",
         script_group: ScriptGroup::Kannada,
     },
     LanguageInfo {
@@ -456,6 +630,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "韓国語",
         sort_key_ja: "かんこくご",
         name_en: "Korean",
+        name_zh_hans: "韩语",
+        sort_key_zh_hans: "hanyu",
+        name_ko: "한국어",
         script_group: ScriptGroup::Hangul,
     },
     LanguageInfo {
@@ -463,6 +640,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "カシミール語",
         sort_key_ja: "かしみーるご",
         name_en: "Kashmiri",
+        name_zh_hans: "克什米尔语",
+        sort_key_zh_hans: "keshimieryu",
+        name_ko: "카슈미르어",
         script_group: ScriptGroup::Arabic,
     },
     LanguageInfo {
@@ -470,6 +650,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "クルド語 (中部)",
         sort_key_ja: "くるどごちゅうぶ",
         name_en: "Kurdish (Central)",
+        name_zh_hans: "库尔德语 (中部)",
+        sort_key_zh_hans: "kuerdeyuzhongbu",
+        name_ko: "쿠르드어 (중부)",
         script_group: ScriptGroup::Arabic,
     },
     LanguageInfo {
@@ -477,6 +660,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "キルギス語",
         sort_key_ja: "きるぎすご",
         name_en: "Kyrgyz",
+        name_zh_hans: "吉尔吉斯语",
+        sort_key_zh_hans: "jierjisiyu",
+        name_ko: "키르기스어",
         script_group: ScriptGroup::Cyrillic,
     },
     LanguageInfo {
@@ -484,6 +670,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "リンガラ語",
         sort_key_ja: "りんがらご",
         name_en: "Lingala",
+        name_zh_hans: "林加拉语",
+        sort_key_zh_hans: "linjialayu",
+        name_ko: "링갈라어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -491,6 +680,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ラオス語",
         sort_key_ja: "らおすご",
         name_en: "Lao",
+        name_zh_hans: "老挝语",
+        sort_key_zh_hans: "laowoyu",
+        name_ko: "라오어",
         script_group: ScriptGroup::Lao,
     },
     LanguageInfo {
@@ -498,6 +690,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "リトアニア語",
         sort_key_ja: "りとあにあご",
         name_en: "Lithuanian",
+        name_zh_hans: "立陶宛语",
+        sort_key_zh_hans: "litaowanyu",
+        name_ko: "리투아니아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -505,6 +700,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ガンダ語",
         sort_key_ja: "がんだご",
         name_en: "Ganda",
+        name_zh_hans: "卢干达语",
+        sort_key_zh_hans: "lugandayu",
+        name_ko: "간다어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -512,6 +710,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ラトビア語",
         sort_key_ja: "らとびあご",
         name_en: "Latvian",
+        name_zh_hans: "拉脱维亚语",
+        sort_key_zh_hans: "latuoweiyayu",
+        name_ko: "라트비아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -519,6 +720,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "中国語 (文言)",
         sort_key_ja: "ちゅうごくごぶんげん",
         name_en: "Chinese (Literary)",
+        name_zh_hans: "中文 (文言文)",
+        sort_key_zh_hans: "zhongwenwenyanwen",
+        name_ko: "중국어 (고문)",
         script_group: ScriptGroup::Cjk,
     },
     LanguageInfo {
@@ -526,6 +730,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "マイティリー語",
         sort_key_ja: "まいてぃりーご",
         name_en: "Maithili",
+        name_zh_hans: "迈蒂利语",
+        sort_key_zh_hans: "maidiliyu",
+        name_ko: "마이틸리어",
         script_group: ScriptGroup::Devanagari,
     },
     LanguageInfo {
@@ -533,6 +740,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "マダガスカル語",
         sort_key_ja: "まだがすかるご",
         name_en: "Malagasy",
+        name_zh_hans: "马拉加斯语",
+        sort_key_zh_hans: "malajiasiyu",
+        name_ko: "말라가시어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -540,6 +750,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "マオリ語",
         sort_key_ja: "まおりご",
         name_en: "Maori",
+        name_zh_hans: "毛利语",
+        sort_key_zh_hans: "maoliyu",
+        name_ko: "마오리어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -547,6 +760,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "マケドニア語",
         sort_key_ja: "まけどにあご",
         name_en: "Macedonian",
+        name_zh_hans: "马其顿语",
+        sort_key_zh_hans: "maqidunyu",
+        name_ko: "마케도니아어",
         script_group: ScriptGroup::Cyrillic,
     },
     LanguageInfo {
@@ -554,6 +770,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "マラヤーラム語",
         sort_key_ja: "まらやーらむご",
         name_en: "Malayalam",
+        name_zh_hans: "马拉雅拉姆语",
+        sort_key_zh_hans: "malayalamuyu",
+        name_ko: "말라얄람어",
         script_group: ScriptGroup::Malayalam,
     },
     LanguageInfo {
@@ -561,6 +780,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "モンゴル語 (キリル文字)",
         sort_key_ja: "もんごるごきりるもじ",
         name_en: "Mongolian (Cyrillic)",
+        name_zh_hans: "蒙古语 (西里尔文)",
+        sort_key_zh_hans: "mengguyuxilierwen",
+        name_ko: "몽골어 (키릴 문자)",
         script_group: ScriptGroup::Cyrillic,
     },
     LanguageInfo {
@@ -568,6 +790,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "モンゴル語 (伝統文字)",
         sort_key_ja: "もんごるごでんとうもじ",
         name_en: "Mongolian (Traditional)",
+        name_zh_hans: "蒙古语 (传统蒙文)",
+        sort_key_zh_hans: "mengguyuchuantongmengwen",
+        name_ko: "몽골어 (전통 문자)",
         script_group: ScriptGroup::MongolianTrad,
     },
     LanguageInfo {
@@ -575,6 +800,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "マニプリ語",
         sort_key_ja: "まにぷりご",
         name_en: "Manipuri",
+        name_zh_hans: "曼尼普尔语",
+        sort_key_zh_hans: "mannipueryu",
+        name_ko: "마니푸르어",
         script_group: ScriptGroup::Other,
     },
     LanguageInfo {
@@ -582,6 +810,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "マラーティー語",
         sort_key_ja: "まらーてぃーご",
         name_en: "Marathi",
+        name_zh_hans: "马拉地语",
+        sort_key_zh_hans: "maladiyu",
+        name_ko: "마라티어",
         script_group: ScriptGroup::Devanagari,
     },
     LanguageInfo {
@@ -589,6 +820,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "マレー語",
         sort_key_ja: "まれーご",
         name_en: "Malay",
+        name_zh_hans: "马来语",
+        sort_key_zh_hans: "malaiyu",
+        name_ko: "말레이어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -596,6 +830,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "マルタ語",
         sort_key_ja: "まるたご",
         name_en: "Maltese",
+        name_zh_hans: "马耳他语",
+        sort_key_zh_hans: "maertayu",
+        name_ko: "몰타어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -603,6 +840,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "モン語",
         sort_key_ja: "もんご",
         name_en: "Hmong Daw",
+        name_zh_hans: "白苗语",
+        sort_key_zh_hans: "baimiaoyu",
+        name_ko: "몽어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -610,6 +850,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ミャンマー語",
         sort_key_ja: "みゃんまーご",
         name_en: "Myanmar (Burmese)",
+        name_zh_hans: "缅甸语",
+        sort_key_zh_hans: "miandianyu",
+        name_ko: "미얀마어",
         script_group: ScriptGroup::Myanmar,
     },
     LanguageInfo {
@@ -617,6 +860,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ノルウェー語",
         sort_key_ja: "のるうぇーご",
         name_en: "Norwegian",
+        name_zh_hans: "挪威语",
+        sort_key_zh_hans: "nuoweiyu",
+        name_ko: "노르웨이어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -624,6 +870,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ネパール語",
         sort_key_ja: "ねぱーるご",
         name_en: "Nepali",
+        name_zh_hans: "尼泊尔语",
+        sort_key_zh_hans: "niboeryu",
+        name_ko: "네팔어",
         script_group: ScriptGroup::Devanagari,
     },
     LanguageInfo {
@@ -631,6 +880,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "オランダ語",
         sort_key_ja: "おらんだご",
         name_en: "Dutch",
+        name_zh_hans: "荷兰语",
+        sort_key_zh_hans: "helanyu",
+        name_ko: "네덜란드어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -638,6 +890,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "北ソト語",
         sort_key_ja: "きたそとご",
         name_en: "Sesotho sa Leboa",
+        name_zh_hans: "北索托语",
+        sort_key_zh_hans: "beisuotuoyu",
+        name_ko: "북소토어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -645,6 +900,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "チェワ語",
         sort_key_ja: "ちぇわご",
         name_en: "Nyanja",
+        name_zh_hans: "尼扬贾语",
+        sort_key_zh_hans: "niyangjiayu",
+        name_ko: "니얀자어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -652,6 +910,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "オリヤー語",
         sort_key_ja: "おりやーご",
         name_en: "Odia",
+        name_zh_hans: "奥里亚语",
+        sort_key_zh_hans: "aoliyayu",
+        name_ko: "오디아어",
         script_group: ScriptGroup::Oriya,
     },
     LanguageInfo {
@@ -659,6 +920,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ケレタロ・オトミ語",
         sort_key_ja: "けれたろおとみご",
         name_en: "Queretaro Otomi",
+        name_zh_hans: "克雷塔罗奥托米语",
+        sort_key_zh_hans: "keleitaluoaotuomiyu",
+        name_ko: "케레타로 오토미어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -666,6 +930,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "パンジャーブ語",
         sort_key_ja: "ぱんじゃーぶご",
         name_en: "Punjabi",
+        name_zh_hans: "旁遮普语",
+        sort_key_zh_hans: "pangzhepuyu",
+        name_ko: "펀자브어",
         script_group: ScriptGroup::Gurmukhi,
     },
     LanguageInfo {
@@ -673,6 +940,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ポーランド語",
         sort_key_ja: "ぽーらんどご",
         name_en: "Polish",
+        name_zh_hans: "波兰语",
+        sort_key_zh_hans: "bolanyu",
+        name_ko: "폴란드어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -680,6 +950,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ダリー語",
         sort_key_ja: "だりーご",
         name_en: "Dari",
+        name_zh_hans: "达里语",
+        sort_key_zh_hans: "daliyu",
+        name_ko: "다리어",
         script_group: ScriptGroup::Arabic,
     },
     LanguageInfo {
@@ -687,6 +960,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "パシュトー語",
         sort_key_ja: "ぱしゅとーご",
         name_en: "Pashto",
+        name_zh_hans: "普什图语",
+        sort_key_zh_hans: "pushituyu",
+        name_ko: "파슈토어",
         script_group: ScriptGroup::Arabic,
     },
     LanguageInfo {
@@ -694,6 +970,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ポルトガル語 (ブラジル)",
         sort_key_ja: "ぽるとがるごぶらじる",
         name_en: "Portuguese (Brazil)",
+        name_zh_hans: "葡萄牙语 (巴西)",
+        sort_key_zh_hans: "putaoyayubaxi",
+        name_ko: "포르투갈어 (브라질)",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -701,6 +980,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ポルトガル語 (ポルトガル)",
         sort_key_ja: "ぽるとがるごぽるとがる",
         name_en: "Portuguese (Portugal)",
+        name_zh_hans: "葡萄牙语 (葡萄牙)",
+        sort_key_zh_hans: "putaoyayuputaoya",
+        name_ko: "포르투갈어 (포르투갈)",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -708,6 +990,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ルーマニア語",
         sort_key_ja: "るーまにあご",
         name_en: "Romanian",
+        name_zh_hans: "罗马尼亚语",
+        sort_key_zh_hans: "luomaniyayu",
+        name_ko: "루마니아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -715,6 +1000,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ロシア語",
         sort_key_ja: "ろしあご",
         name_en: "Russian",
+        name_zh_hans: "俄语",
+        sort_key_zh_hans: "eyu",
+        name_ko: "러시아어",
         script_group: ScriptGroup::Cyrillic,
     },
     LanguageInfo {
@@ -722,6 +1010,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ルンディ語",
         sort_key_ja: "るんでぃご",
         name_en: "Rundi",
+        name_zh_hans: "隆迪语",
+        sort_key_zh_hans: "longdiyu",
+        name_ko: "룬디어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -729,6 +1020,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "キニヤルワンダ語",
         sort_key_ja: "きにやるわんだご",
         name_en: "Kinyarwanda",
+        name_zh_hans: "卢旺达语",
+        sort_key_zh_hans: "luwangdayu",
+        name_ko: "키냐르완다어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -736,6 +1030,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "シンド語",
         sort_key_ja: "しんどご",
         name_en: "Sindhi",
+        name_zh_hans: "信德语",
+        sort_key_zh_hans: "xindeyu",
+        name_ko: "신디어",
         script_group: ScriptGroup::Arabic,
     },
     LanguageInfo {
@@ -743,6 +1040,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "シンハラ語",
         sort_key_ja: "しんはらご",
         name_en: "Sinhala",
+        name_zh_hans: "僧伽罗语",
+        sort_key_zh_hans: "sengqieluoyu",
+        name_ko: "싱할라어",
         script_group: ScriptGroup::Sinhala,
     },
     LanguageInfo {
@@ -750,6 +1050,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "スロバキア語",
         sort_key_ja: "すろばきあご",
         name_en: "Slovak",
+        name_zh_hans: "斯洛伐克语",
+        sort_key_zh_hans: "siluofakeyu",
+        name_ko: "슬로바키아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -757,6 +1060,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "スロベニア語",
         sort_key_ja: "すろべにあご",
         name_en: "Slovenian",
+        name_zh_hans: "斯洛文尼亚语",
+        sort_key_zh_hans: "siluowenniyayu",
+        name_ko: "슬로베니아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -764,6 +1070,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "サモア語",
         sort_key_ja: "さもあご",
         name_en: "Samoan",
+        name_zh_hans: "萨摩亚语",
+        sort_key_zh_hans: "samoyayu",
+        name_ko: "사모아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -771,6 +1080,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ショナ語",
         sort_key_ja: "しょなご",
         name_en: "Shona",
+        name_zh_hans: "绍纳语",
+        sort_key_zh_hans: "shaonayu",
+        name_ko: "쇼나어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -778,6 +1090,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ソマリ語",
         sort_key_ja: "そまりご",
         name_en: "Somali",
+        name_zh_hans: "索马里语",
+        sort_key_zh_hans: "suomaliyu",
+        name_ko: "소말리아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -785,6 +1100,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "アルバニア語",
         sort_key_ja: "あるばにあご",
         name_en: "Albanian",
+        name_zh_hans: "阿尔巴尼亚语",
+        sort_key_zh_hans: "aerbaniyayu",
+        name_ko: "알바니아어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -792,6 +1110,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "セルビア語 (キリル文字)",
         sort_key_ja: "せるびあごきりるもじ",
         name_en: "Serbian (Cyrillic)",
+        name_zh_hans: "塞尔维亚语 (西里尔文)",
+        sort_key_zh_hans: "saierweiyayuxilierwen",
+        name_ko: "세르비아어 (키릴 문자)",
         script_group: ScriptGroup::Cyrillic,
     },
     LanguageInfo {
@@ -799,6 +1120,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "セルビア語 (ラテン文字)",
         sort_key_ja: "せるびあごらてんもじ",
         name_en: "Serbian (Latin)",
+        name_zh_hans: "塞尔维亚语 (拉丁文)",
+        sort_key_zh_hans: "saierweiyayuladingwen",
+        name_ko: "세르비아어 (라틴 문자)",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -806,6 +1130,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "南ソト語",
         sort_key_ja: "みなみそとご",
         name_en: "Sesotho",
+        name_zh_hans: "南索托语",
+        sort_key_zh_hans: "nansuotuoyu",
+        name_ko: "남소토어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -813,6 +1140,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "スウェーデン語",
         sort_key_ja: "すうぇーでんご",
         name_en: "Swedish",
+        name_zh_hans: "瑞典语",
+        sort_key_zh_hans: "ruidianyu",
+        name_ko: "스웨덴어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -820,6 +1150,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "スワヒリ語",
         sort_key_ja: "すわひりご",
         name_en: "Swahili",
+        name_zh_hans: "斯瓦希里语",
+        sort_key_zh_hans: "siwaxiliyu",
+        name_ko: "스와힐리어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -827,6 +1160,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "タミル語",
         sort_key_ja: "たみるご",
         name_en: "Tamil",
+        name_zh_hans: "泰米尔语",
+        sort_key_zh_hans: "taimieryu",
+        name_ko: "타밀어",
         script_group: ScriptGroup::Tamil,
     },
     LanguageInfo {
@@ -834,6 +1170,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "テルグ語",
         sort_key_ja: "てるぐご",
         name_en: "Telugu",
+        name_zh_hans: "泰卢固语",
+        sort_key_zh_hans: "tailuguyu",
+        name_ko: "텔루구어",
         script_group: ScriptGroup::Telugu,
     },
     LanguageInfo {
@@ -841,6 +1180,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "タイ語",
         sort_key_ja: "たいご",
         name_en: "Thai",
+        name_zh_hans: "泰语",
+        sort_key_zh_hans: "taiyu",
+        name_ko: "태국어",
         script_group: ScriptGroup::Thai,
     },
     LanguageInfo {
@@ -848,6 +1190,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ティグリニャ語",
         sort_key_ja: "てぃぐりにゃご",
         name_en: "Tigrinya",
+        name_zh_hans: "提格里尼亚语",
+        sort_key_zh_hans: "tigeliniyayu",
+        name_ko: "티그리냐어",
         script_group: ScriptGroup::Ethiopic,
     },
     LanguageInfo {
@@ -855,6 +1200,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "トルクメン語",
         sort_key_ja: "とるくめんご",
         name_en: "Turkmen",
+        name_zh_hans: "土库曼语",
+        sort_key_zh_hans: "tukumanyu",
+        name_ko: "투르크멘어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -862,6 +1210,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ツワナ語",
         sort_key_ja: "つわなご",
         name_en: "Setswana",
+        name_zh_hans: "茨瓦纳语",
+        sort_key_zh_hans: "ciwanayu",
+        name_ko: "츠와나어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -869,6 +1220,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "トンガ語",
         sort_key_ja: "とんがご",
         name_en: "Tongan",
+        name_zh_hans: "汤加语",
+        sort_key_zh_hans: "tangjiayu",
+        name_ko: "통가어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -876,6 +1230,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "トルコ語",
         sort_key_ja: "とるこご",
         name_en: "Turkish",
+        name_zh_hans: "土耳其语",
+        sort_key_zh_hans: "tuerqiyu",
+        name_ko: "튀르키예어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -883,6 +1240,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "タタール語",
         sort_key_ja: "たたーるご",
         name_en: "Tatar",
+        name_zh_hans: "鞑靼语",
+        sort_key_zh_hans: "dadayu",
+        name_ko: "타타르어",
         script_group: ScriptGroup::Cyrillic,
     },
     LanguageInfo {
@@ -890,6 +1250,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "タヒチ語",
         sort_key_ja: "たひちご",
         name_en: "Tahitian",
+        name_zh_hans: "塔希提语",
+        sort_key_zh_hans: "taxitiyu",
+        name_ko: "타히티어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -897,6 +1260,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ウイグル語",
         sort_key_ja: "ういぐるご",
         name_en: "Uyghur",
+        name_zh_hans: "维吾尔语",
+        sort_key_zh_hans: "weiwueryu",
+        name_ko: "위구르어",
         script_group: ScriptGroup::Arabic,
     },
     LanguageInfo {
@@ -904,6 +1270,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ウクライナ語",
         sort_key_ja: "うくらいなご",
         name_en: "Ukrainian",
+        name_zh_hans: "乌克兰语",
+        sort_key_zh_hans: "wukelanyu",
+        name_ko: "우크라이나어",
         script_group: ScriptGroup::Cyrillic,
     },
     LanguageInfo {
@@ -911,6 +1280,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ウルドゥー語",
         sort_key_ja: "うるどぅーご",
         name_en: "Urdu",
+        name_zh_hans: "乌尔都语",
+        sort_key_zh_hans: "wuerduyu",
+        name_ko: "우르두어",
         script_group: ScriptGroup::Arabic,
     },
     LanguageInfo {
@@ -918,6 +1290,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ウズベク語",
         sort_key_ja: "うずべくご",
         name_en: "Uzbek",
+        name_zh_hans: "乌兹别克语",
+        sort_key_zh_hans: "wuzibiekeyu",
+        name_ko: "우즈베크어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -925,6 +1300,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ベトナム語",
         sort_key_ja: "べとなむご",
         name_en: "Vietnamese",
+        name_zh_hans: "越南语",
+        sort_key_zh_hans: "yuenanyu",
+        name_ko: "베트남어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -932,6 +1310,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "コサ語",
         sort_key_ja: "こさご",
         name_en: "Xhosa",
+        name_zh_hans: "科萨语",
+        sort_key_zh_hans: "kesayu",
+        name_ko: "코사어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -939,6 +1320,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ヨルバ語",
         sort_key_ja: "よるばご",
         name_en: "Yoruba",
+        name_zh_hans: "约鲁巴语",
+        sort_key_zh_hans: "yuelubayu",
+        name_ko: "요루바어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -946,6 +1330,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ユカテコ語",
         sort_key_ja: "ゆかてこご",
         name_en: "Yucatec Maya",
+        name_zh_hans: "尤卡坦玛雅语",
+        sort_key_zh_hans: "youkatanmayayu",
+        name_ko: "유카텍 마야어",
         script_group: ScriptGroup::Latin,
     },
     LanguageInfo {
@@ -953,6 +1340,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "広東語 (繁体字)",
         sort_key_ja: "かんとんごはんたいじ",
         name_en: "Cantonese (Traditional)",
+        name_zh_hans: "粤语 (繁体)",
+        sort_key_zh_hans: "yueyufanti",
+        name_ko: "광둥어 (번체)",
         script_group: ScriptGroup::Cjk,
     },
     LanguageInfo {
@@ -960,6 +1350,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "中国語 (簡体字)",
         sort_key_ja: "ちゅうごくごかんたいじ",
         name_en: "Chinese Simplified",
+        name_zh_hans: "中文 (简体)",
+        sort_key_zh_hans: "zhongwenjianti",
+        name_ko: "중국어 (간체)",
         script_group: ScriptGroup::Cjk,
     },
     LanguageInfo {
@@ -967,6 +1360,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "中国語 (繁体字)",
         sort_key_ja: "ちゅうごくごはんたいじ",
         name_en: "Chinese Traditional",
+        name_zh_hans: "中文 (繁体)",
+        sort_key_zh_hans: "zhongwenfanti",
+        name_ko: "중국어 (번체)",
         script_group: ScriptGroup::Cjk,
     },
     LanguageInfo {
@@ -974,6 +1370,9 @@ pub const SUPPORTED_LANGUAGES: &[LanguageInfo] = &[
         name_ja: "ズールー語",
         sort_key_ja: "ずーるーご",
         name_en: "Zulu",
+        name_zh_hans: "祖鲁语",
+        sort_key_zh_hans: "zuluyu",
+        name_ko: "줄루어",
         script_group: ScriptGroup::Latin,
     },
 ];
@@ -1032,20 +1431,24 @@ pub type TargetDropdownGroups = (
 /// Resolves the localized display name for `code` (`"auto"` or any catalog BCP-47 code)
 /// according to the active UI display `locale`.
 ///
-/// Architectural note: when 3rd+ `UiLocale` variants are added in the future without dedicated
-/// 132-language name tables, they should map to `info.name_en` and A–Z sorting rather than
-/// Japanese Kanji/50-on.
+/// Catalog entries provide localized display names across all active `UiLocale` variants,
+/// with phonetic/dictionary collation (`sort_key_ja` 50-on, `name_en` A–Z,
+/// `sort_key_zh_hans` ASCII Pinyin A–Z, and `name_ko` precomposed Hangul `가나다` order).
 pub fn language_display_name_locale(code: &str, locale: UiLocale) -> &str {
     let trimmed = code.trim();
     if trimmed.eq_ignore_ascii_case(AUTO_LANG_CODE) {
         match locale {
             UiLocale::Ja => "自動",
             UiLocale::En => "Auto Detect",
+            UiLocale::ZhHans => "自动检测",
+            UiLocale::Ko => "자동 감지",
         }
     } else if let Some(info) = find_language(trimmed) {
         match locale {
             UiLocale::Ja => info.name_ja,
             UiLocale::En => info.name_en,
+            UiLocale::ZhHans => info.name_zh_hans,
+            UiLocale::Ko => info.name_ko,
         }
     } else {
         code
@@ -1071,6 +1474,20 @@ pub fn sort_remaining_languages_locale(list: &mut [&'static LanguageInfo], local
                 a.name_en
                     .to_ascii_lowercase()
                     .cmp(&b.name_en.to_ascii_lowercase())
+                    .then_with(|| a.code.cmp(b.code))
+            });
+        }
+        UiLocale::ZhHans => {
+            list.sort_by(|a, b| {
+                a.sort_key_zh_hans
+                    .cmp(b.sort_key_zh_hans)
+                    .then_with(|| a.code.cmp(b.code))
+            });
+        }
+        UiLocale::Ko => {
+            list.sort_by(|a, b| {
+                a.name_ko
+                    .cmp(b.name_ko)
                     .then_with(|| a.code.cmp(b.code))
             });
         }
@@ -1197,6 +1614,9 @@ pub fn matches_language_search(info: &LanguageInfo, raw_query: &str) -> bool {
         || info.name_ja.to_lowercase().contains(&q_lower)
         || katakana_to_hiragana_lower(info.name_ja).contains(&q_norm)
         || info.sort_key_ja.contains(&q_norm)
+        || info.name_zh_hans.to_lowercase().contains(&q_lower)
+        || info.sort_key_zh_hans.contains(&q_lower)
+        || info.name_ko.to_lowercase().contains(&q_lower)
 }
 
 pub fn is_japanese_kana_char(c: char) -> bool {
@@ -1603,5 +2023,226 @@ mod tests {
         assert!(!rem_empty.iter().any(|l| l.code == "en"));
         assert!(rem_empty.iter().any(|l| l.code == "ja" && l.name_en == "Japanese"));
         assert_eq!(1 + rem_empty.len(), SUPPORTED_LANGUAGES.len());
+    }
+
+    #[test]
+    fn zh_hans_and_ko_catalog_integrity_pinyin_and_ganada_collation_and_native_search() {
+        assert_eq!(SUPPORTED_LANGUAGES.len(), 132);
+
+        // 1. All 132 entries have non-empty, unique `name_zh_hans` and `name_ko`,
+        //    pure lowercase ASCII alphanumeric `sort_key_zh_hans`, and precomposed Hangul `name_ko`.
+        let mut seen_zh = HashSet::with_capacity(SUPPORTED_LANGUAGES.len());
+        let mut seen_ko = HashSet::with_capacity(SUPPORTED_LANGUAGES.len());
+
+        for info in SUPPORTED_LANGUAGES {
+            assert!(
+                !info.name_zh_hans.trim().is_empty(),
+                "Empty name_zh_hans for {}",
+                info.code
+            );
+            assert!(
+                seen_zh.insert(info.name_zh_hans),
+                "Duplicate name_zh_hans {:?} on {}",
+                info.name_zh_hans,
+                info.code
+            );
+
+            assert!(
+                !info.sort_key_zh_hans.is_empty(),
+                "Empty sort_key_zh_hans for {}",
+                info.code
+            );
+            assert!(
+                info.sort_key_zh_hans
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
+                "sort_key_zh_hans for {} ({:?}) must contain only 'a'..='z' and '0'..='9'",
+                info.code,
+                info.sort_key_zh_hans
+            );
+
+            assert!(
+                !info.name_ko.trim().is_empty(),
+                "Empty name_ko for {}",
+                info.code
+            );
+            assert!(
+                seen_ko.insert(info.name_ko),
+                "Duplicate name_ko {:?} on {}",
+                info.name_ko,
+                info.code
+            );
+            assert!(
+                info.name_ko.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)),
+                "name_ko for {} ({:?}) must contain precomposed Hangul syllables",
+                info.code,
+                info.name_ko
+            );
+            assert!(
+                !info.name_ko.chars().any(|c| {
+                    ('\u{1100}'..='\u{11FF}').contains(&c)
+                        || ('\u{3130}'..='\u{318F}').contains(&c)
+                }),
+                "name_ko for {} ({:?}) must not contain decomposed Hangul Jamo",
+                info.code,
+                info.name_ko
+            );
+        }
+
+        assert_eq!(
+            language_display_name_locale("auto", UiLocale::ZhHans),
+            "自动检测"
+        );
+        assert_eq!(
+            language_display_name_locale("auto", UiLocale::Ko),
+            "자동 감지"
+        );
+        assert_eq!(language_display_name("en", "zh-Hans"), "英语");
+        assert_eq!(language_display_name("ja", "zh-Hans"), "日语");
+        assert_eq!(language_display_name("zh-Hans", "zh-Hans"), "中文 (简体)");
+        assert_eq!(language_display_name("ko", "zh-Hans"), "韩语");
+        assert_eq!(language_display_name("en", "ko"), "영어");
+        assert_eq!(language_display_name("ja", "ko"), "일본어");
+        assert_eq!(language_display_name("zh-Hans", "ko"), "중국어 (간체)");
+        assert_eq!(language_display_name("ko", "ko"), "한국어");
+
+        let prio_list: Vec<String> = DEFAULT_PRIORITY_LANGS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+
+        // 2. `zh-Hans` target dropdown pins `"zh-Hans"` (`"中文 (简体)"`) at #1, sorts `remaining_group`
+        //    in strict Pinyin order (`sort_key_zh_hans`), and keeps `"ja"` and `"en"` in priority languages without duplication.
+        let (top_zh, prio_zh, rem_zh) =
+            build_target_dropdown_groups_locale("zh-Hans", &prio_list, UiLocale::ZhHans);
+        assert_eq!(top_zh.code, "zh-Hans");
+        assert_eq!(
+            language_display_name_locale(top_zh.code, UiLocale::ZhHans),
+            "中文 (简体)"
+        );
+        assert_eq!(prio_zh.len(), 9);
+        assert_eq!(prio_zh.iter().filter(|l| l.code == "en").count(), 1);
+        assert_eq!(prio_zh.iter().filter(|l| l.code == "ja").count(), 1);
+        assert!(!prio_zh.iter().any(|l| l.code == "zh-Hans"));
+        assert!(!rem_zh.iter().any(|l| l.code == "zh-Hans"));
+        assert!(!rem_zh.iter().any(|l| l.code == "ja" || l.code == "en"));
+        assert_eq!(1 + prio_zh.len() + rem_zh.len(), SUPPORTED_LANGUAGES.len());
+        for pair in rem_zh.windows(2) {
+            assert!(
+                (pair[0].sort_key_zh_hans, pair[0].code)
+                    <= (pair[1].sort_key_zh_hans, pair[1].code),
+                "Pinyin collation violated: {} ({}) vs {} ({})",
+                pair[0].name_zh_hans,
+                pair[0].sort_key_zh_hans,
+                pair[1].name_zh_hans,
+                pair[1].sort_key_zh_hans
+            );
+        }
+
+        let (_, full_zh_sorted) = build_source_dropdown_groups_locale(&[], UiLocale::ZhHans);
+        let pos_zh = |zh_name: &str| -> usize {
+            full_zh_sorted
+                .iter()
+                .position(|l| l.name_zh_hans == zh_name)
+                .unwrap_or_else(|| panic!("Missing {zh_name} in ZhHans catalog"))
+        };
+        let pinyin_samples = [
+            "阿尔巴尼亚语",
+            "德语",
+            "俄语",
+            "法语",
+            "韩语",
+            "日语",
+            "西班牙语",
+            "英语",
+            "中文 (简体)",
+            "祖鲁语",
+        ];
+        for pair in pinyin_samples.windows(2) {
+            assert!(
+                pos_zh(pair[0]) < pos_zh(pair[1]),
+                "Expected Pinyin order {:?} < {:?}, got {} vs {}",
+                pair[0],
+                pair[1],
+                pos_zh(pair[0]),
+                pos_zh(pair[1])
+            );
+        }
+
+        // 3. `ko` target dropdown pins `"ko"` (`"한국어"`) at #1, keeps `"ja"` and `"en"` in priority
+        //    without duplication, and sorts `remaining_group` in Hangul `가나다` order.
+        let (top_ko, prio_ko, rem_ko) =
+            build_target_dropdown_groups_locale("ko", &prio_list, UiLocale::Ko);
+        assert_eq!(top_ko.code, "ko");
+        assert_eq!(
+            language_display_name_locale(top_ko.code, UiLocale::Ko),
+            "한국어"
+        );
+        assert_eq!(prio_ko.len(), 9);
+        assert_eq!(prio_ko.iter().filter(|l| l.code == "en").count(), 1);
+        assert_eq!(prio_ko.iter().filter(|l| l.code == "ja").count(), 1);
+        assert!(!prio_ko.iter().any(|l| l.code == "ko"));
+        assert!(!rem_ko.iter().any(|l| l.code == "ko"));
+        assert!(!rem_ko.iter().any(|l| l.code == "ja" || l.code == "en"));
+        assert_eq!(1 + prio_ko.len() + rem_ko.len(), SUPPORTED_LANGUAGES.len());
+        for pair in rem_ko.windows(2) {
+            assert!(
+                (pair[0].name_ko, pair[0].code) <= (pair[1].name_ko, pair[1].code),
+                "Korean Ganada collation violated: {} vs {}",
+                pair[0].name_ko,
+                pair[1].name_ko
+            );
+        }
+
+        let (_, full_ko_sorted) = build_source_dropdown_groups_locale(&[], UiLocale::Ko);
+        let pos_ko = |ko_name: &str| -> usize {
+            full_ko_sorted
+                .iter()
+                .position(|l| l.name_ko == ko_name)
+                .unwrap_or_else(|| panic!("Missing {ko_name} in Ko catalog"))
+        };
+        let ganada_samples = [
+            "간다어",
+            "독일어",
+            "러시아어",
+            "스페인어",
+            "영어",
+            "일본어",
+            "중국어 (간체)",
+            "프랑스어",
+            "한국어",
+            "힌디어",
+        ];
+        for pair in ganada_samples.windows(2) {
+            assert!(
+                pos_ko(pair[0]) < pos_ko(pair[1]),
+                "Expected Ganada order {:?} < {:?}, got {} vs {}",
+                pair[0],
+                pair[1],
+                pos_ko(pair[0]),
+                pos_ko(pair[1])
+            );
+        }
+
+        // 4. Native search matches Chinese Hanzi, Pinyin (case-insensitive), and Korean Hangul.
+        let en = find_language("en").unwrap();
+        let ko = find_language("ko").unwrap();
+        let zh_hans = find_language("zh-Hans").unwrap();
+        let zh_hant = find_language("zh-Hant").unwrap();
+
+        assert!(matches_language_search(en, "英语"));
+        assert!(matches_language_search(en, "yingyu"));
+        assert!(matches_language_search(en, "  YINGYU "));
+        assert!(matches_language_search(en, "영어"));
+
+        assert!(matches_language_search(ko, "韩语"));
+        assert!(matches_language_search(ko, "hanyu"));
+        assert!(matches_language_search(ko, "한국어"));
+
+        assert!(matches_language_search(zh_hans, "简体"));
+        assert!(matches_language_search(zh_hans, "zhongwenjianti"));
+        assert!(matches_language_search(zh_hans, "중국어"));
+        assert!(matches_language_search(zh_hant, "중국어"));
+        assert!(!matches_language_search(zh_hant, "简体"));
     }
 }

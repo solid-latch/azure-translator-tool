@@ -971,5 +971,40 @@ mod tests {
 
         let client_en = AzureClient::new_with_locale(UiLocale::En).unwrap();
         assert_eq!(client_en.locale, UiLocale::En);
+
+        for locale in [UiLocale::ZhHans, UiLocale::Ko] {
+            let client_loc = AzureClient::new_with_locale(locale).unwrap();
+            assert_eq!(client_loc.locale, locale);
+
+            let e401 = map_http_error_locale(
+                401,
+                &format!(r#"{{"error":{{"code":401000,"message":"Bad key {secret}"}}}}"#),
+                secret,
+                locale,
+            );
+            assert!(e401.user_message.contains("401"));
+            assert!(!e401.user_message.contains(secret));
+            assert!(!format!("{e401:?}").contains(secret));
+
+            let e403 = map_http_error_locale(
+                403,
+                &format!(r#"{{"error":{{"code":403001,"message":"Quota key {secret}"}}}}"#),
+                secret,
+                locale,
+            );
+            assert!(e403.user_message.contains("403") && e403.user_message.contains("403001"));
+            assert!(!e403.user_message.contains(secret));
+
+            let e400 = map_http_error_locale(
+                400,
+                &format!(r#"{{"error":{{"code":400036,"message":"Invalid (key={secret})"}}}}"#),
+                secret,
+                locale,
+            );
+            assert!(e400.user_message.contains("400") && e400.user_message.contains("[REDACTED]"));
+            assert!(!e400.user_message.contains(secret));
+            assert!(!e400.to_string().contains(secret));
+            assert!(!format!("{e400:?}").contains(secret));
+        }
     }
 }

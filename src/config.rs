@@ -1018,6 +1018,15 @@ mod tests {
             def.toggle_window_hotkey.format_display_locale(UiLocale::En),
             "Unassigned"
         );
+        assert_eq!(
+            def.toggle_window_hotkey
+                .format_display_locale(UiLocale::ZhHans),
+            "未设置"
+        );
+        assert_eq!(
+            def.toggle_window_hotkey.format_display_locale(UiLocale::Ko),
+            "미설정"
+        );
 
         let assigned = HotkeyBinding {
             enabled: true,
@@ -1156,6 +1165,24 @@ mod tests {
         assert_eq!(init_ja.fallback_target_lang, "en");
         assert_eq!(init_ja.target_lang, "ja");
         assert_eq!(init_ja.font_family, AUTO_FONT_FAMILY);
+
+        let init_zh = store.load_or_init_for_locale(UiLocale::ZhHans).unwrap();
+        assert!(!store.config_path().exists());
+        assert_eq!(init_zh.app_language, UiLocale::ZhHans);
+        assert_eq!(init_zh.ui_language, "zh-Hans");
+        assert_eq!(init_zh.fallback_target_lang, "en");
+        assert_eq!(init_zh.source_lang, "auto");
+        assert_eq!(init_zh.target_lang, "zh-Hans");
+        assert_eq!(init_zh.font_family, AUTO_FONT_FAMILY);
+
+        let init_ko = store.load_or_init_for_locale(UiLocale::Ko).unwrap();
+        assert!(!store.config_path().exists());
+        assert_eq!(init_ko.app_language, UiLocale::Ko);
+        assert_eq!(init_ko.ui_language, "ko");
+        assert_eq!(init_ko.fallback_target_lang, "en");
+        assert_eq!(init_ko.source_lang, "auto");
+        assert_eq!(init_ko.target_lang, "ko");
+        assert_eq!(init_ko.font_family, AUTO_FONT_FAMILY);
 
         // 2. Existing legacy config.json without `"app_language"` preserves `UiLocale::Ja`
         //    even when launched on an English OS (`load_or_init_for_locale(UiLocale::En)`).

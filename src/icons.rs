@@ -737,12 +737,20 @@ pub fn copy_all_badge_button(
     enabled: bool,
     locale: UiLocale,
 ) -> Response {
+    let label = copy_all_translations_badge_label(locale);
+    let font_id = FontId::proportional(12.0);
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_string(), font_id.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
+    let desired_w = (text_w + 30.0).ceil().max(COPY_ALL_BADGE_SIZE.x);
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(COPY_ALL_BADGE_SIZE, sense);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(desired_w, COPY_ALL_BADGE_SIZE.y), sense);
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -765,11 +773,12 @@ pub fn copy_all_badge_button(
         let ic = Pos2::new(rect.min.x + 13.0, rect.center().y);
         draw_copy_or_check_glyph(painter, ic, copied && enabled, pal.fg);
 
+        let text_cx = (rect.min.x + 24.0 + rect.max.x - 4.0) * 0.5;
         painter.text(
-            Pos2::new(rect.min.x + 39.0, rect.center().y),
+            Pos2::new(text_cx, rect.center().y),
             Align2::CENTER_CENTER,
-            copy_all_translations_badge_label(locale),
-            FontId::proportional(12.0),
+            label,
+            font_id,
             pal.fg,
         );
     }
@@ -1014,12 +1023,20 @@ pub fn copy_bulk_badge_button(
     tooltip: &str,
     locale: UiLocale,
 ) -> Response {
+    let label = copy_bulk_badge_label(locale);
+    let font_id = FontId::proportional(12.0);
+    let text_w = ui.fonts(|f| {
+        f.layout_no_wrap(label.to_string(), font_id.clone(), Color32::WHITE)
+            .size()
+            .x
+    });
+    let desired_w = (text_w + 30.0).ceil().max(COPY_ALL_BADGE_SIZE.x);
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(COPY_ALL_BADGE_SIZE, sense);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(desired_w, COPY_ALL_BADGE_SIZE.y), sense);
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1042,11 +1059,12 @@ pub fn copy_bulk_badge_button(
         let ic = Pos2::new(rect.min.x + 13.0, rect.center().y);
         draw_copy_or_check_glyph(painter, ic, copied && enabled, pal.fg);
 
+        let text_cx = (rect.min.x + 24.0 + rect.max.x - 4.0) * 0.5;
         painter.text(
-            Pos2::new(rect.min.x + 39.0, rect.center().y),
+            Pos2::new(text_cx, rect.center().y),
             Align2::CENTER_CENTER,
-            copy_bulk_badge_label(locale),
-            FontId::proportional(12.0),
+            label,
+            font_id,
             pal.fg,
         );
     }

@@ -35,6 +35,16 @@ impl QueryMode {
                 Self::SentenceOnly => "Sentence Translation Only",
                 Self::DictionaryOnly => "Dictionary Lookup Only",
             },
+            UiLocale::ZhHans => match self {
+                Self::Auto => "自动 (词典 / 翻译)",
+                Self::SentenceOnly => "仅句子翻译",
+                Self::DictionaryOnly => "仅词典查询",
+            },
+            UiLocale::Ko => match self {
+                Self::Auto => "자동 (사전 / 번역)",
+                Self::SentenceOnly => "문장 번역 전용",
+                Self::DictionaryOnly => "사전 검색 전용",
+            },
         }
     }
 
@@ -60,6 +70,28 @@ impl QueryMode {
                 }
                 Self::DictionaryOnly => {
                     "Dictionary-only mode: searches the bilingual dictionary for language pairs including English (en) without automatic fallback."
+                }
+            },
+            UiLocale::ZhHans => match self {
+                Self::Auto => {
+                    "自动模式：单词与短语优先查询双语词典（无匹配时自动回退至句子翻译），完整句子直接执行翻译。"
+                }
+                Self::SentenceOnly => {
+                    "仅句子翻译模式：始终按句子执行对照翻译，不查询词典。"
+                }
+                Self::DictionaryOnly => {
+                    "仅词典查询模式：仅在包含英语 (en) 的语言对双语词典中查询（不自动回退至翻译）。"
+                }
+            },
+            UiLocale::Ko => match self {
+                Self::Auto => {
+                    "자동 모드: 단어·짧은 구문은 이중 언어 사전을 검색하고(결과가 없으면 문장 번역으로 자동 전환), 문장은 번역을 실행합니다."
+                }
+                Self::SentenceOnly => {
+                    "문장 번역 전용 모드: 단어라도 사전을 검색하지 않고 항상 문장 단위로 번역합니다."
+                }
+                Self::DictionaryOnly => {
+                    "사전 검색 전용 모드: 영어(en)를 포함한 언어 쌍의 이중 언어 사전만 검색합니다(자동 전환 없음)."
                 }
             },
         }
@@ -1018,5 +1050,56 @@ mod tests {
                 .unwrap_err();
         assert!(det_err.contains("detected source language matches the target language"));
         assert!(det_err.contains("(⇄)"));
+
+        // 9. ZhHans and Ko mode labels/tooltips and routing error token parity
+        for locale in [UiLocale::ZhHans, UiLocale::Ko] {
+            for mode in QueryMode::ALL {
+                let lbl = mode.label_locale(locale);
+                let tip = mode.tooltip_locale(locale);
+                assert!(!lbl.trim().is_empty());
+                assert!(!tip.trim().is_empty());
+                assert_ne!(lbl, mode.label_locale(UiLocale::Ja));
+                assert_ne!(lbl, mode.label_locale(UiLocale::En));
+            }
+
+            match plan_request_locale(
+                &over_50k,
+                &base_ja_params(QueryMode::SentenceOnly),
+                locale,
+            ) {
+                InitialRoute::ValidationError(msg) => {
+                    assert!(msg.contains("50,000") && msg.contains("50005"));
+                }
+                other => panic!("Expected >50k ValidationError in {locale:?}, got {other:?}"),
+            }
+
+            match plan_request_locale(&over_100, &en_to_ja_dict, locale) {
+                InitialRoute::ValidationError(msg) => {
+                    assert!(msg.contains("100") && msg.contains("103"));
+                }
+                other => panic!("Expected >100 dict ValidationError in {locale:?}, got {other:?}"),
+            }
+
+            match plan_request_locale("bonjour", &fr_to_ja_dict, locale) {
+                InitialRoute::ValidationError(msg) => {
+                    assert!(msg.contains("(en)"));
+                }
+                other => panic!("Expected (en) dict ValidationError in {locale:?}, got {other:?}"),
+            }
+
+            match plan_request_locale("hello", &bad_tgt, locale) {
+                InitialRoute::ValidationError(msg) => {
+                    assert!(msg.contains("xx-invalid"));
+                }
+                other => panic!("Expected xx-invalid target error in {locale:?}, got {other:?}"),
+            }
+
+            match plan_request_locale("override", &en_to_en_dict, locale) {
+                InitialRoute::ValidationError(msg) => {
+                    assert!(msg.contains("(⇄)"));
+                }
+                other => panic!("Expected same-lang (⇄) error in {locale:?}, got {other:?}"),
+            }
+        }
     }
 }

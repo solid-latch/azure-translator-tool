@@ -588,12 +588,22 @@ mod tests {
             format_entry_ghost_preview_text_locale(entry, UiLocale::Ko),
             "(빈 행)"
         );
+        assert_eq!(
+            format_entry_ghost_preview_text_locale(entry, UiLocale::Ru),
+            "(Пустая строка)"
+        );
+        assert_eq!(
+            format_entry_ghost_preview_text_locale(entry, UiLocale::De),
+            "(Leere Zeile)"
+        );
         match &entry.kind {
             HistoryEntryKind::OcrOnly { source, .. } => {
                 assert_eq!(source.label(UiLocale::Ja), "トレイメニュー");
                 assert_eq!(source.label(UiLocale::En), "Tray Menu");
                 assert_eq!(source.label(UiLocale::ZhHans), "托盘菜单");
                 assert_eq!(source.label(UiLocale::Ko), "트레이 메뉴");
+                assert_eq!(source.label(UiLocale::Ru), "Меню трея");
+                assert_eq!(source.label(UiLocale::De), "Tray-Menü");
             }
             _ => panic!("Expected OcrOnly entry"),
         }

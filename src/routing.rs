@@ -45,6 +45,16 @@ impl QueryMode {
                 Self::SentenceOnly => "문장 번역 전용",
                 Self::DictionaryOnly => "사전 검색 전용",
             },
+            UiLocale::Ru => match self {
+                Self::Auto => "Авто (словарь / перевод)",
+                Self::SentenceOnly => "Только перевод предложений",
+                Self::DictionaryOnly => "Только поиск в словаре",
+            },
+            UiLocale::De => match self {
+                Self::Auto => "Auto (Wörterbuch / Übersetzen)",
+                Self::SentenceOnly => "Nur Satzübersetzung",
+                Self::DictionaryOnly => "Nur Wörterbuchsuche",
+            },
         }
     }
 
@@ -92,6 +102,28 @@ impl QueryMode {
                 }
                 Self::DictionaryOnly => {
                     "사전 검색 전용 모드: 영어(en)를 포함한 언어 쌍의 이중 언어 사전만 검색합니다(자동 전환 없음)."
+                }
+            },
+            UiLocale::Ru => match self {
+                Self::Auto => {
+                    "Авторежим: отдельные слова и короткие фразы ищутся в двуязычном словаре (при отсутствии совпадений выполняется переход к переводу), а полные предложения переводятся."
+                }
+                Self::SentenceOnly => {
+                    "Режим только перевода: всегда выполняется перевод на уровне предложений без обращения к словарю."
+                }
+                Self::DictionaryOnly => {
+                    "Режим только словаря: поиск в двуязычном словаре для языковых пар с английским (en) без автоматического перехода к переводу."
+                }
+            },
+            UiLocale::De => match self {
+                Self::Auto => {
+                    "Automatikmodus: Einzelne Wörter und kurze Ausdrücke werden im zweisprachigen Wörterbuch nachgeschlagen (mit automatischem Fallback zur Satzübersetzung), ganze Sätze werden übersetzt."
+                }
+                Self::SentenceOnly => {
+                    "Nur-Übersetzen-Modus: Führt immer eine Satzübersetzung ohne Wörterbuchsuche aus."
+                }
+                Self::DictionaryOnly => {
+                    "Nur-Wörterbuch-Modus: Durchsucht das zweisprachige Wörterbuch für Sprachpaare mit Englisch (en) ohne automatischen Fallback."
                 }
             },
         }
@@ -1051,8 +1083,8 @@ mod tests {
         assert!(det_err.contains("detected source language matches the target language"));
         assert!(det_err.contains("(⇄)"));
 
-        // 9. ZhHans and Ko mode labels/tooltips and routing error token parity
-        for locale in [UiLocale::ZhHans, UiLocale::Ko] {
+        // 9. ZhHans, Ko, Ru, and De mode labels/tooltips and routing error token parity
+        for locale in [UiLocale::ZhHans, UiLocale::Ko, UiLocale::Ru, UiLocale::De] {
             for mode in QueryMode::ALL {
                 let lbl = mode.label_locale(locale);
                 let tip = mode.tooltip_locale(locale);
@@ -1094,12 +1126,35 @@ mod tests {
                 other => panic!("Expected xx-invalid target error in {locale:?}, got {other:?}"),
             }
 
+            match plan_request_locale("hello", &bad_src, locale) {
+                InitialRoute::ValidationError(msg) => {
+                    assert!(msg.contains("zz-unknown"));
+                }
+                other => panic!("Expected zz-unknown source error in {locale:?}, got {other:?}"),
+            }
+
             match plan_request_locale("override", &en_to_en_dict, locale) {
                 InitialRoute::ValidationError(msg) => {
                     assert!(msg.contains("(⇄)"));
                 }
                 other => panic!("Expected same-lang (⇄) error in {locale:?}, got {other:?}"),
             }
+
+            match plan_request_locale(
+                "おつかれ",
+                &base_ja_params(QueryMode::DictionaryOnly),
+                locale,
+            ) {
+                InitialRoute::ValidationError(msg) => {
+                    assert!(msg.contains("(⇄)"));
+                }
+                other => panic!("Expected Kana same-lang (⇄) error in {locale:?}, got {other:?}"),
+            }
+
+            let det_loc_err =
+                resolve_after_detect_locale("override", &auto_to_en_dict, &make_detect("en"), locale)
+                    .unwrap_err();
+            assert!(det_loc_err.contains("(⇄)"));
         }
     }
 }

@@ -1027,6 +1027,14 @@ mod tests {
             def.toggle_window_hotkey.format_display_locale(UiLocale::Ko),
             "미설정"
         );
+        assert_eq!(
+            def.toggle_window_hotkey.format_display_locale(UiLocale::Ru),
+            "Не задано"
+        );
+        assert_eq!(
+            def.toggle_window_hotkey.format_display_locale(UiLocale::De),
+            "Nicht belegt"
+        );
 
         let assigned = HotkeyBinding {
             enabled: true,
@@ -1038,6 +1046,8 @@ mod tests {
         };
         assert_eq!(assigned.format_display_locale(UiLocale::Ja), "Alt + Shift + S");
         assert_eq!(assigned.format_display_locale(UiLocale::En), "Alt + Shift + S");
+        assert_eq!(assigned.format_display_locale(UiLocale::Ru), "Alt + Shift + S");
+        assert_eq!(assigned.format_display_locale(UiLocale::De), "Alt + Shift + S");
 
         let tmp = TempTestDir::new("app_lang_i18n");
         let store = ConfigStore::with_dir(tmp.0.clone()).unwrap();
@@ -1183,6 +1193,24 @@ mod tests {
         assert_eq!(init_ko.source_lang, "auto");
         assert_eq!(init_ko.target_lang, "ko");
         assert_eq!(init_ko.font_family, AUTO_FONT_FAMILY);
+
+        let init_ru = store.load_or_init_for_locale(UiLocale::Ru).unwrap();
+        assert!(!store.config_path().exists());
+        assert_eq!(init_ru.app_language, UiLocale::Ru);
+        assert_eq!(init_ru.ui_language, "ru");
+        assert_eq!(init_ru.fallback_target_lang, "en");
+        assert_eq!(init_ru.source_lang, "auto");
+        assert_eq!(init_ru.target_lang, "ru");
+        assert_eq!(init_ru.font_family, AUTO_FONT_FAMILY);
+
+        let init_de = store.load_or_init_for_locale(UiLocale::De).unwrap();
+        assert!(!store.config_path().exists());
+        assert_eq!(init_de.app_language, UiLocale::De);
+        assert_eq!(init_de.ui_language, "de");
+        assert_eq!(init_de.fallback_target_lang, "en");
+        assert_eq!(init_de.source_lang, "auto");
+        assert_eq!(init_de.target_lang, "de");
+        assert_eq!(init_de.font_family, AUTO_FONT_FAMILY);
 
         // 2. Existing legacy config.json without `"app_language"` preserves `UiLocale::Ja`
         //    even when launched on an English OS (`load_or_init_for_locale(UiLocale::En)`).

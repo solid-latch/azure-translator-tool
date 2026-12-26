@@ -972,7 +972,12 @@ mod tests {
         let client_en = AzureClient::new_with_locale(UiLocale::En).unwrap();
         assert_eq!(client_en.locale, UiLocale::En);
 
-        for locale in [UiLocale::ZhHans, UiLocale::Ko] {
+        for locale in [
+            UiLocale::ZhHans,
+            UiLocale::Ko,
+            UiLocale::Ru,
+            UiLocale::De,
+        ] {
             let client_loc = AzureClient::new_with_locale(locale).unwrap();
             assert_eq!(client_loc.locale, locale);
 
@@ -1005,6 +1010,19 @@ mod tests {
             assert!(!e400.user_message.contains(secret));
             assert!(!e400.to_string().contains(secret));
             assert!(!format!("{e400:?}").contains(secret));
+
+            let e418 = map_http_error_locale(
+                418,
+                &format!(r#"{{"error":{{"code":418000,"message":"Teapot rejected {secret}"}}}}"#),
+                secret,
+                locale,
+            );
+            assert!(
+                e418.user_message.contains("HTTP 418")
+                    && e418.user_message.contains("[REDACTED]")
+            );
+            assert!(!e418.user_message.contains(secret));
+            assert!(!format!("{e418:?}").contains(secret));
         }
     }
 }

@@ -964,6 +964,72 @@ pub fn localized_builtin_ocr_meta(
             }),
             _ => None,
         },
+        UiLocale::Ru => match model_id {
+            "en-ocrs" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Английский OCR (шумы / UI)",
+                short_label: "EN стойкий",
+                description: "Стандартная модель для английского и латиницы, устойчивая к сложному фону и игровому интерфейсу",
+            }),
+            "ppocr-v6-tiny" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Быстрый мульти-49 (PP-OCRv6 Tiny)",
+                short_label: "Быстр. 49",
+                description: "Сверхлёгкая быстрая модель на 49 языков: английский, европейские, китайский и др. (~6.3 МБ, без японского)",
+            }),
+            "ppocr-v6-small" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Стандарт мульти-50 (PP-OCRv6 Small, JA)",
+                short_label: "Мульти 50",
+                description: "Стандартная модель на 50 языков, включая японский, английский, европейские и китайский (~31.3 МБ)",
+            }),
+            "ppocr-v5-korean" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Корейский + Английский (PP-OCRv5 Korean)",
+                short_label: "Кор.+Англ",
+                description: "Высокоточная модель для корейского (хангыль), латиницы и цифр (~18.3 МБ)",
+            }),
+            "ppocr-v5-eslav" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Русский + Английский (PP-OCRv5 East Slavic)",
+                short_label: "Рус.+Англ",
+                description: "Специализированная модель для русского, украинского и белорусского (кириллица), латиницы и цифр (~12.7 МБ)",
+            }),
+            "manga-ocr-2025" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Японский вертик. / манга (manga-ocr 2025)",
+                short_label: "Яп. манга",
+                description: "Специализированная японская модель для вертикального текста, пропуска фуриганы, облачков манги и стилизованных шрифтов (~140.4 МБ)",
+            }),
+            _ => None,
+        },
+        UiLocale::De => match model_id {
+            "en-ocrs" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Englisch-OCR (Störfest / UI)",
+                short_label: "EN-Robust",
+                description: "Standardmodell für Englisch und Lateinisch, robust bei komplexen Hintergründen und Spiele-UIs",
+            }),
+            "ppocr-v6-tiny" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Schnell Multi-49 (PP-OCRv6 Tiny)",
+                short_label: "Schnell 49",
+                description: "Ultrakompaktes, schnelles Modell für 49 Sprachen wie Englisch, Europäisch & Chinesisch (~6,3 MB, kein Japanisch)",
+            }),
+            "ppocr-v6-small" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Standard Multi-50 (PP-OCRv6 Small, JA)",
+                short_label: "Multi 50",
+                description: "Standardmodell für 50 Sprachen inkl. Japanisch, Englisch, Europäisch & Chinesisch (~31,3 MB)",
+            }),
+            "ppocr-v5-korean" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Koreanisch + Englisch (PP-OCRv5 Korean)",
+                short_label: "Kor.+Engl",
+                description: "Präzises Spezialmodell für Koreanisch (Hangul) sowie alphanumerischen Text (~18,3 MB)",
+            }),
+            "ppocr-v5-eslav" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Russisch + Englisch (PP-OCRv5 East Slavic)",
+                short_label: "Rus.+Engl",
+                description: "Spezialmodell für Russisch, Ukrainisch & Belarussisch (Kyrillisch) sowie alphanumerischen Text (~12,7 MB)",
+            }),
+            "manga-ocr-2025" => Some(LocalizedBuiltinOcrMeta {
+                display_name: "Japanisch Vertikal / Manga (manga-ocr 2025)",
+                short_label: "JP-Manga",
+                description: "Spezialisiertes Japanisch-Modell für vertikalen Text, Furigana-Filterung, Sprechblasen & Designschriften (~140,4 MB)",
+            }),
+            _ => None,
+        },
     }
 }
 

@@ -259,7 +259,7 @@ impl TranslatorApp {
         slot: HotkeySlot,
         secondary_reading_fg: Color32,
         locale: UiLocale,
-    ) {
+    ) -> Rect {
         let is_recording = self.recording_hotkey == Some(slot);
         let (binding, status) = match slot {
             HotkeySlot::ToggleWindow => (
@@ -273,6 +273,7 @@ impl TranslatorApp {
         };
         let valid_combo = binding.is_valid_combo();
         let mut enabled = binding.enabled && valid_combo;
+        let mut hotkey_btn_rect = Rect::NOTHING;
 
         ui.vertical(|ui| {
             ui.style_mut().spacing.item_spacing.y = 4.0;
@@ -302,13 +303,19 @@ impl TranslatorApp {
                 } else {
                     binding.format_display_locale(locale)
                 };
-                if ui
-                    .add_sized(
-                        [148.0, 26.0],
-                        egui::Button::new(btn_label).selected(is_recording),
-                    )
-                    .clicked()
-                {
+                let btn_font = egui::TextStyle::Button.resolve(ui.style());
+                let text_w = ui.fonts(|f| {
+                    f.layout_no_wrap(btn_label.clone(), btn_font, Color32::WHITE)
+                        .size()
+                        .x
+                });
+                let btn_w = (text_w + 20.0).ceil().clamp(148.0, 190.0);
+                let hk_resp = ui.add_sized(
+                    [btn_w, 26.0],
+                    egui::Button::new(btn_label).truncate().selected(is_recording),
+                );
+                hotkey_btn_rect = hk_resp.rect;
+                if hk_resp.clicked() {
                     if is_recording {
                         self.recording_hotkey = None;
                         self.hotkey_record_hint = None;
@@ -377,6 +384,8 @@ impl TranslatorApp {
                 );
             }
         });
+
+        hotkey_btn_rect
     }
 
     fn render_settings_tab_bar(
@@ -896,12 +905,15 @@ impl TranslatorApp {
                                             i18n::settings_toggle_hotkey_label(locale),
                                             secondary_reading_fg,
                                         );
-                                        self.render_hotkey_setting_row(
+                                        let toggle_hk_rect = self.render_hotkey_setting_row(
                                             ui,
                                             HotkeySlot::ToggleWindow,
                                             secondary_reading_fg,
                                             locale,
                                         );
+                                        #[cfg(test)]
+                                        metrics.hotkey_btn_rects.push(toggle_hk_rect);
+                                        let _ = toggle_hk_rect;
                                         ui.end_row();
 
                                         render_settings_grid_label(
@@ -909,12 +921,15 @@ impl TranslatorApp {
                                             i18n::settings_ocr_hotkey_label(locale),
                                             secondary_reading_fg,
                                         );
-                                        self.render_hotkey_setting_row(
+                                        let ocr_hk_rect = self.render_hotkey_setting_row(
                                             ui,
                                             HotkeySlot::OcrCapture,
                                             secondary_reading_fg,
                                             locale,
                                         );
+                                        #[cfg(test)]
+                                        metrics.hotkey_btn_rects.push(ocr_hk_rect);
+                                        let _ = ocr_hk_rect;
                                         ui.end_row();
                                     });
                             },
@@ -2783,6 +2798,8 @@ pub(super) struct SettingsModalLayoutMetrics {
     #[cfg(test)]
     pub(super) font_family_popup_keys: Vec<String>,
     #[cfg(test)]
+    pub(super) hotkey_btn_rects: Vec<Rect>,
+    #[cfg(test)]
     pub(super) ocr_catalog_url_rect: Rect,
     #[cfg(test)]
     pub(super) ocr_catalog_check_btn_rect: Rect,
@@ -2833,6 +2850,8 @@ impl Default for SettingsModalLayoutMetrics {
             font_family_combo_rect: Rect::NOTHING,
             #[cfg(test)]
             font_family_popup_keys: Vec::new(),
+            #[cfg(test)]
+            hotkey_btn_rects: Vec::new(),
             #[cfg(test)]
             ocr_catalog_url_rect: Rect::NOTHING,
             #[cfg(test)]

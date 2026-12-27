@@ -4,7 +4,10 @@
 
 A lightweight native 64-bit Windows (`Windows 10 / 11`) desktop utility built in pure Rust (`egui` / `eframe`) that combines **Azure Translator Text API v3.0** (132-language translation and English bilingual dictionary lookup) with **local CPU ONNX screen and clipboard OCR** (`ocrs`, `PaddleOCR`, `manga-ocr`). Distributed as a single portable `.exe` with system tray residency—requiring no Electron, Python, or external `onnxruntime.dll`.
 
-<!-- Screenshot placeholder: e.g. ![Azure Translator Tool](docs/images/screenshot.png) -->
+<p align="center">
+  <img src="docs/images/Wide_History-On.png" width="820" alt="Azure Translator Tool — Left/Right Split Workspace with Session Translation History"><br>
+  <sub>Left / Right split workspace with sentence-aligned translation cards, chronological session history, and monthly F0 quota counter</sub>
+</p>
 
 ---
 
@@ -58,6 +61,11 @@ No model weights are bundled in the executable; download only the profiles you n
   - **`Sentence Translation Only`**: Always executes sentence-aligned translation via `/translate`.
   - **`Dictionary Lookup Only`**: Queries `/dictionary/lookup` exclusively for language pairs that include English (`en`).
 - Optional in-memory chronological session history (`HistoryLog`) supporting source-hiding reading mode, drag-and-drop row reordering, in-place re-querying, and single-click delete undo.
+
+| Top / Bottom Compact & Dictionary Mode | Session History List Edit Mode |
+| :---: | :---: |
+| <img src="docs/images/Compact_Dictionary-On.png" width="250" alt="Top/Bottom Compact Split & Bilingual Dictionary Lookup Mode"> | <img src="docs/images/Wide_History-On_Edit-On.png" width="477" alt="Session History List Edit Mode with Drag-and-Drop Row Reordering"> |
+| Compact vertical split with POS-grouped dictionary lookup, back-translations, and expandable examples | List Edit Mode with drag-and-drop row reordering, in-place re-query, and row deletion |
 
 ### 9 UI Locales & Native Windows Font Fallback
 - Built-in UI localization across 9 languages:

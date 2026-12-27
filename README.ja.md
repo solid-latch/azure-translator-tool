@@ -4,7 +4,10 @@
 
 純粋な Rust（`egui` / `eframe`）で実装された、軽量なネイティブ 64-bit Windows（`Windows 10 / 11`）向けデスクトップ翻訳・辞書・画面 OCR ユーティリティです。**Azure Translator Text API v3.0**（132 言語の翻訳および英語二言語辞書）と、**ローカル CPU 実行の ONNX 画面・クリップボード OCR**（`ocrs`、`PaddleOCR`、`manga-ocr`）を単一のポータブル `.exe` に統合しており、Electron・Python・外部 `onnxruntime.dll` なしでシステムトレイに常駐して動作します。
 
-<!-- Screenshot placeholder: e.g. ![Azure Translator Tool](docs/images/screenshot.png) -->
+<p align="center">
+  <img src="docs/images/Wide_History-On.png" width="820" alt="Azure Translator Tool — 左右分割ワークスペースとセッション翻訳履歴"><br>
+  <sub>左右分割ワークスペース（文単位の対訳カード表示・時系列セッション履歴・月間 F0 クォータ文字数カウンター）</sub>
+</p>
 
 ---
 
@@ -58,6 +61,11 @@
   - **`対訳翻訳のみ`（`SentenceOnly`）**: 単語入力でも辞書引きを行わず、常に文単位の対訳翻訳を実行します。
   - **`辞書引きのみ`（`DictionaryOnly`）**: 英語（`en`）を含む言語ペアの二言語辞書のみを検索します（自動フォールバックなし）。
 - セッション中の出力を時系列で保持できるメモリ内履歴機能（`HistoryLog`）を備え、原文非表示のリーディング表示、ドラッグ＆ドロップによる並び替え、その場での再実行、削除の元に戻す（Undo）に対応しています。
+
+| 上下分割コンパクト表示 ＆ 辞書モード | セッション履歴のリスト編集モード |
+| :---: | :---: |
+| <img src="docs/images/Compact_Dictionary-On.png" width="250" alt="上下分割コンパクト表示と英語二言語辞書モード"> | <img src="docs/images/Wide_History-On_Edit-On.png" width="477" alt="セッション履歴のリスト編集モード（ドラッグ＆ドロップ並び替え）"> |
+| 品詞別グループ・逆翻訳・例文展開を備えた省スペースな上下分割の辞書引き表示 | ドラッグ＆ドロップによる履歴カードの並び替え・再実行・個別削除に対応した編集モード |
 
 ### 9 言語 UI ローカライズと Windows 標準フォントフォールバック
 - アプリ UI 全体を以下の 9 言語に完全ローカライズしています。
